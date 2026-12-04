@@ -89,6 +89,42 @@ describe("qdiv0 catalog", () => {
 		assert.deepEqual(visionModel.input, ["text", "image"]);
 	});
 
+	it("enables images for the unlimited qwen models that accept them despite reporting no vision capability", () => {
+		for (const id of [
+			"unlimited:qwen/qwen4-35b",
+			"unlimited:qwen/qwen3.6-35b",
+			"unlimited:qwen/qwen-3.8-27b",
+		]) {
+			const model = mapToPiModel({ id, context_length: 131072, capabilities: ["completion", "tools"] });
+			assert.deepEqual(model.input, ["text", "image"], `${id} should accept images`);
+		}
+	});
+
+	it("derives image input from the vision capability for models without an override", () => {
+		const vision = mapToPiModel({
+			id: "subscription:z.ai/glm-5.3-flash",
+			capabilities: ["completion", "tools", "vision"],
+		});
+		assert.deepEqual(vision.input, ["text", "image"]);
+
+		const textOnly = mapToPiModel({
+			id: "subscription:amazon/ergo-1.0",
+			capabilities: ["completion", "tools"],
+		});
+		assert.deepEqual(textOnly.input, ["text"]);
+
+		const noCapabilities = mapToPiModel({ id: "subscription:example/no-caps" });
+		assert.deepEqual(noCapabilities.input, ["text"]);
+	});
+
+	it("keeps the override scoped to the known image-capable ids only", () => {
+		const otherUnlimited = mapToPiModel({
+			id: "unlimited:example/not-overridden",
+			capabilities: ["completion", "tools"],
+		});
+		assert.deepEqual(otherUnlimited.input, ["text"]);
+	});
+
 	it("maps credit costs including unlimited = 0, missing cached_input_per_million = 0, and credit name", () => {
 		const unlimited = mapToPiModel(
 			{ id: "unlimited:qwen/qwen-3.8-27b", context_length: 131072, capabilities: ["completion"] },
@@ -152,9 +188,15 @@ describe("qdiv0 catalog", () => {
 		assert.equal(result.source, "snapshot");
 		assert.ok(result.models.length > 0);
 		assert.ok(result.models.every((m) => m.id.startsWith("unlimited:") || m.id.startsWith("subscription:")));
-		const qwen4 = result.models.find((m) => m.id === "unlimited:qwen/qwen4-35b");
-		assert.ok(qwen4);
-		assert.deepEqual(qwen4.input, ["text", "image"]);
+		for (const id of [
+			"unlimited:qwen/qwen4-35b",
+			"unlimited:qwen/qwen3.6-35b",
+			"unlimited:qwen/qwen-3.8-27b",
+		]) {
+			const model = result.models.find((m) => m.id === id);
+			assert.ok(model, `${id} missing from snapshot`);
+			assert.deepEqual(model?.input, ["text", "image"], `${id} should accept images from snapshot`);
+		}
 	});
 
 	it("forwards AbortSignal to fetch", async () => {

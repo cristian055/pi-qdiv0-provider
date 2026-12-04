@@ -12,7 +12,16 @@ export const QDIV0_BASE_URL = "https://api.qdiv0.com/v1" as const;
 export const DEFAULT_CONTEXT_WINDOW = 131072;
 export const DEFAULT_MAX_TOKENS = 16384;
 
-const VISION_OVERRIDE_IDS = new Set<string>(["unlimited:qwen/qwen4-35b"]);
+/**
+ * qdiv0 ids that accept image input even though `/v1/models` does not report the
+ * `vision` capability for them (verified against the captured catalog fixture and
+ * live probes). Capability-derived `vision` still applies to every other model.
+ */
+const VISION_OVERRIDE_IDS = new Set<string>([
+	"unlimited:qwen/qwen4-35b",
+	"unlimited:qwen/qwen3.6-35b",
+	"unlimited:qwen/qwen-3.8-27b",
+]);
 
 export interface Qdiv0PiModel {
 	id: string;
