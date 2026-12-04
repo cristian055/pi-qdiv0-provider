@@ -1,0 +1,171 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import {
+	DEFAULT_CONTEXT_WINDOW,
+	DEFAULT_MAX_TOKENS,
+	QDIV0_BASE_URL,
+	QDIV0_PROVIDER_ID,
+	loadCatalog,
+	mapToPiModel,
+} from "../src/catalog.ts";
+
+function jsonResponse(body: unknown, status = 200): Response {
+	return new Response(JSON.stringify(body), {
+		status,
+		headers: { "content-type": "application/json" },
+	});
+}
+
+describe("qdiv0 catalog", () => {
+	it("filters out public: tiers and non-chat models, keeping unlimited: and subscription: chat models", async () => {
+		const mockFetch: typeof fetch = async (input) => {
+			const url = String(input);
+			if (url.endsWith("/models")) {
+				return jsonResponse({
+					object: "list",
+					data: [
+						{ id: "public:gpt-6-luna", context_length: 1050000, capabilities: ["completion", "tools", "vision"] },
+						{ id: "unlimited:qwen/qwen-3.8-27b", context_length: 131072, capabilities: ["completion", "tools"] },
+						{ id: "subscription:z.ai/glm-5.3-flash", context_length: 1000000, capabilities: ["completion", "tools", "vision"] },
+						{ id: "subscription:qwen/qwen3-embedding-8b", context_length: 32768, capabilities: ["embedding"] },
+						{ id: "subscription:openai/whisper-large-v3", capabilities: ["audio_transcription"] },
+						{ id: "subscription:cloudflare/clef-flash", context_length: 16384, capabilities: ["decision", "vision"] },
+					],
+				});
+			}
+			if (url.endsWith("/billing/subscriptions/credits")) {
+				return jsonResponse({
+					allowance: 5000,
+					unit: "ai_credits",
+					models: [
+						{ model: "unlimited:qwen/qwen-3.8-27b", name: "Qwen 3.8 27B", input_per_million: 0, output_per_million: 0 },
+						{
+							model: "subscription:z.ai/glm-5.3-flash",
+							name: "GLM 5.3 Flash",
+							cached_input_per_million: 22,
+							input_per_million: 110,
+							output_per_million: 440,
+						},
+					],
+				});
+			}
+			throw new Error(`Unexpected URL: ${url}`);
+		};
+
+		const result = await loadCatalog({ apiKey: "test-key-redacted", fetch: mockFetch });
+		assert.equal(result.source, "live");
+		assert.deepEqual(
+			result.models.map((m) => m.id),
+			["unlimited:qwen/qwen-3.8-27b", "subscription:z.ai/glm-5.3-flash"],
+		);
+	});
+
+	it("applies default contextWindow when missing, vision input, qwen4-35b override, maxTokens 16384, and reasoning true", () => {
+		const missingCtx = mapToPiModel({
+			id: "subscription:deepseek/deepseek-v4.1-flash",
+			capabilities: ["completion", "tools"],
+		});
+		assert.equal(missingCtx.contextWindow, DEFAULT_CONTEXT_WINDOW);
+		assert.equal(missingCtx.maxTokens, DEFAULT_MAX_TOKENS);
+		assert.equal(missingCtx.reasoning, true);
+		assert.equal(missingCtx.api, "openai-completions");
+		assert.equal(missingCtx.provider, QDIV0_PROVIDER_ID);
+		assert.equal(missingCtx.baseUrl, QDIV0_BASE_URL);
+		assert.deepEqual(missingCtx.input, ["text"]);
+
+		const qwen4 = mapToPiModel({
+			id: "unlimited:qwen/qwen4-35b",
+			context_length: 1048576,
+			capabilities: ["completion", "tools"],
+		});
+		assert.deepEqual(qwen4.input, ["text", "image"]);
+		assert.equal(qwen4.contextWindow, 1048576);
+
+		const visionModel = mapToPiModel({
+			id: "subscription:openai/gpt-6-luna",
+			context_length: 1050000,
+			capabilities: ["completion", "tools", "vision"],
+		});
+		assert.deepEqual(visionModel.input, ["text", "image"]);
+	});
+
+	it("maps credit costs including unlimited = 0, missing cached_input_per_million = 0, and credit name", () => {
+		const unlimited = mapToPiModel(
+			{ id: "unlimited:qwen/qwen-3.8-27b", context_length: 131072, capabilities: ["completion"] },
+			{ model: "unlimited:qwen/qwen-3.8-27b", name: "Qwen 3.8 27B", input_per_million: 99, output_per_million: 99 },
+		);
+		assert.equal(unlimited.name, "Qwen 3.8 27B");
+		assert.deepEqual(unlimited.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+
+		const subWithCache = mapToPiModel(
+			{ id: "subscription:z.ai/glm-5.3-flash", context_length: 1000000, capabilities: ["completion"] },
+			{
+				model: "subscription:z.ai/glm-5.3-flash",
+				name: "GLM 5.3 Flash",
+				cached_input_per_million: 22,
+				input_per_million: 110,
+				output_per_million: 440,
+			},
+		);
+		assert.equal(subWithCache.name, "GLM 5.3 Flash");
+		assert.deepEqual(subWithCache.cost, { input: 110, output: 440, cacheRead: 22, cacheWrite: 0 });
+
+		const subNoCache = mapToPiModel(
+			{ id: "subscription:example/no-cache", context_length: 131072, capabilities: ["completion"] },
+			{ model: "subscription:example/no-cache", name: "No Cache", input_per_million: 10, output_per_million: 20 },
+		);
+		assert.deepEqual(subNoCache.cost, { input: 10, output: 20, cacheRead: 0, cacheWrite: 0 });
+	});
+
+	it("falls back to bundled snapshot prices then 0 when credits endpoint fails", async () => {
+		const mockFetch: typeof fetch = async (input) => {
+			const url = String(input);
+			if (url.endsWith("/models")) {
+				return jsonResponse({
+					object: "list",
+					data: [
+						{ id: "subscription:z.ai/glm-5.3-flash", context_length: 1000000, capabilities: ["completion"] },
+						{ id: "subscription:unknown/new-model", context_length: 65536, capabilities: ["completion"] },
+					],
+				});
+			}
+			return new Response("Internal Server Error", { status: 500 });
+		};
+
+		const result = await loadCatalog({ apiKey: "test-key-redacted", fetch: mockFetch });
+		assert.equal(result.source, "live");
+		const glm = result.models.find((m) => m.id === "subscription:z.ai/glm-5.3-flash");
+		assert.ok(glm);
+		assert.deepEqual(glm.cost, { input: 110, output: 440, cacheRead: 22, cacheWrite: 0 });
+
+		const unknown = result.models.find((m) => m.id === "subscription:unknown/new-model");
+		assert.ok(unknown);
+		assert.deepEqual(unknown.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+	});
+
+	it("falls back to offline snapshot when /v1/models fails", async () => {
+		const mockFetch: typeof fetch = async () => {
+			throw new Error("network down");
+		};
+
+		const result = await loadCatalog({ apiKey: "test-key-redacted", fetch: mockFetch });
+		assert.equal(result.source, "snapshot");
+		assert.ok(result.models.length > 0);
+		assert.ok(result.models.every((m) => m.id.startsWith("unlimited:") || m.id.startsWith("subscription:")));
+		const qwen4 = result.models.find((m) => m.id === "unlimited:qwen/qwen4-35b");
+		assert.ok(qwen4);
+		assert.deepEqual(qwen4.input, ["text", "image"]);
+	});
+
+	it("forwards AbortSignal to fetch", async () => {
+		const controller = new AbortController();
+		let seenSignal: AbortSignal | undefined;
+		const mockFetch: typeof fetch = async (_input, init) => {
+			seenSignal = init?.signal ?? undefined;
+			return new Response("aborted", { status: 500 });
+		};
+
+		await loadCatalog({ apiKey: "test-key-redacted", fetch: mockFetch, signal: controller.signal });
+		assert.equal(seenSignal, controller.signal);
+	});
+});

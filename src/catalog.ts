@@ -1,0 +1,180 @@
+import {
+	SNAPSHOT_CREDITS,
+	SNAPSHOT_MODELS,
+	type Qdiv0CreditEntry,
+	type Qdiv0ModelEntry,
+} from "./snapshot.ts";
+
+export type { Qdiv0CreditEntry, Qdiv0ModelEntry };
+
+export const QDIV0_PROVIDER_ID = "qdiv0" as const;
+export const QDIV0_BASE_URL = "https://api.qdiv0.com/v1" as const;
+export const DEFAULT_CONTEXT_WINDOW = 131072;
+export const DEFAULT_MAX_TOKENS = 16384;
+
+const VISION_OVERRIDE_IDS = new Set<string>(["unlimited:qwen/qwen4-35b"]);
+
+export interface Qdiv0PiModel {
+	id: string;
+	name: string;
+	api: "openai-completions";
+	provider: "qdiv0";
+	baseUrl: string;
+	input: ("text" | "image")[];
+	cost: {
+		input: number;
+		output: number;
+		cacheRead: number;
+		cacheWrite: number;
+	};
+	reasoning: boolean;
+	contextWindow: number;
+	maxTokens: number;
+}
+
+export interface FetchOptions {
+	apiKey: string;
+	fetch?: typeof fetch;
+	signal?: AbortSignal;
+	baseUrl?: string;
+}
+
+export interface LoadCatalogOptions extends FetchOptions {}
+
+export interface CatalogResult {
+	models: Qdiv0PiModel[];
+	source: "live" | "snapshot";
+}
+
+export function isAllowedTier(id: string): boolean {
+	return id.startsWith("unlimited:") || id.startsWith("subscription:");
+}
+
+export function isChatModel(entry: Qdiv0ModelEntry): boolean {
+	return Array.isArray(entry.capabilities) && entry.capabilities.includes("completion");
+}
+
+export function deriveModelName(id: string): string {
+	const withoutTier = id.replace(/^(?:unlimited|subscription):/, "");
+	const slug = withoutTier.includes("/") ? withoutTier.split("/").slice(1).join("/") : withoutTier;
+	return slug || id;
+}
+
+export function mapToPiModel(
+	entry: Qdiv0ModelEntry,
+	creditInfo?: Qdiv0CreditEntry,
+	fallbackCreditInfo?: Qdiv0CreditEntry,
+): Qdiv0PiModel {
+	const isUnlimited = entry.id.startsWith("unlimited:");
+	const hasVision =
+		VISION_OVERRIDE_IDS.has(entry.id) ||
+		(Array.isArray(entry.capabilities) && entry.capabilities.includes("vision"));
+	const input: ("text" | "image")[] = hasVision ? ["text", "image"] : ["text"];
+	const contextWindow =
+		typeof entry.context_length === "number" && entry.context_length > 0
+			? entry.context_length
+			: DEFAULT_CONTEXT_WINDOW;
+
+	const resolvedCredit = creditInfo ?? fallbackCreditInfo;
+	const cost = isUnlimited
+		? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+		: {
+				input: resolvedCredit?.input_per_million ?? 0,
+				output: resolvedCredit?.output_per_million ?? 0,
+				cacheRead: resolvedCredit?.cached_input_per_million ?? 0,
+				cacheWrite: 0,
+			};
+
+	return {
+		id: entry.id,
+		name: resolvedCredit?.name ?? deriveModelName(entry.id),
+		api: "openai-completions",
+		provider: QDIV0_PROVIDER_ID,
+		baseUrl: QDIV0_BASE_URL,
+		input,
+		cost,
+		reasoning: true,
+		contextWindow,
+		maxTokens: DEFAULT_MAX_TOKENS,
+	};
+}
+
+export async function fetchModels(options: FetchOptions): Promise<Qdiv0ModelEntry[]> {
+	const fetchFn = options.fetch ?? globalThis.fetch;
+	const baseUrl = (options.baseUrl ?? QDIV0_BASE_URL).replace(/\/+$/, "");
+	const response = await fetchFn(`${baseUrl}/models`, {
+		method: "GET",
+		headers: {
+			Authorization: `Bearer ${options.apiKey}`,
+			Accept: "application/json",
+		},
+		signal: options.signal,
+	});
+	if (!response.ok) {
+		throw new Error(`qdiv0 /models returned HTTP ${response.status}`);
+	}
+	const payload = (await response.json()) as { data?: unknown };
+	if (!payload || !Array.isArray(payload.data)) {
+		throw new Error("qdiv0 /models returned invalid payload");
+	}
+	return payload.data as Qdiv0ModelEntry[];
+}
+
+export async function fetchCredits(options: FetchOptions): Promise<Map<string, Qdiv0CreditEntry>> {
+	const fetchFn = options.fetch ?? globalThis.fetch;
+	const baseUrl = (options.baseUrl ?? QDIV0_BASE_URL).replace(/\/+$/, "");
+	const response = await fetchFn(`${baseUrl}/billing/subscriptions/credits`, {
+		method: "GET",
+		headers: {
+			Authorization: `Bearer ${options.apiKey}`,
+			Accept: "application/json",
+		},
+		signal: options.signal,
+	});
+	if (!response.ok) {
+		throw new Error(`qdiv0 /billing/subscriptions/credits returned HTTP ${response.status}`);
+	}
+	const payload = (await response.json()) as { models?: unknown };
+	if (!payload || !Array.isArray(payload.models)) {
+		throw new Error("qdiv0 /billing/subscriptions/credits returned invalid payload");
+	}
+	const map = new Map<string, Qdiv0CreditEntry>();
+	for (const item of payload.models as Qdiv0CreditEntry[]) {
+		if (item && typeof item.model === "string") {
+			map.set(item.model, item);
+		}
+	}
+	return map;
+}
+
+export async function loadCatalog(options: LoadCatalogOptions): Promise<CatalogResult> {
+	let rawModels: readonly Qdiv0ModelEntry[];
+	let source: "live" | "snapshot";
+
+	try {
+		const live = await fetchModels(options);
+		if (live.length === 0) {
+			throw new Error("qdiv0 /models returned empty list");
+		}
+		rawModels = live;
+		source = "live";
+	} catch {
+		rawModels = SNAPSHOT_MODELS;
+		source = "snapshot";
+	}
+
+	let liveCredits: Map<string, Qdiv0CreditEntry> | undefined;
+	try {
+		liveCredits = await fetchCredits(options);
+	} catch {
+		liveCredits = undefined;
+	}
+
+	const models = rawModels
+		.filter((entry) => isAllowedTier(entry.id) && isChatModel(entry))
+		.map((entry) =>
+			mapToPiModel(entry, liveCredits?.get(entry.id), SNAPSHOT_CREDITS.get(entry.id)),
+		);
+
+	return { models, source };
+}
