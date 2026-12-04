@@ -6,6 +6,19 @@
   "keywords": [
     "pi-package"
   ],
+  "files": [
+    "src/",
+    "README.md",
+    "LICENSE"
+  ],
+  "homepage": "https://github.com/cristian055/pi-qdiv0-provider#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cristian055/pi-qdiv0-provider.git"
+  },
+  "bugs": {
+    "url": "https://github.com/cristian055/pi-qdiv0-provider/issues"
+  },
   "pi": {
     "extensions": [
       "./src/index.ts"

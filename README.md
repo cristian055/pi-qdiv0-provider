@@ -16,6 +16,12 @@ Install locally from this repository:
 pi install /path/to/ponyfish
 ```
 
+Or install directly from GitHub:
+
+```bash
+pi install git:github.com/cristian055/pi-qdiv0-provider
+```
+
 ### Removing static `models.json` entries
 
 If you previously configured a static `qdiv0` entry in `~/.pi/agent/models.json`, remove it after installing this package. Static `models.json` entries compose on top of and override the registered native provider.
@@ -44,3 +50,7 @@ Pi's UI displays model costs with a `$` prefix, but for `qdiv0` these numbers re
 ## Offline Fallback
 
 A bundled snapshot of usable chat models and credit prices is available synchronously at startup so Pi works offline. When network access is available, `refreshModels` fetches the live `/v1/models` and `/v1/billing/subscriptions/credits` endpoints and falls back to the bundled snapshot if either request fails.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
