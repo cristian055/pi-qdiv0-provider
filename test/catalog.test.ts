@@ -168,4 +168,25 @@ describe("qdiv0 catalog", () => {
 		await loadCatalog({ apiKey: "test-key-redacted", fetch: mockFetch, signal: controller.signal });
 		assert.equal(seenSignal, controller.signal);
 	});
+
+	it("sets thinkingLevelMap on unlimited: models and omits it on subscription: models", () => {
+		const unlimited = mapToPiModel({
+			id: "unlimited:qwen/qwen-3.8-27b",
+			capabilities: ["completion"],
+		});
+		assert.deepEqual(unlimited.thinkingLevelMap, {
+			off: "none",
+			minimal: "low",
+			low: "low",
+			medium: "high",
+			high: "high",
+			xhigh: "high",
+		});
+
+		const subscription = mapToPiModel({
+			id: "subscription:deepseek/deepseek-v4.1-flash",
+			capabilities: ["completion"],
+		});
+		assert.equal(subscription.thinkingLevelMap, undefined);
+	});
 });

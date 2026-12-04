@@ -28,6 +28,7 @@ export interface Qdiv0PiModel {
 		cacheWrite: number;
 	};
 	reasoning: boolean;
+	thinkingLevelMap?: Record<"off" | "minimal" | "low" | "medium" | "high" | "xhigh", "none" | "low" | "high">;
 	contextWindow: number;
 	maxTokens: number;
 }
@@ -94,6 +95,18 @@ export function mapToPiModel(
 		input,
 		cost,
 		reasoning: true,
+		...(isUnlimited
+			? {
+					thinkingLevelMap: {
+						off: "none",
+						minimal: "low",
+						low: "low",
+						medium: "high",
+						high: "high",
+						xhigh: "high",
+					} as const,
+				}
+			: {}),
 		contextWindow,
 		maxTokens: DEFAULT_MAX_TOKENS,
 	};

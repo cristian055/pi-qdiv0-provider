@@ -20,8 +20,8 @@ Installed locally from this repo; no extras beyond the specs below.
 
 | ID | Specs | Route | Status | Commit |
 |---|---|---|---|---|
-| T1 | S1, S4, S5, S6, S7, S8 (catalog parts) | writer | pending | — |
-| T2 | S2, S3, S8 (auth/registration parts), S9 | writer | pending | — |
+| T1 | S1, S4, S5, S6, S7, S8 (catalog parts) | writer | done (`npm test` 6/6) | 4d554a8 (707 lines; 280 are snapshot data) |
+| T2 | S2, S3, S8 (auth/registration parts), S9 | writer | done (`npm test` 13/13; real Pi smoke PONG on 3 unlimited + subscription) | see git log |
 | T3 | install locally + remove static models.json entry + live smoke check | parent, with user confirmation | pending | — |
 
 ## Log
@@ -31,3 +31,4 @@ Installed locally from this repo; no extras beyond the specs below.
 - **L3** (evidence 2026-12-04): `/v1/models` 200, 41 ids: public: 22, subscription: 16, unlimited: 3. Probes: unlimited 200, subscription 200, public 409. `/v1/usage|account|me|plans` 404. Plan screenshot: Unlimited Basic, unlimited models no token quota, 5,000 AI credits/month shared, subscription models consume credits.
 - **L4** (user): "¿hay forma de traer los tokens disponibles?" → evidence: `/v1/billing/subscriptions/credits` 200 (per-model credit prices), `/v1/billing/balance` 401 with API key, `/v1/public/model-prices` 502. Raw snapshots in `$TMPDIR/qdiv0-tiers/`.
 - **L5** (user): tiers "unlimited: + subscription: (Recomendado)"; costs "Sí, créditos como costo (Recomendado)".
+- **L6** (evidence 2026-12-04): real Pi smoke found (a) auth contract mismatch (`resolve` must take `{ctx, credential, signal}` and return `{auth:{apiKey}}`) and (b) unlimited models reject `reasoning_effort` medium/minimal with a misleading 400 "GPU selection or capacity is unavailable"; fixed with `thinkingLevelMap` on unlimited models only.

@@ -1,0 +1,40 @@
+# pi-qdiv0-provider
+
+Pi package that registers the `qdiv0` OpenAI-compatible provider (`https://api.qdiv0.com/v1`, API `openai-completions`) with live catalog refresh, tier filtering, and AI-credit cost mapping.
+
+## Installation
+
+Install locally from this repository:
+
+```bash
+pi install /path/to/ponyfish
+```
+
+### Removing static `models.json` entries
+
+If you previously configured a static `qdiv0` entry in `~/.pi/agent/models.json`, remove it after installing this package. Static `models.json` entries compose on top of and override the registered native provider.
+
+## Authentication
+
+The provider resolves your API key in the following order:
+
+1. Stored Pi credential (`/login qdiv0`, saved in `~/.pi/agent/auth.json` under `qdiv0`)
+2. Environment variable `QDIV0_API_KEY`
+
+The key is never logged, printed, or persisted by the plugin.
+
+## Tiers & Model Filtering
+
+- **Included:** `unlimited:` and `subscription:` chat models (models with `completion` capability). Note: `qdiv0` `unlimited:` models reject `reasoning_effort` `"medium"` / `"minimal"`, so the plugin maps Pi thinking levels to accepted values (`none`, `low`, `high`).
+- **Excluded:** `public:` models and non-chat models (e.g., embeddings, audio transcription, decision models).
+
+## Costs (AI Credits)
+
+Pi's UI displays model costs with a `$` prefix, but for `qdiv0` these numbers represent **AI credits** per million tokens (from `GET /v1/billing/subscriptions/credits`), not US dollars.
+
+- `unlimited:` models have cost `0`.
+- `subscription:` models map `input_per_million`, `output_per_million`, and `cached_input_per_million` (defaulting to `0` when absent).
+
+## Offline Fallback
+
+A bundled snapshot of usable chat models and credit prices is available synchronously at startup so Pi works offline. When network access is available, `refreshModels` fetches the live `/v1/models` and `/v1/billing/subscriptions/credits` endpoints and falls back to the bundled snapshot if either request fails.
