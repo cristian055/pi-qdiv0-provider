@@ -80,15 +80,38 @@ export function getSnapshotModels(): Qdiv0PiModel[] {
 	);
 }
 
+export function selectQdiv0ApiKey(options: {
+	credential?: { type: string; key?: string };
+	envKey?: string;
+}): { apiKey: string; source: "stored" | typeof QDIV0_API_KEY_ENV } | undefined {
+	const stored =
+		options.credential?.type === "api_key"
+			? options.credential.key?.trim()
+			: undefined;
+	if (stored) {
+		return { apiKey: stored, source: "stored" };
+	}
+
+	const env = options.envKey?.trim();
+	if (env) {
+		return { apiKey: env, source: QDIV0_API_KEY_ENV };
+	}
+
+	return undefined;
+}
+
 export function resolveQdiv0ApiKey(options: {
 	storedKey?: string;
 	envKey?: string;
 } = {}): string {
-	const stored = options.storedKey?.trim();
-	if (stored) return stored;
-
-	const env = (options.envKey ?? process.env[QDIV0_API_KEY_ENV])?.trim();
-	if (env) return env;
+	const selected = selectQdiv0ApiKey({
+		credential:
+			options.storedKey !== undefined
+				? { type: "api_key", key: options.storedKey }
+				: undefined,
+		envKey: options.envKey ?? process.env[QDIV0_API_KEY_ENV],
+	});
+	if (selected) return selected.apiKey;
 
 	throw new Error(
 		`Missing qdiv0 API key. Run \`/login qdiv0\` or set ${QDIV0_API_KEY_ENV}.`,
@@ -121,46 +144,46 @@ export async function createQdiv0Provider(
 				name: "qdiv0 API key",
 				login: async (interaction) => {
 					interaction.signal.throwIfAborted();
-					const key = await interaction.prompt({
+					const rawKey = await interaction.prompt({
 						type: "secret",
 						message: "Enter qdiv0 API key",
 					});
 					interaction.signal.throwIfAborted();
+					const key = rawKey.trim();
+					if (!key) {
+						throw new Error("qdiv0 API key cannot be empty");
+					}
 					return { type: "api_key", key };
 				},
 				resolve: async (input) => {
-					const stored =
-						input.credential?.type === "api_key"
-							? input.credential.key?.trim()
-							: undefined;
-					if (stored) {
-						return { auth: { apiKey: stored }, source: "stored" };
-					}
-
-					const envKey = (await input.ctx.env(QDIV0_API_KEY_ENV))?.trim();
-					if (envKey) {
-						return { auth: { apiKey: envKey }, source: QDIV0_API_KEY_ENV };
-					}
-
-					return undefined;
+					input.signal.throwIfAborted();
+					const envKey = await input.ctx.env(QDIV0_API_KEY_ENV);
+					const selected = selectQdiv0ApiKey({
+						credential: input.credential,
+						envKey,
+					});
+					if (!selected) return undefined;
+					return { auth: { apiKey: selected.apiKey }, source: selected.source };
 				},
 			},
 		},
 		getModels: () => currentModels,
 		refreshModels: async (context) => {
 			if (!context.allowNetwork) return;
-			const storedKey =
-				context.credential?.type === "api_key"
-					? context.credential.key?.trim()
-					: undefined;
-			const apiKey = storedKey || process.env[QDIV0_API_KEY_ENV]?.trim();
-			if (!apiKey) return;
+			const selected = selectQdiv0ApiKey({
+				credential: context.credential,
+				envKey: process.env[QDIV0_API_KEY_ENV],
+			});
+			if (!selected) return;
+			context.signal.throwIfAborted();
 			const result = await loadCatalog({
-				apiKey,
+				apiKey: selected.apiKey,
 				fetch: options.fetchImpl,
 				signal: context.signal,
 				baseUrl: context.baseUrl ?? QDIV0_BASE_URL,
 			});
+			context.signal.throwIfAborted();
+			if (result.source !== "live") return;
 			await context.publish({
 				update: () => {
 					currentModels = result.models;

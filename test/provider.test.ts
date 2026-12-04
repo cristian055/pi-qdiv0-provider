@@ -41,6 +41,9 @@ function mockFetch(
 	calls: Array<{ url: string; init?: RequestInit }> = [],
 ): typeof fetch {
 	return (async (input: string | URL | Request, init?: RequestInit) => {
+		if (init?.signal?.aborted) {
+			throw new DOMException("The operation was aborted.", "AbortError");
+		}
 		let url: string;
 		if (typeof input === "string") {
 			url = input;
@@ -113,6 +116,17 @@ describe("qdiv0 provider", () => {
 		});
 		assert.equal(unconfigured, undefined);
 
+		// Honors AbortSignal
+		const aborted = new AbortController();
+		aborted.abort();
+		await assert.rejects(() =>
+			provider.auth.apiKey.resolve({
+				ctx: makeCtx(envKey),
+				credential: { type: "api_key", key: storedKey },
+				signal: aborted.signal,
+			}),
+		);
+
 		// Helper still throws without leaking (hermetic: clear QDIV0_API_KEY)
 		const prevEnv = process.env.QDIV0_API_KEY;
 		delete process.env.QDIV0_API_KEY;
@@ -165,6 +179,7 @@ describe("qdiv0 provider", () => {
 	});
 
 	it("falls back to legacy registration when native provider creation fails", async () => {
+		const secret = "qdiv0-legacy-fallback-secret";
 		const registered: unknown[] = [];
 		const warnings: string[] = [];
 		const origWarn = console.warn;
@@ -172,6 +187,8 @@ describe("qdiv0 provider", () => {
 			warnings.push(args.map(String).join(" "));
 		};
 
+		const prevEnv = process.env.QDIV0_API_KEY;
+		process.env.QDIV0_API_KEY = secret;
 		try {
 			const fakePi = {
 				registerProvider: (...args: unknown[]) => {
@@ -186,6 +203,7 @@ describe("qdiv0 provider", () => {
 			});
 
 			assert.equal(registered.length, 1);
+			assert.equal(typeof (registered[0] as unknown[])[0], "string");
 			const [id, config] = registered[0] as [string, Record<string, unknown>];
 			assert.equal(id, "qdiv0");
 			assert.equal(config.baseUrl, "https://api.qdiv0.com/v1");
@@ -193,8 +211,16 @@ describe("qdiv0 provider", () => {
 			assert.equal(config.api, "openai-completions");
 			assert.ok(Array.isArray(config.models) && config.models.length > 0);
 			assert.ok(warnings.some((w) => w.includes("falling back to legacy")));
+			for (const w of warnings) {
+				assert.ok(!w.includes(secret), "warning must not contain API key");
+			}
 		} finally {
 			console.warn = origWarn;
+			if (prevEnv !== undefined) {
+				process.env.QDIV0_API_KEY = prevEnv;
+			} else {
+				delete process.env.QDIV0_API_KEY;
+			}
 		}
 	});
 
@@ -256,22 +282,75 @@ describe("qdiv0 provider", () => {
 			assert.equal(call.init?.signal, controller.signal);
 		}
 
-		// Already-aborted signal must not replace models
+		// Aborted refresh must reject and retain previously published live-only model
 		const abortedController = new AbortController();
 		abortedController.abort();
-		const beforeAbortIds = provider.getModels().map((m) => m.id);
-		await provider.refreshModels!({
+		await assert.rejects(() =>
+			provider.refreshModels!({
+				allowNetwork: true,
+				signal: abortedController.signal,
+				credential: { type: "api_key", key: secret },
+				publish: async (pub) => {
+					pub.update?.();
+					return true;
+				},
+			}),
+		);
+		assert.ok(
+			provider.getModels().some((m) => m.id === liveOnlyId),
+			"live-only model must survive an aborted refresh",
+		);
+
+		// Failed refresh (snapshot fallback) must retain previously published live-only model
+		const failingProvider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => ({}) as never,
+				streamSimple: () => ({}) as never,
+			}),
+			fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+				const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+				if (url.endsWith("/v1/models") && failingCalls++ === 0) {
+					return new Response(JSON.stringify(liveModelsFixture), {
+						status: 200,
+						headers: { "content-type": "application/json" },
+					});
+				}
+				if (url.endsWith("/v1/billing/subscriptions/credits") && failingCalls === 1) {
+					return new Response(JSON.stringify(creditsFixture), {
+						status: 200,
+						headers: { "content-type": "application/json" },
+					});
+				}
+				if (init?.signal?.aborted) {
+					throw new DOMException("The operation was aborted.", "AbortError");
+				}
+				return new Response("Server Error", { status: 500 });
+			}) as typeof fetch,
+		});
+		let failingCalls = 0;
+		await failingProvider.refreshModels!({
 			allowNetwork: true,
-			signal: abortedController.signal,
+			signal: new AbortController().signal,
 			credential: { type: "api_key", key: secret },
 			publish: async (pub) => {
 				pub.update?.();
 				return true;
 			},
 		});
-		assert.deepEqual(
-			provider.getModels().map((m) => m.id),
-			beforeAbortIds,
+		assert.ok(failingProvider.getModels().some((m) => m.id === liveOnlyId));
+
+		await failingProvider.refreshModels!({
+			allowNetwork: true,
+			signal: new AbortController().signal,
+			credential: { type: "api_key", key: secret },
+			publish: async (pub) => {
+				pub.update?.();
+				return true;
+			},
+		});
+		assert.ok(
+			failingProvider.getModels().some((m) => m.id === liveOnlyId),
+			"live-only model must survive a failed refresh",
 		);
 	});
 
@@ -361,12 +440,27 @@ describe("qdiv0 provider", () => {
 			signal: new AbortController().signal,
 			prompt: async (opts) => {
 				prompts.push(opts);
-				return "qdiv0-login-key-123";
+				return "  qdiv0-login-key-123  ";
 			},
 		});
 		assert.deepEqual(cred, { type: "api_key", key: "qdiv0-login-key-123" });
 		assert.equal(prompts.length, 1);
 		assert.equal(prompts[0].type, "secret");
+
+		// Empty/whitespace-only input throws without echoing input
+		await assert.rejects(
+			() =>
+				provider.auth.apiKey.login!({
+					signal: new AbortController().signal,
+					prompt: async () => "   ",
+				}),
+			(err: unknown) => {
+				assert.ok(err instanceof Error);
+				assert.match(err.message, /cannot be empty/i);
+				assert.ok(!err.message.includes("   "));
+				return true;
+			},
+		);
 
 		// Aborted before prompt
 		const aborted = new AbortController();
@@ -407,10 +501,17 @@ describe("qdiv0 provider", () => {
 	it("never leaks API key in thrown errors or console output", async () => {
 		const secret = "qdiv0-super-secret-do-not-leak";
 		const logs: string[] = [];
+		const origLog = console.log;
+		const origInfo = console.info;
+		const origDebug = console.debug;
 		const origWarn = console.warn;
 		const origError = console.error;
-		console.warn = (...args: unknown[]) => logs.push(args.map(String).join(" "));
-		console.error = (...args: unknown[]) => logs.push(args.map(String).join(" "));
+		const capture = (...args: unknown[]) => logs.push(args.map(String).join(" "));
+		console.log = capture;
+		console.info = capture;
+		console.debug = capture;
+		console.warn = capture;
+		console.error = capture;
 
 		try {
 			const provider = await createQdiv0Provider({
@@ -423,6 +524,7 @@ describe("qdiv0 provider", () => {
 				}) as typeof fetch,
 			});
 
+			// Failing refreshModels path receiving the secret
 			await provider.refreshModels!({
 				allowNetwork: true,
 				signal: new AbortController().signal,
@@ -433,27 +535,33 @@ describe("qdiv0 provider", () => {
 				},
 			});
 
+			// Aborted refreshModels path receiving the secret (throws)
+			const aborted = new AbortController();
+			aborted.abort();
+			let thrownFromRefresh = "";
+			try {
+				await provider.refreshModels!({
+					allowNetwork: true,
+					signal: aborted.signal,
+					credential: { type: "api_key", key: secret },
+					publish: async (pub) => {
+						pub.update?.();
+						return true;
+					},
+				});
+			} catch (err) {
+				thrownFromRefresh = err instanceof Error ? err.message : String(err);
+			}
+			assert.ok(thrownFromRefresh.length > 0);
+			assert.ok(!thrownFromRefresh.includes(secret), "secret must not appear in thrown error");
+
 			for (const line of logs) {
 				assert.ok(!line.includes(secret), "secret must not appear in console output");
 			}
-
-			const prevEnv = process.env.QDIV0_API_KEY;
-			delete process.env.QDIV0_API_KEY;
-			try {
-				let thrownMsg = "";
-				try {
-					resolveQdiv0ApiKey({ storedKey: undefined, envKey: undefined });
-				} catch (err) {
-					thrownMsg = err instanceof Error ? err.message : String(err);
-				}
-				assert.ok(thrownMsg.length > 0);
-				assert.ok(!thrownMsg.includes(secret), "secret must not appear in thrown error");
-			} finally {
-				if (prevEnv !== undefined) {
-					process.env.QDIV0_API_KEY = prevEnv;
-				}
-			}
 		} finally {
+			console.log = origLog;
+			console.info = origInfo;
+			console.debug = origDebug;
 			console.warn = origWarn;
 			console.error = origError;
 		}
