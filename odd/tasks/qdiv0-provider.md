@@ -22,7 +22,7 @@ Installed locally from this repo; no extras beyond the specs below.
 |---|---|---|---|---|
 | T1 | S1, S4, S5, S6, S7, S8 (catalog parts) | writer | done (`npm test` 6/6) | 4d554a8 (707 lines; 280 are snapshot data) |
 | T2 | S2, S3, S8 (auth/registration parts), S9 | writer | done (`npm test` 13/13; real Pi smoke PONG on 3 unlimited + subscription) | see git log |
-| T3 | install locally + remove static models.json entry + live smoke check | parent, with user confirmation | pending | — |
+| T3 | install locally + remove static models.json entry + live smoke check | parent, with user confirmation | done (installed from main clone; 15 models; PONG both tiers via stored credential) | main ff to 9a6dfb3 |
 
 ## Log
 
@@ -35,3 +35,4 @@ Installed locally from this repo; no extras beyond the specs below.
 - **L7** (evidence 2026-12-04): native review of 8b12f3a approved with 5 advisory findings (R3-001..005); independent verifier found no key leak but `/login qdiv0` missing a `login` hook. Fixed with tests (16/16) and re-smoked (15 models; PONG on unlimited + subscription).
 - **L8** (user, verbatim): "vamos a editar el readme y agregar Built with Gentle-AI ... Paste this into your README and the badge links back here: Built with Gentle-AI <a href="https://github.com/Gentleman-Programming/gentle-ai"> <img width="220" src="https://raw.githubusercontent.com/Gentleman-Programming/gentle-ai/main/docs/assets/brand/built-with-gentle-ai.png" alt="Built with Gentle-AI" /> </a> ... Keep the image URL exactly as shown ... ademas en la primera linea decir que inspiracion y todo es gracias a https://github.com/gtrabanco/pi-nan-provider el merece el credito de lo realizado"
 - **L9** (evidence 2026-12-04): native review of eff56b2 approved (4 advisory); verifier found no key leak but D1 (aborted/failed refresh replaced live list), D2/D3 vacuous tests. Fixed with login trim/empty rejection, single key selector, abort handling, live-only publish (16/16 both env states; real smoke 15 models, PONG both tiers). R3-001 (no second registration on host rejection) kept by design.
+- **L10** (user): install choice "Primero merge a main, luego instalar". Evidence 2026-12-04: main fast-forwarded to 9a6dfb3 in /Users/usuario/orca/projects/qdiv0-pi; backup ~/.pi/agent/models.json.bak-qdiv0-plugin-20261204-111157; removed providers.qdiv0 (14 static models); `pi install /Users/usuario/orca/projects/qdiv0-pi`; without QDIV0_API_KEY: 15 models listed, PONG on unlimited:qwen/qwen4-35b and subscription:deepseek/deepseek-v4.1-flash (stored credential path). `pi auth check` reports invalid_state/provider_not_found for extension providers (same for nan) — CLI limitation. Native review of 9a6dfb3 unavailable (reviewer relay timeout); independent verifier PASS.
