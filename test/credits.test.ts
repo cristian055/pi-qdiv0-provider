@@ -151,6 +151,94 @@ describe("qdiv0 credits command", () => {
 		assert.match(output, /2026-12-27/);
 	});
 
+	it("renders a summary when the payload reports only allowance and unit", async () => {
+		const harness = await setup({
+			storedKey: fakeKey,
+			fetchImpl: (async () =>
+				new Response(JSON.stringify({ allowance: 5000, unit: "ai_credits" }), {
+					status: 200,
+					headers: { "content-type": "application/json" },
+				})) as typeof fetch,
+		});
+
+		const output = await invoke(harness);
+		assert.doesNotMatch(output, /invalid payload/);
+		assert.doesNotMatch(output, /Could not fetch/);
+		assert.match(output, /5000/);
+		assert.match(output, /ai_credits/);
+		assert.match(output, /allowance/);
+		assert.match(output, /did not report available balance/);
+		assert.doesNotMatch(output, /Reserved/);
+		assert.doesNotMatch(output, /Status/);
+		assert.doesNotMatch(output, /Period ends/);
+	});
+
+	it("defaults the unit to ai_credits when the payload omits it", async () => {
+		const harness = await setup({
+			storedKey: fakeKey,
+			fetchImpl: (async () =>
+				new Response(JSON.stringify({ allowance: 1200 }), {
+					status: 200,
+					headers: { "content-type": "application/json" },
+				})) as typeof fetch,
+		});
+
+		const output = await invoke(harness);
+		assert.match(output, /1200/);
+		assert.match(output, /ai_credits/);
+	});
+
+	it("omits optional lines that the payload does not report", async () => {
+		const harness = await setup({
+			storedKey: fakeKey,
+			fetchImpl: (async () =>
+				new Response(
+					JSON.stringify({
+						allowance: 5000,
+						unit: "ai_credits",
+						available: 1000,
+						reserved: 25,
+					}),
+					{ status: 200, headers: { "content-type": "application/json" } },
+				)) as typeof fetch,
+		});
+
+		const output = await invoke(harness);
+		assert.match(output, /1000\.00 \/ 5000\.00 ai_credits available/);
+		assert.match(output, /Reserved: 25\.00 ai_credits/);
+		assert.doesNotMatch(output, /Status/);
+		assert.doesNotMatch(output, /Period ends/);
+	});
+
+	it("renders the status line only when active is a boolean", async () => {
+		const harness = await setup({
+			storedKey: fakeKey,
+			fetchImpl: (async () =>
+				new Response(
+					JSON.stringify({ allowance: 5000, unit: "ai_credits", available: 10, active: false }),
+					{ status: 200, headers: { "content-type": "application/json" } },
+				)) as typeof fetch,
+		});
+
+		const output = await invoke(harness);
+		assert.match(output, /Status: inactive/);
+	});
+
+	it("reports an invalid payload error when allowance is missing", async () => {
+		const harness = await setup({
+			storedKey: fakeKey,
+			fetchImpl: (async () =>
+				new Response(JSON.stringify({ unit: "ai_credits", available: 10 }), {
+					status: 200,
+					headers: { "content-type": "application/json" },
+				})) as typeof fetch,
+		});
+
+		const output = await invoke(harness);
+		assert.match(output, /invalid payload/);
+		assert.doesNotMatch(output, /available"/);
+	});
+
 	it("reports the HTTP status on an error response without throwing", async () => {
 		const harness = await setup({
 			storedKey: fakeKey,

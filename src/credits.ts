@@ -7,11 +7,11 @@ const DEFAULT_TIMEOUT_MS = 10_000;
 export interface Qdiv0Credits {
 	allowance: number;
 	unit: string;
-	available: number;
-	reserved: number;
-	period_start: string;
-	period_end: string;
-	active: boolean;
+	available?: number;
+	reserved?: number;
+	period_start?: string;
+	period_end?: string;
+	active?: boolean;
 }
 
 export interface CreditsContext {
@@ -37,12 +37,21 @@ function formatNumber(value: number): string {
 
 export function formatCreditsSummary(credits: Qdiv0Credits): string {
 	const unit = credits.unit || "ai_credits";
-	return [
-		`qdiv0 AI credits: ${formatNumber(credits.available)} / ${formatNumber(credits.allowance)} ${unit} available`,
-		`Reserved: ${formatNumber(credits.reserved)} ${unit}`,
-		`Status: ${credits.active ? "active" : "inactive"}`,
-		`Period ends: ${credits.period_end}`,
-	].join("\n");
+	const lines = [
+		typeof credits.available === "number"
+			? `qdiv0 AI credits: ${formatNumber(credits.available)} / ${formatNumber(credits.allowance)} ${unit} available`
+			: `qdiv0 AI credits: ${formatNumber(credits.allowance)} ${unit} allowance (endpoint did not report available balance)`,
+	];
+	if (typeof credits.reserved === "number") {
+		lines.push(`Reserved: ${formatNumber(credits.reserved)} ${unit}`);
+	}
+	if (typeof credits.active === "boolean") {
+		lines.push(`Status: ${credits.active ? "active" : "inactive"}`);
+	}
+	if (credits.period_end) {
+		lines.push(`Period ends: ${credits.period_end}`);
+	}
+	return lines.join("\n");
 }
 
 export async function fetchQdiv0Credits(
@@ -69,18 +78,19 @@ export async function fetchQdiv0Credits(
 			throw new Error(`qdiv0 credits request returned HTTP ${response.status}`);
 		}
 		const payload = (await response.json()) as Partial<Qdiv0Credits>;
-		if (!payload || typeof payload.available !== "number" || typeof payload.allowance !== "number") {
+		if (!payload || typeof payload.allowance !== "number") {
 			throw new Error("qdiv0 credits request returned an invalid payload");
 		}
-		return {
+		const credits: Qdiv0Credits = {
 			allowance: payload.allowance,
 			unit: typeof payload.unit === "string" ? payload.unit : "ai_credits",
-			available: payload.available,
-			reserved: typeof payload.reserved === "number" ? payload.reserved : 0,
-			period_start: typeof payload.period_start === "string" ? payload.period_start : "",
-			period_end: typeof payload.period_end === "string" ? payload.period_end : "unknown",
-			active: payload.active === true,
 		};
+		if (typeof payload.available === "number") credits.available = payload.available;
+		if (typeof payload.reserved === "number") credits.reserved = payload.reserved;
+		if (typeof payload.period_start === "string") credits.period_start = payload.period_start;
+		if (typeof payload.period_end === "string") credits.period_end = payload.period_end;
+		if (typeof payload.active === "boolean") credits.active = payload.active;
+		return credits;
 	} finally {
 		clearTimeout(timer);
 		options.signal?.removeEventListener("abort", onOuterAbort);
