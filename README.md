@@ -25,10 +25,6 @@ git clone https://github.com/cristian055/pi-qdiv0-provider.git
 pi install ./pi-qdiv0-provider
 ```
 
-### Removing static `models.json` entries
-
-If you previously configured a static `qdiv0` entry in `~/.pi/agent/models.json`, remove it after installing this package. Static `models.json` entries compose on top of and override the registered native provider.
-
 ## Authentication
 
 The provider resolves your API key in the following order:
