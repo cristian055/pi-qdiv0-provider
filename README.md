@@ -10,16 +10,19 @@ Pi package that registers the `qdiv0` OpenAI-compatible provider (`https://api.q
 
 ## Installation
 
-Install locally from this repository:
-
-```bash
-pi install /path/to/ponyfish
-```
-
-Or install directly from GitHub:
+Install directly from GitHub:
 
 ```bash
 pi install git:github.com/cristian055/pi-qdiv0-provider
+```
+
+Run `pi update --extensions` to pull the latest version.
+
+### From a local clone (development)
+
+```bash
+git clone https://github.com/cristian055/pi-qdiv0-provider.git
+pi install ./pi-qdiv0-provider
 ```
 
 ### Removing static `models.json` entries
