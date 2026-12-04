@@ -34,6 +34,16 @@ The provider resolves your API key in the following order:
 
 The key is never logged, printed, or persisted by the plugin.
 
+## Checking your AI-credit balance
+
+Run the `/qdiv0:credits` command inside Pi to see your subscription's AI-credit balance:
+
+```
+/qdiv0:credits
+```
+
+It calls `GET /v1/billing/subscriptions/credits` with your resolved API key (stored credential first, then `QDIV0_API_KEY`) and shows the available credits against your allowance, the reserved amount, the subscription status, and the end of the current billing period. If no key is configured it tells you to run `/login qdiv0` or set `QDIV0_API_KEY`; if the request fails it reports the HTTP status or network error. The API key itself is never printed.
+
 ## Tiers & Model Filtering
 
 - **Included:** `unlimited:` and `subscription:` chat models (models with `completion` capability). Note: `qdiv0` `unlimited:` models reject `reasoning_effort` `"medium"` / `"minimal"`, so the plugin maps Pi thinking levels to accepted values (`none`, `low`, `high`).
