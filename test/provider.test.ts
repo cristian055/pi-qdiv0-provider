@@ -36,8 +36,11 @@ const creditsFixture = {
 	],
 };
 
-function mockFetch(responses: Record<string, { status: number; body: unknown }>): typeof fetch {
-	return (async (input: string | URL | Request, _init?: RequestInit) => {
+function mockFetch(
+	responses: Record<string, { status: number; body: unknown }>,
+	calls: Array<{ url: string; init?: RequestInit }> = [],
+): typeof fetch {
+	return (async (input: string | URL | Request, init?: RequestInit) => {
 		let url: string;
 		if (typeof input === "string") {
 			url = input;
@@ -46,6 +49,7 @@ function mockFetch(responses: Record<string, { status: number; body: unknown }>)
 		} else {
 			url = input.url;
 		}
+		calls.push({ url, init });
 		const match = Object.entries(responses).find(([path]) => url.endsWith(path));
 		if (!match) {
 			return new Response("Not Found", { status: 404 });
@@ -194,12 +198,27 @@ describe("qdiv0 provider", () => {
 		}
 	});
 
-	it("refreshModels publishes live models and honors AbortSignal", async () => {
+	it("refreshModels publishes live models, sends auth header to baseUrl, and honors AbortSignal", async () => {
 		const secret = "qdiv0-live-secret-777";
-		const fetchImpl = mockFetch({
-			"/v1/models": { status: 200, body: modelsFixture },
-			"/v1/billing/subscriptions/credits": { status: 200, body: creditsFixture },
-		});
+		const liveOnlyId = "subscription:test/live-only-model-999";
+		const liveModelsFixture = {
+			data: [
+				...modelsFixture.data,
+				{
+					id: liveOnlyId,
+					context_length: 65536,
+					capabilities: ["completion"],
+				},
+			],
+		};
+		const calls: Array<{ url: string; init?: RequestInit }> = [];
+		const fetchImpl = mockFetch(
+			{
+				"/v1/models": { status: 200, body: liveModelsFixture },
+				"/v1/billing/subscriptions/credits": { status: 200, body: creditsFixture },
+			},
+			calls,
+		);
 
 		const provider = await createQdiv0Provider({
 			resolveApi: async () => ({
@@ -224,7 +243,165 @@ describe("qdiv0 provider", () => {
 		});
 
 		assert.equal(published, true);
-		assert.ok(provider.getModels().length > 0);
+		const modelIds = provider.getModels().map((m) => m.id);
+		assert.ok(modelIds.includes(liveOnlyId), "getModels() must return live models after refresh");
+		assert.ok(calls.length > 0, "expected fetch calls");
+		for (const call of calls) {
+			assert.ok(
+				call.url.startsWith(`${QDIV0_BASE_URL}/`),
+				`expected request to ${QDIV0_BASE_URL}, got ${call.url}`,
+			);
+			const headers = new Headers(call.init?.headers);
+			assert.equal(headers.get("authorization"), `Bearer ${secret}`);
+			assert.equal(call.init?.signal, controller.signal);
+		}
+
+		// Already-aborted signal must not replace models
+		const abortedController = new AbortController();
+		abortedController.abort();
+		const beforeAbortIds = provider.getModels().map((m) => m.id);
+		await provider.refreshModels!({
+			allowNetwork: true,
+			signal: abortedController.signal,
+			credential: { type: "api_key", key: secret },
+			publish: async (pub) => {
+				pub.update?.();
+				return true;
+			},
+		});
+		assert.deepEqual(
+			provider.getModels().map((m) => m.id),
+			beforeAbortIds,
+		);
+	});
+
+	it("refreshModels handles missing key, env fallback, and allowNetwork: false", async () => {
+		const calls: Array<{ url: string; init?: RequestInit }> = [];
+		const fetchImpl = mockFetch(
+			{
+				"/v1/models": { status: 200, body: modelsFixture },
+				"/v1/billing/subscriptions/credits": { status: 200, body: creditsFixture },
+			},
+			calls,
+		);
+
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => ({}) as never,
+				streamSimple: () => ({}) as never,
+			}),
+			fetchImpl,
+		});
+
+		const snapshotIds = provider.getModels().map((m) => m.id);
+		const prevEnv = process.env.QDIV0_API_KEY;
+		delete process.env.QDIV0_API_KEY;
+		try {
+			// allowNetwork: true with no credential and no env -> no fetch, no throw, keeps snapshot
+			await provider.refreshModels!({
+				allowNetwork: true,
+				signal: new AbortController().signal,
+				publish: async (pub) => {
+					pub.update?.();
+					return true;
+				},
+			});
+			assert.equal(calls.length, 0);
+			assert.deepEqual(
+				provider.getModels().map((m) => m.id),
+				snapshotIds,
+			);
+
+			// allowNetwork: false -> no fetch, keeps snapshot
+			await provider.refreshModels!({
+				allowNetwork: false,
+				signal: new AbortController().signal,
+				credential: { type: "api_key", key: "qdiv0-unused-key" },
+				publish: async (pub) => {
+					pub.update?.();
+					return true;
+				},
+			});
+			assert.equal(calls.length, 0);
+
+			// allowNetwork: true with QDIV0_API_KEY env fallback -> fetches with env key
+			process.env.QDIV0_API_KEY = "qdiv0-env-refresh-key";
+			await provider.refreshModels!({
+				allowNetwork: true,
+				signal: new AbortController().signal,
+				publish: async (pub) => {
+					pub.update?.();
+					return true;
+				},
+			});
+			assert.ok(calls.length > 0);
+			const headers = new Headers(calls[0].init?.headers);
+			assert.equal(headers.get("authorization"), "Bearer qdiv0-env-refresh-key");
+		} finally {
+			if (prevEnv !== undefined) {
+				process.env.QDIV0_API_KEY = prevEnv;
+			} else {
+				delete process.env.QDIV0_API_KEY;
+			}
+		}
+	});
+
+	it("auth.apiKey.login prompts for secret key and honors AbortSignal", async () => {
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => ({}) as never,
+				streamSimple: () => ({}) as never,
+			}),
+		});
+
+		assert.equal(typeof provider.auth.apiKey.login, "function");
+
+		const prompts: Array<{ type: string; message: string }> = [];
+		const cred = await provider.auth.apiKey.login!({
+			signal: new AbortController().signal,
+			prompt: async (opts) => {
+				prompts.push(opts);
+				return "qdiv0-login-key-123";
+			},
+		});
+		assert.deepEqual(cred, { type: "api_key", key: "qdiv0-login-key-123" });
+		assert.equal(prompts.length, 1);
+		assert.equal(prompts[0].type, "secret");
+
+		// Aborted before prompt
+		const aborted = new AbortController();
+		aborted.abort();
+		await assert.rejects(() =>
+			provider.auth.apiKey.login!({
+				signal: aborted.signal,
+				prompt: async () => "should-not-return",
+			}),
+		);
+	});
+
+	it("propagates registerProvider errors without falling back to legacy registration", async () => {
+		const registered: unknown[] = [];
+		const fakePi = {
+			registerProvider: (...args: unknown[]) => {
+				registered.push(args);
+				throw new Error("host rejected registration");
+			},
+		};
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => ({}) as never,
+				streamSimple: () => ({}) as never,
+			}),
+		});
+
+		await assert.rejects(
+			() =>
+				qdiv0Extension(fakePi as never, {
+					createProvider: async () => provider,
+				}),
+			/host rejected registration/,
+		);
+		assert.equal(registered.length, 1);
 	});
 
 	it("never leaks API key in thrown errors or console output", async () => {
@@ -258,6 +435,23 @@ describe("qdiv0 provider", () => {
 
 			for (const line of logs) {
 				assert.ok(!line.includes(secret), "secret must not appear in console output");
+			}
+
+			const prevEnv = process.env.QDIV0_API_KEY;
+			delete process.env.QDIV0_API_KEY;
+			try {
+				let thrownMsg = "";
+				try {
+					resolveQdiv0ApiKey({ storedKey: undefined, envKey: undefined });
+				} catch (err) {
+					thrownMsg = err instanceof Error ? err.message : String(err);
+				}
+				assert.ok(thrownMsg.length > 0);
+				assert.ok(!thrownMsg.includes(secret), "secret must not appear in thrown error");
+			} finally {
+				if (prevEnv !== undefined) {
+					process.env.QDIV0_API_KEY = prevEnv;
+				}
 			}
 		} finally {
 			console.warn = origWarn;

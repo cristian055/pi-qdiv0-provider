@@ -43,6 +43,11 @@ export interface AuthResult {
 	source?: string;
 }
 
+export interface ProviderAuthInteraction {
+	signal: AbortSignal;
+	prompt(options: { type: string; message: string }): Promise<string>;
+}
+
 export interface Qdiv0Provider {
 	readonly id: string;
 	readonly name: string;
@@ -50,6 +55,7 @@ export interface Qdiv0Provider {
 	readonly auth: {
 		apiKey: {
 			name: string;
+			login?: (interaction: ProviderAuthInteraction) => Promise<ApiKeyCredential>;
 			resolve: (input: {
 				ctx: AuthContext;
 				credential?: ApiKeyCredential;
@@ -113,6 +119,15 @@ export async function createQdiv0Provider(
 		auth: {
 			apiKey: {
 				name: "qdiv0 API key",
+				login: async (interaction) => {
+					interaction.signal.throwIfAborted();
+					const key = await interaction.prompt({
+						type: "secret",
+						message: "Enter qdiv0 API key",
+					});
+					interaction.signal.throwIfAborted();
+					return { type: "api_key", key };
+				},
 				resolve: async (input) => {
 					const stored =
 						input.credential?.type === "api_key"
@@ -135,8 +150,11 @@ export async function createQdiv0Provider(
 		refreshModels: async (context) => {
 			if (!context.allowNetwork) return;
 			const storedKey =
-				context.credential?.type === "api_key" ? context.credential.key : undefined;
-			const apiKey = resolveQdiv0ApiKey({ storedKey });
+				context.credential?.type === "api_key"
+					? context.credential.key?.trim()
+					: undefined;
+			const apiKey = storedKey || process.env[QDIV0_API_KEY_ENV]?.trim();
+			if (!apiKey) return;
 			const result = await loadCatalog({
 				apiKey,
 				fetch: options.fetchImpl,

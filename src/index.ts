@@ -20,21 +20,22 @@ export default async function qdiv0ProviderExtension(
 	deps: ExtensionDeps = {},
 ): Promise<void> {
 	const buildProvider = deps.createProvider ?? (() => createQdiv0Provider());
+	let provider: Qdiv0Provider;
 	try {
-		const provider = await buildProvider();
-		pi.registerProvider(provider);
-		return;
+		provider = await buildProvider();
 	} catch (error) {
 		console.warn(
 			`[pi-qdiv0-provider] native provider path failed (${error instanceof Error ? error.message : String(error)}); falling back to legacy config form (env-var auth only).`,
 		);
+		pi.registerProvider(QDIV0_PROVIDER_ID, {
+			name: QDIV0_PROVIDER_ID,
+			baseUrl: QDIV0_BASE_URL,
+			apiKey: `$${QDIV0_API_KEY_ENV}`,
+			api: "openai-completions",
+			models: getSnapshotModels(),
+		});
+		return;
 	}
 
-	pi.registerProvider(QDIV0_PROVIDER_ID, {
-		name: QDIV0_PROVIDER_ID,
-		baseUrl: QDIV0_BASE_URL,
-		apiKey: `$${QDIV0_API_KEY_ENV}`,
-		api: "openai-completions",
-		models: getSnapshotModels(),
-	});
+	pi.registerProvider(provider);
 }
