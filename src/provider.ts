@@ -169,7 +169,13 @@ export function readStoredCredentialFile(authPath: string): ApiKeyCredential | u
 		if ((error as { code?: unknown }).code === "ENOENT") return undefined;
 		throw error;
 	}
-	const data: unknown = JSON.parse(raw.replace(/^\uFEFF/, ""));
+	let data: unknown;
+	try {
+		data = JSON.parse(raw.replace(/^\uFEFF/, ""));
+	} catch {
+		// Fixed message: JSON.parse errors can echo a fragment of the file, which holds keys.
+		throw new Error("auth.json is not valid JSON");
+	}
 	if (!data || typeof data !== "object" || Array.isArray(data)) {
 		throw new Error("auth.json does not contain an object");
 	}
@@ -182,19 +188,32 @@ export function readStoredCredentialFile(authPath: string): ApiKeyCredential | u
 	return credential;
 }
 
+/** The slice of pi-coding-agent the credential reader needs. */
+export interface CodingAgentModule {
+	readStoredCredential?: (providerId: string) => unknown;
+	getAgentDir?: () => string;
+}
+
+/** Loads pi-coding-agent; injectable so tests never depend on the package resolving. */
+export type CodingAgentLoader = () => Promise<CodingAgentModule>;
+
+const defaultCodingAgentLoader: CodingAgentLoader = async () =>
+	(await import("@earendil-works/pi-coding-agent")) as CodingAgentModule;
+
 /**
  * Reads the qdiv0 credential through Pi's public `readStoredCredential`, which
  * reads the same auth.json the provider is registered against.
  *
- * Resolves `undefined` only when nothing is stored; an unavailable reader, an
- * unreadable file or an entry that is not a qdiv0 api-key credential rejects, so
- * callers can tell "nothing stored" apart from "could not read" (S8).
+ * Resolves `undefined` only when nothing is stored (missing file or no `qdiv0`
+ * entry); an unavailable reader, an unreadable file or an entry that is not a
+ * qdiv0 api-key credential rejects, so callers can tell "nothing stored" apart
+ * from "could not read" (S8). When Pi's reader reports nothing but the probe
+ * finds a qdiv0 entry, the entry wins so a stored key is never dropped (S9a).
  */
-export async function readQdiv0StoredCredential(): Promise<ApiKeyCredential | undefined> {
-	const pi = (await import("@earendil-works/pi-coding-agent")) as {
-		readStoredCredential?: (providerId: string) => unknown;
-		getAgentDir?: () => string;
-	};
+export async function readQdiv0StoredCredential(
+	loadModule: CodingAgentLoader = defaultCodingAgentLoader,
+): Promise<ApiKeyCredential | undefined> {
+	const pi = await loadModule();
 	if (typeof pi.readStoredCredential !== "function") {
 		throw new Error("readStoredCredential is not available on @earendil-works/pi-coding-agent");
 	}
@@ -204,9 +223,10 @@ export async function readQdiv0StoredCredential(): Promise<ApiKeyCredential | un
 			throw new Error("getAgentDir is not available on @earendil-works/pi-coding-agent");
 		}
 		// Pi's reader turns IO and parse failures into "nothing stored"; probe the same file so
-		// login never replaces a stored key it could not read (S8).
-		readStoredCredentialFile(join(pi.getAgentDir(), "auth.json"));
-		return undefined;
+		// login never replaces a stored key it could not read (S8), and use the entry it finds so
+		// a key Pi's reader missed is never reported as absent (S9a). The probe already validates
+		// the entry, throwing for an invalid shape and returning undefined only when absent.
+		return readStoredCredentialFile(join(pi.getAgentDir(), "auth.json"));
 	}
 	const credential = normalizeStoredCredential(stored);
 	if (!credential) {

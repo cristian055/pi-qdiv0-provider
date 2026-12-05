@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import qdiv0Extension from "../src/index.ts";
 import {
 	QDIV0_API_KEY_ENV,
@@ -9,6 +12,7 @@ import {
 	readQdiv0StoredCredential,
 	readStoredCredentialFile,
 	resolveQdiv0ApiKey,
+	type CodingAgentLoader,
 	type StoredCredentialReader,
 } from "../src/provider.ts";
 import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID } from "../src/catalog.ts";
@@ -75,6 +79,30 @@ async function captureChoicePrompt(readStoredCredential: () => unknown): Promise
 function optionLabels(prompt: PromptCapture): string[] {
 	return (prompt.options ?? []).map((option) => option.label);
 }
+
+// Temp auth fixtures so the production reader is exercised without touching ~/.pi/agent/auth.json.
+const tempAuthDirs: string[] = [];
+function tempAuthDirWriting(raw: string): string {
+	const dir = mkdtempSync(join(tmpdir(), "qdiv0-auth-"));
+	tempAuthDirs.push(dir);
+	writeFileSync(join(dir, "auth.json"), raw);
+	return dir;
+}
+function tempAuthDirWith(authJson: unknown): string {
+	return tempAuthDirWriting(JSON.stringify(authJson));
+}
+function tempAuthDirEmpty(): string {
+	const dir = mkdtempSync(join(tmpdir(), "qdiv0-auth-"));
+	tempAuthDirs.push(dir);
+	return dir;
+}
+/** A module loader whose `getAgentDir` points at a temp dir (never the real agent dir). */
+function loaderPointingAt(dir: string, read: () => unknown = () => undefined): CodingAgentLoader {
+	return async () => ({
+		readStoredCredential: read as (providerId: string) => unknown,
+		getAgentDir: () => dir,
+	});
+}
 const accountPrompt = {
 	type: "secret",
 	message: "Enter qdiv0 account API key (tk_…)",
@@ -136,6 +164,10 @@ describe("qdiv0 provider", () => {
 	});
 
 	afterEach(() => {
+		while (tempAuthDirs.length > 0) {
+			const dir = tempAuthDirs.pop();
+			if (dir) rmSync(dir, { recursive: true, force: true });
+		}
 		if (originalApiKey === undefined) delete process.env[QDIV0_API_KEY_ENV];
 		else process.env[QDIV0_API_KEY_ENV] = originalApiKey;
 		if (originalUserKey === undefined) delete process.env[QDIV0_USER_API_KEY_ENV];
@@ -918,6 +950,12 @@ describe("qdiv0 provider", () => {
 				stream: () => ({}) as never,
 				streamSimple: () => ({}) as never,
 			}),
+			// Injected loader: the outcome does not depend on the package resolving and never
+			// touches the real auth file (S9c).
+			readStoredCredential: () =>
+				readQdiv0StoredCredential(async () => {
+					throw new Error("pi-coding-agent is not available");
+				}),
 		});
 
 		await assert.rejects(
@@ -942,8 +980,99 @@ describe("qdiv0 provider", () => {
 	});
 
 	it("the production reader reports a failed read instead of reporting nothing stored", async () => {
-		// This repository has no @earendil-works/pi-coding-agent installed, so the import fails.
-		await assert.rejects(() => readQdiv0StoredCredential());
+		const corrupt = tempAuthDirWriting("{ not valid json SECRET_LEAK_DO_NOT");
+		await assert.rejects(() => readQdiv0StoredCredential(loaderPointingAt(corrupt)));
+	});
+
+	it("uses the probed entry when Pi's reader reports nothing but the file has a qdiv0 key", async () => {
+		const dir = tempAuthDirWith({
+			qdiv0: {
+				type: "api_key",
+				key: "tk-probed-911",
+				env: { [QDIV0_USER_API_KEY_ENV]: "uk-probed-912" },
+			},
+		});
+
+		const cred = await readQdiv0StoredCredential(loaderPointingAt(dir));
+
+		assert.deepEqual(cred, {
+			type: "api_key",
+			key: "tk-probed-911",
+			env: { [QDIV0_USER_API_KEY_ENV]: "uk-probed-912" },
+		});
+	});
+
+	it("fails instead of reporting nothing stored when the probe finds an invalid qdiv0 entry", async () => {
+		const dir = tempAuthDirWith({ qdiv0: "garbage" });
+
+		await assert.rejects(() => readQdiv0StoredCredential(loaderPointingAt(dir)));
+
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => ({}) as never,
+				streamSimple: () => ({}) as never,
+			}),
+			readStoredCredential: () => readQdiv0StoredCredential(loaderPointingAt(dir)),
+		});
+		let prompts = 0;
+		await assert.rejects(
+			() =>
+				provider.auth.apiKey.login!({
+					signal: new AbortController().signal,
+					prompt: async () => {
+						prompts += 1;
+						return "account";
+					},
+				}),
+			(err: unknown) => {
+				if (!(err instanceof Error)) throw new Error("expected an Error");
+				assert.equal(
+					err.message,
+					"Could not read the stored qdiv0 credential; nothing was changed.",
+				);
+				return true;
+			},
+		);
+		assert.equal(prompts, 0);
+	});
+
+	it("reports nothing stored for a missing file or a file without a qdiv0 entry", async () => {
+		assert.equal(
+			await readQdiv0StoredCredential(loaderPointingAt(tempAuthDirEmpty())),
+			undefined,
+			"a missing auth.json means nothing is stored",
+		);
+		assert.equal(
+			await readQdiv0StoredCredential(
+				loaderPointingAt(tempAuthDirWith({ other: { type: "api_key", key: "x" } })),
+			),
+			undefined,
+			"a file without a qdiv0 entry means nothing is stored",
+		);
+	});
+
+	it("raises a fixed message with no file fragment when the auth file is corrupt JSON", () => {
+		const dir = tempAuthDirWriting('{ "qdiv0": { "key": "tk_SECRET_LEAK_DO_NOT');
+		assert.throws(
+			() => readStoredCredentialFile(join(dir, "auth.json")),
+			(err: unknown) => {
+				if (!(err instanceof Error)) throw new Error("expected an Error");
+				const message = err.message;
+				assert.equal(message, "auth.json is not valid JSON");
+				assert.ok(!message.includes("SECRET_LEAK"));
+				assert.ok(!message.includes("tk_SECRET"));
+				assert.ok(!message.includes("qdiv0"));
+				return true;
+			},
+		);
+	});
+
+	it("uses the injected module loader instead of importing the real package", async () => {
+		const cred = await readQdiv0StoredCredential(async () => ({
+			readStoredCredential: () => ({ type: "api_key", key: "tk-from-loader-913" }),
+			getAgentDir: () => "/should-not-be-read",
+		}));
+		assert.deepEqual(cred, { type: "api_key", key: "tk-from-loader-913" });
 	});
 
 	it("tells a missing auth.json apart from an unreadable one", () => {
