@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
 	QDIV0_BASE_URL,
 	QDIV0_PROVIDER_ID,
@@ -11,6 +13,10 @@ import { SNAPSHOT_CREDITS, SNAPSHOT_MODELS } from "./snapshot.ts";
 
 export const QDIV0_API_KEY_ENV = "QDIV0_API_KEY" as const;
 export const QDIV0_USER_API_KEY_ENV = "QDIV0_USER_API_KEY" as const;
+
+/** Option ids returned by the login key-choice prompt. */
+export const QDIV0_ACCOUNT_KEY_CHOICE_ID = "account" as const;
+export const QDIV0_PERSONAL_KEY_CHOICE_ID = "personal" as const;
 
 export interface OpenAICompletionsStreams {
 	stream(model: unknown, context: unknown, options?: unknown): unknown;
@@ -48,8 +54,23 @@ export interface AuthResult {
 
 export interface ProviderAuthInteraction {
 	signal: AbortSignal;
-	prompt(options: { type: string; message: string }): Promise<string>;
+	prompt(options: AuthPrompt): Promise<string>;
 }
+
+/** Prompt shapes accepted by Pi's login interaction. */
+export interface AuthPrompt {
+	type: "text" | "secret" | "select" | "manual_code";
+	message: string;
+	placeholder?: string;
+	options?: readonly { id: string; label: string; description?: string }[];
+	signal?: AbortSignal;
+}
+
+/** Reads the credential Pi has stored for qdiv0. */
+export type StoredCredentialReader = () =>
+	| ApiKeyCredential
+	| undefined
+	| Promise<ApiKeyCredential | undefined>;
 
 export interface Qdiv0Provider {
 	readonly id: string;
@@ -75,6 +96,8 @@ export interface Qdiv0Provider {
 export interface CreateQdiv0ProviderOptions {
 	fetchImpl?: typeof fetch;
 	resolveApi?: () => Promise<OpenAICompletionsStreams>;
+	/** Overrides how login and the deployments commands read the stored credential. */
+	readStoredCredential?: StoredCredentialReader;
 }
 
 export function getSnapshotModels(): Qdiv0PiModel[] {
@@ -103,10 +126,123 @@ export function selectQdiv0ApiKey(options: {
 	return undefined;
 }
 
-function storedPersonalApiKey(credential?: ApiKeyCredential): string | undefined {
+export function storedPersonalApiKey(credential?: ApiKeyCredential): string | undefined {
 	if (credential?.type !== "api_key") return undefined;
 	const personalKey = credential.env?.[QDIV0_USER_API_KEY_ENV]?.trim();
 	return personalKey ? personalKey : undefined;
+}
+
+function storedAccountApiKey(credential?: ApiKeyCredential): string | undefined {
+	if (credential?.type !== "api_key") return undefined;
+	const accountKey = credential.key?.trim();
+	return accountKey ? accountKey : undefined;
+}
+
+/**
+ * Keeps only the credential fields this provider reads: Pi's `readStoredCredential`
+ * returns the parsed auth.json entry without validating it.
+ */
+function normalizeStoredCredential(value: unknown): ApiKeyCredential | undefined {
+	if (!value || typeof value !== "object") return undefined;
+	const candidate = value as { type?: unknown; key?: unknown; env?: Record<string, unknown> };
+	if (candidate.type !== "api_key") return undefined;
+	const credential: ApiKeyCredential = { type: "api_key" };
+	if (typeof candidate.key === "string") credential.key = candidate.key;
+	const personalKey = candidate.env?.[QDIV0_USER_API_KEY_ENV];
+	if (typeof personalKey === "string") {
+		credential.env = { [QDIV0_USER_API_KEY_ENV]: personalKey };
+	}
+	return credential;
+}
+
+/**
+ * Reads the qdiv0 entry from an auth.json file. A missing file means nothing is
+ * stored; any other failure (permissions, IO, unparsable JSON, another credential
+ * type) throws instead of being reported as "nothing stored", mirroring Pi's own
+ * store (auth-storage.js:171-186).
+ */
+export function readStoredCredentialFile(authPath: string): ApiKeyCredential | undefined {
+	let raw: string;
+	try {
+		raw = readFileSync(authPath, "utf-8");
+	} catch (error) {
+		if ((error as { code?: unknown }).code === "ENOENT") return undefined;
+		throw error;
+	}
+	const data: unknown = JSON.parse(raw.replace(/^\uFEFF/, ""));
+	if (!data || typeof data !== "object" || Array.isArray(data)) {
+		throw new Error("auth.json does not contain an object");
+	}
+	const entry = (data as Record<string, unknown>)[QDIV0_PROVIDER_ID];
+	if (entry === undefined) return undefined;
+	const credential = normalizeStoredCredential(entry);
+	if (!credential) {
+		throw new Error("the stored qdiv0 credential is not an api_key credential");
+	}
+	return credential;
+}
+
+/**
+ * Reads the qdiv0 credential through Pi's public `readStoredCredential`, which
+ * reads the same auth.json the provider is registered against.
+ *
+ * Resolves `undefined` only when nothing is stored; an unavailable reader, an
+ * unreadable file or an entry that is not a qdiv0 api-key credential rejects, so
+ * callers can tell "nothing stored" apart from "could not read" (S8).
+ */
+export async function readQdiv0StoredCredential(): Promise<ApiKeyCredential | undefined> {
+	const pi = (await import("@earendil-works/pi-coding-agent")) as {
+		readStoredCredential?: (providerId: string) => unknown;
+		getAgentDir?: () => string;
+	};
+	if (typeof pi.readStoredCredential !== "function") {
+		throw new Error("readStoredCredential is not available on @earendil-works/pi-coding-agent");
+	}
+	const stored = pi.readStoredCredential(QDIV0_PROVIDER_ID);
+	if (stored === undefined) {
+		if (typeof pi.getAgentDir !== "function") {
+			throw new Error("getAgentDir is not available on @earendil-works/pi-coding-agent");
+		}
+		// Pi's reader turns IO and parse failures into "nothing stored"; probe the same file so
+		// login never replaces a stored key it could not read (S8).
+		readStoredCredentialFile(join(pi.getAgentDir(), "auth.json"));
+		return undefined;
+	}
+	const credential = normalizeStoredCredential(stored);
+	if (!credential) {
+		throw new Error("the stored qdiv0 credential is not an api_key credential");
+	}
+	return credential;
+}
+
+const UNREADABLE_CREDENTIAL_ERROR =
+	"Could not read the stored qdiv0 credential; nothing was changed.";
+
+/**
+ * S8: a stored key must never be dropped because the store could not be read, so
+ * every failure — an unavailable reader, a rejection, or a value that is not a
+ * qdiv0 credential — aborts login with the same message. `undefined` means nothing
+ * is stored and login may proceed.
+ */
+async function readStoredCredentialForLogin(
+	read: StoredCredentialReader,
+): Promise<ApiKeyCredential | undefined> {
+	let stored: unknown;
+	try {
+		stored = await read();
+	} catch {
+		throw new Error(UNREADABLE_CREDENTIAL_ERROR);
+	}
+	if (stored === undefined) return undefined;
+	const credential = normalizeStoredCredential(stored);
+	if (!credential) throw new Error(UNREADABLE_CREDENTIAL_ERROR);
+	return credential;
+}
+
+/** S7 status for one key, never including key material. */
+function keyStatusLabel(stored: boolean, envName: string): string {
+	if (stored) return "✓ saved";
+	return process.env[envName]?.trim() ? `✓ from ${envName}` : "not set";
 }
 
 export function resolveQdiv0ApiKey(options: {
@@ -141,6 +277,7 @@ export async function createQdiv0Provider(
 ): Promise<Qdiv0Provider> {
 	const resolveApi = options.resolveApi ?? defaultResolveOpenAICompletionsApi;
 	const api = await resolveApi();
+	const readStoredCredential = options.readStoredCredential ?? readQdiv0StoredCredential;
 
 	let currentModels: Qdiv0PiModel[] = getSnapshotModels();
 
@@ -153,30 +290,68 @@ export async function createQdiv0Provider(
 				name: "qdiv0 API key",
 				login: async (interaction) => {
 					interaction.signal.throwIfAborted();
-					const rawAccountKey = await interaction.prompt({
+					// S7 reads first so the labels can say what is already set; S8 aborts here, before
+					// any prompt, when the store cannot be read, so a stored key is never dropped.
+					const stored = await readStoredCredentialForLogin(readStoredCredential);
+					interaction.signal.throwIfAborted();
+
+					const accountStatus = keyStatusLabel(
+						storedAccountApiKey(stored) !== undefined,
+						QDIV0_API_KEY_ENV,
+					);
+					const personalStatus = keyStatusLabel(
+						storedPersonalApiKey(stored) !== undefined,
+						QDIV0_USER_API_KEY_ENV,
+					);
+
+					// Pi resolves the chosen option id; any other answer keeps the historical account flow.
+					const addsPersonalKey =
+						(await interaction.prompt({
+							type: "select",
+							message: "Which qdiv0 key do you want to add?",
+							options: [
+								{
+									id: QDIV0_ACCOUNT_KEY_CHOICE_ID,
+									label: `Account key (tk_…) — models, chat and credits · ${accountStatus}`,
+								},
+								{
+									id: QDIV0_PERSONAL_KEY_CHOICE_ID,
+									label: `Personal key (uk_…) — deployments and GPUs · ${personalStatus}`,
+								},
+							],
+						})) === QDIV0_PERSONAL_KEY_CHOICE_ID;
+					interaction.signal.throwIfAborted();
+
+					const rawKey = await interaction.prompt({
 						type: "secret",
-						message: "Enter qdiv0 account API key (tk_…)",
+						message: addsPersonalKey
+							? "Enter qdiv0 personal API key (uk_…)"
+							: "Enter qdiv0 account API key (tk_…)",
 					});
 					interaction.signal.throwIfAborted();
-					const accountKey = rawAccountKey.trim();
-					if (!accountKey) {
+
+					const enteredKey = rawKey.trim();
+					if (!enteredKey) {
 						throw new Error("qdiv0 API key cannot be empty");
 					}
 
-					const rawPersonalKey = await interaction.prompt({
-						type: "secret",
-						message:
-							"Enter qdiv0 personal API key (uk_…) for deployments and GPUs — leave empty to skip",
-					});
-					interaction.signal.throwIfAborted();
-					const personalKey = rawPersonalKey.trim();
-					if (!personalKey) {
-						return { type: "api_key", key: accountKey };
+					// Pi replaces the whole stored credential on login, so keep the key not being added.
+					if (addsPersonalKey) {
+						const accountKey = storedAccountApiKey(stored);
+						return {
+							type: "api_key",
+							...(accountKey ? { key: accountKey } : {}),
+							env: { [QDIV0_USER_API_KEY_ENV]: enteredKey },
+						};
 					}
+
+					const personalKey = storedPersonalApiKey(stored);
 					return {
 						type: "api_key",
-						key: accountKey,
-						env: { [QDIV0_USER_API_KEY_ENV]: personalKey },
+						key: enteredKey,
+						...(personalKey
+							? { env: { [QDIV0_USER_API_KEY_ENV]: personalKey } }
+							: {}),
 					};
 				},
 				resolve: async (input) => {

@@ -1,6 +1,13 @@
 import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID } from "./catalog.ts";
 import type { CreditsContext } from "./credits.ts";
-import { QDIV0_API_KEY_ENV, QDIV0_USER_API_KEY_ENV, selectQdiv0ApiKey } from "./provider.ts";
+import {
+	QDIV0_API_KEY_ENV,
+	QDIV0_USER_API_KEY_ENV,
+	readQdiv0StoredCredential,
+	selectQdiv0ApiKey,
+	storedPersonalApiKey,
+	type StoredCredentialReader,
+} from "./provider.ts";
 
 export { QDIV0_USER_API_KEY_ENV };
 
@@ -256,12 +263,27 @@ export async function fetchQdiv0Gpus(
 	}));
 }
 
-async function resolveUserApiKey(ctx: CreditsContext): Promise<string | undefined> {
+async function resolveUserApiKey(
+	ctx: CreditsContext,
+	readStoredCredential: StoredCredentialReader,
+): Promise<string | undefined> {
 	const userKey = process.env[QDIV0_USER_API_KEY_ENV]?.trim();
 	if (userKey) return userKey;
 
 	const authorization = await ctx.modelRegistry.getProviderAuth?.(QDIV0_PROVIDER_ID);
-	const storedPersonalKey = authorization?.env?.[QDIV0_USER_API_KEY_ENV]?.trim();
+	const authorizedPersonalKey = authorization?.env?.[QDIV0_USER_API_KEY_ENV]?.trim();
+	if (authorizedPersonalKey) return authorizedPersonalKey;
+
+	// A credential holding only the personal key is invisible to provider auth (no account key
+	// to resolve), so read the store to keep that credential usable for deployments and GPUs.
+	// A failed read (unavailable reader, unreadable store) must not break the command: it falls
+	// through to the account key exactly as when nothing personal is stored.
+	let storedPersonalKey: string | undefined;
+	try {
+		storedPersonalKey = storedPersonalApiKey(await readStoredCredential());
+	} catch {
+		storedPersonalKey = undefined;
+	}
 	if (storedPersonalKey) return storedPersonalKey;
 
 	const stored = await ctx.modelRegistry.getApiKeyForProvider(QDIV0_PROVIDER_ID);
@@ -288,8 +310,9 @@ async function runListCommand(
 	ctx: CreditsContext,
 	noun: "deployments" | "GPUs",
 	load: (apiKey: string) => Promise<string>,
+	readStoredCredential: StoredCredentialReader,
 ): Promise<void> {
-	const apiKey = await resolveUserApiKey(ctx);
+	const apiKey = await resolveUserApiKey(ctx, readStoredCredential);
 	if (!apiKey) {
 		ctx.ui.notify(missingKeyWarning(), "warning");
 		return;
@@ -306,6 +329,12 @@ async function runListCommand(
 	}
 }
 
+export interface RegisterDeploymentsCommandsOptions {
+	fetchImpl?: typeof fetch;
+	/** Overrides how the stored credential is read for the personal key. */
+	readStoredCredential?: StoredCredentialReader;
+}
+
 export function registerDeploymentsCommands(
 	pi: {
 		registerCommand(
@@ -316,15 +345,21 @@ export function registerDeploymentsCommands(
 			},
 		): void;
 	},
-	options: { fetchImpl?: typeof fetch } = {},
+	options: RegisterDeploymentsCommandsOptions = {},
 ): void {
+	const readStoredCredential = options.readStoredCredential ?? readQdiv0StoredCredential;
+
 	pi.registerCommand("qdiv0:deployments", {
 		description: "List your qdiv0 GPU deployments",
 		handler: async (_args, ctx) => {
-			await runListCommand(ctx, "deployments", async (apiKey) =>
-				formatDeploymentsSummary(
-					await fetchQdiv0Deployments({ apiKey, fetch: options.fetchImpl }),
-				),
+			await runListCommand(
+				ctx,
+				"deployments",
+				async (apiKey) =>
+					formatDeploymentsSummary(
+						await fetchQdiv0Deployments({ apiKey, fetch: options.fetchImpl }),
+					),
+				readStoredCredential,
 			);
 		},
 	});
@@ -339,11 +374,15 @@ export function registerDeploymentsCommands(
 				return;
 			}
 
-			await runListCommand(ctx, "GPUs", async (apiKey) =>
-				formatGpusSummary(
-					await fetchQdiv0Gpus({ apiKey, fetch: options.fetchImpl }),
-					{ tier: parsed.tier, minVram: parsed.minVram, limit: parsed.limit },
-				),
+			await runListCommand(
+				ctx,
+				"GPUs",
+				async (apiKey) =>
+					formatGpusSummary(
+						await fetchQdiv0Gpus({ apiKey, fetch: options.fetchImpl }),
+						{ tier: parsed.tier, minVram: parsed.minVram, limit: parsed.limit },
+					),
+				readStoredCredential,
 			);
 		},
 	});

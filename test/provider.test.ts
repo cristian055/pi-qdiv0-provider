@@ -1,11 +1,15 @@
-import { describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import qdiv0Extension from "../src/index.ts";
 import {
+	QDIV0_API_KEY_ENV,
 	QDIV0_USER_API_KEY_ENV,
 	createQdiv0Provider,
 	getSnapshotModels,
+	readQdiv0StoredCredential,
+	readStoredCredentialFile,
 	resolveQdiv0ApiKey,
+	type StoredCredentialReader,
 } from "../src/provider.ts";
 import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID } from "../src/catalog.ts";
 
@@ -24,14 +28,60 @@ const modelsFixture = {
 	],
 };
 
+const choicePrompt = (accountStatus: string, personalStatus: string) => ({
+	type: "select",
+	message: "Which qdiv0 key do you want to add?",
+	options: [
+		{
+			id: "account",
+			label: `Account key (tk_…) — models, chat and credits · ${accountStatus}`,
+		},
+		{ id: "personal", label: `Personal key (uk_…) — deployments and GPUs · ${personalStatus}` },
+	],
+});
+const notSetChoicePrompt = choicePrompt("not set", "not set");
+
+type PromptCapture = {
+	type: string;
+	message: string;
+	readonly options?: ReadonlyArray<{ id: string; label: string }>;
+};
+
+/** Cancels right after the choice prompt so its labels can be inspected without storing a key. */
+async function captureChoicePrompt(readStoredCredential: () => unknown): Promise<PromptCapture> {
+	const provider = await createQdiv0Provider({
+		resolveApi: async () => ({
+			stream: () => ({}) as never,
+			streamSimple: () => ({}) as never,
+		}),
+		readStoredCredential: readStoredCredential as unknown as StoredCredentialReader,
+	});
+	let captured: PromptCapture | undefined;
+	await assert.rejects(
+		() =>
+			provider.auth.apiKey.login!({
+				signal: new AbortController().signal,
+				prompt: async (opts) => {
+					captured = opts;
+					throw new Error("Login cancelled");
+				},
+			}),
+		/Login cancelled/,
+	);
+	if (!captured) throw new Error("the choice prompt should have been shown");
+	return captured;
+}
+
+function optionLabels(prompt: PromptCapture): string[] {
+	return (prompt.options ?? []).map((option) => option.label);
+}
 const accountPrompt = {
 	type: "secret",
 	message: "Enter qdiv0 account API key (tk_…)",
 };
 const personalPrompt = {
 	type: "secret",
-	message:
-		"Enter qdiv0 personal API key (uk_…) for deployments and GPUs — leave empty to skip",
+	message: "Enter qdiv0 personal API key (uk_…)",
 };
 
 const creditsFixture = {
@@ -77,6 +127,21 @@ function mockFetch(
 }
 
 describe("qdiv0 provider", () => {
+	const originalApiKey = process.env[QDIV0_API_KEY_ENV];
+	const originalUserKey = process.env[QDIV0_USER_API_KEY_ENV];
+
+	beforeEach(() => {
+		delete process.env[QDIV0_API_KEY_ENV];
+		delete process.env[QDIV0_USER_API_KEY_ENV];
+	});
+
+	afterEach(() => {
+		if (originalApiKey === undefined) delete process.env[QDIV0_API_KEY_ENV];
+		else process.env[QDIV0_API_KEY_ENV] = originalApiKey;
+		if (originalUserKey === undefined) delete process.env[QDIV0_USER_API_KEY_ENV];
+		else process.env[QDIV0_USER_API_KEY_ENV] = originalUserKey;
+	});
+
 	it("provides bundled snapshot models synchronously without network", () => {
 		const snapshot = getSnapshotModels();
 		assert.ok(snapshot.length > 0, "snapshot models should be non-empty");
@@ -436,12 +501,13 @@ describe("qdiv0 provider", () => {
 		}
 	});
 
-	it("auth.apiKey.login prompts for the account and personal keys and stores both", async () => {
+	it("auth.apiKey.login asks which key to add, then asks only for the account key", async () => {
 		const provider = await createQdiv0Provider({
 			resolveApi: async () => ({
 				stream: () => ({}) as never,
 				streamSimple: () => ({}) as never,
 			}),
+			readStoredCredential: () => undefined,
 		});
 
 		assert.equal(typeof provider.auth.apiKey.login, "function");
@@ -451,70 +517,215 @@ describe("qdiv0 provider", () => {
 			signal: new AbortController().signal,
 			prompt: async (opts) => {
 				prompts.push(opts);
-				return prompts.length === 1 ? "  tk-account-login-123  " : "  uk-personal-login-456  ";
+				return prompts.length === 1 ? "account" : "  tk-account-login-123  ";
 			},
 		});
 
-		assert.deepEqual(prompts, [accountPrompt, personalPrompt]);
-		assert.deepEqual(cred, {
-			type: "api_key",
-			key: "tk-account-login-123",
-			env: { [QDIV0_USER_API_KEY_ENV]: "uk-personal-login-456" },
-		});
+		assert.deepEqual(prompts, [notSetChoicePrompt, accountPrompt]);
+		assert.deepEqual(cred, { type: "api_key", key: "tk-account-login-123" });
 	});
 
-	it("auth.apiKey.login stores only the account key when the personal key is left empty", async () => {
+	it("auth.apiKey.login stores a personal key on its own when no account key is stored", async () => {
 		const provider = await createQdiv0Provider({
 			resolveApi: async () => ({
 				stream: () => ({}) as never,
 				streamSimple: () => ({}) as never,
 			}),
-		});
-
-		for (const skipped of ["", "   "]) {
-			const prompts: Array<{ type: string; message: string }> = [];
-			const cred = await provider.auth.apiKey.login!({
-				signal: new AbortController().signal,
-				prompt: async (opts) => {
-					prompts.push(opts);
-					return prompts.length === 1 ? "tk-account-login-123" : skipped;
-				},
-			});
-
-			assert.deepEqual(prompts, [accountPrompt, personalPrompt]);
-			assert.deepEqual(
-				cred,
-				{ type: "api_key", key: "tk-account-login-123" },
-				"skipping the personal key must clear it from the credential",
-			);
-		}
-	});
-
-	it("auth.apiKey.login rejects an empty account key without storing or echoing it", async () => {
-		const provider = await createQdiv0Provider({
-			resolveApi: async () => ({
-				stream: () => ({}) as never,
-				streamSimple: () => ({}) as never,
-			}),
+			readStoredCredential: () => undefined,
 		});
 
 		const prompts: Array<{ type: string; message: string }> = [];
-		await assert.rejects(
-			() =>
-				provider.auth.apiKey.login!({
-					signal: new AbortController().signal,
-					prompt: async (opts) => {
-						prompts.push(opts);
-						return "   ";
-					},
-				}),
-			(err: unknown) => {
-				if (!(err instanceof Error)) throw new Error("expected an Error");
-				assert.equal(err.message, "qdiv0 API key cannot be empty");
-				return true;
+		const cred = await provider.auth.apiKey.login!({
+			signal: new AbortController().signal,
+			prompt: async (opts) => {
+				prompts.push(opts);
+				return prompts.length === 1 ? "personal" : "  uk-personal-login-456  ";
 			},
+		});
+
+		assert.deepEqual(prompts, [notSetChoicePrompt, personalPrompt]);
+		assert.deepEqual(cred, {
+			type: "api_key",
+			env: { [QDIV0_USER_API_KEY_ENV]: "uk-personal-login-456" },
+		});
+		assert.equal(
+			Object.hasOwn(cred, "key"),
+			false,
+			"a personal-only credential must not store an empty account key",
 		);
-		assert.deepEqual(prompts, [accountPrompt], "the account key is required before the personal prompt");
+	});
+
+	it("auth.apiKey.login keeps the stored personal key when adding the account key", async () => {
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => ({}) as never,
+				streamSimple: () => ({}) as never,
+			}),
+			readStoredCredential: () => ({
+				type: "api_key",
+				key: "tk-stored-account-000",
+				env: { [QDIV0_USER_API_KEY_ENV]: "uk-stored-personal-000" },
+			}),
+		});
+
+		const cred = await provider.auth.apiKey.login!({
+			signal: new AbortController().signal,
+			prompt: async (opts) => (opts.type === "select" ? "account" : "tk-new-account-111"),
+		});
+
+		assert.deepEqual(cred, {
+			type: "api_key",
+			key: "tk-new-account-111",
+			env: { [QDIV0_USER_API_KEY_ENV]: "uk-stored-personal-000" },
+		});
+	});
+
+	it("auth.apiKey.login keeps the stored account key when adding the personal key", async () => {
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => ({}) as never,
+				streamSimple: () => ({}) as never,
+			}),
+			readStoredCredential: () => ({ type: "api_key", key: "tk-stored-account-222" }),
+		});
+
+		const cred = await provider.auth.apiKey.login!({
+			signal: new AbortController().signal,
+			prompt: async (opts) => (opts.type === "select" ? "personal" : "uk-new-personal-222"),
+		});
+
+		assert.deepEqual(cred, {
+			type: "api_key",
+			key: "tk-stored-account-222",
+			env: { [QDIV0_USER_API_KEY_ENV]: "uk-new-personal-222" },
+		});
+	});
+
+	it("auth.apiKey.login keeps the personal key of a personal-only credential when adding the account key", async () => {
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => ({}) as never,
+				streamSimple: () => ({}) as never,
+			}),
+			readStoredCredential: () => ({
+				type: "api_key",
+				env: { [QDIV0_USER_API_KEY_ENV]: "uk-stored-personal-only-777" },
+			}),
+		});
+
+		const cred = await provider.auth.apiKey.login!({
+			signal: new AbortController().signal,
+			prompt: async (opts) => (opts.type === "select" ? "account" : "tk-new-account-777"),
+		});
+
+		assert.deepEqual(cred, {
+			type: "api_key",
+			key: "tk-new-account-777",
+			env: { [QDIV0_USER_API_KEY_ENV]: "uk-stored-personal-only-777" },
+		});
+	});
+
+	it("auth.apiKey.login falls back to the account prompt for an unknown choice", async () => {
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => ({}) as never,
+				streamSimple: () => ({}) as never,
+			}),
+			readStoredCredential: () => undefined,
+		});
+
+		const prompts: Array<{ type: string; message: string }> = [];
+		const cred = await provider.auth.apiKey.login!({
+			signal: new AbortController().signal,
+			prompt: async (opts) => {
+				prompts.push(opts);
+				return prompts.length === 1 ? "nonsense" : "tk-account-login-333";
+			},
+		});
+
+		assert.deepEqual(prompts, [notSetChoicePrompt, accountPrompt]);
+		assert.deepEqual(cred, { type: "api_key", key: "tk-account-login-333" });
+	});
+
+	it("auth.apiKey.login rejects an empty key without storing or echoing it", async () => {
+		let storeReads = 0;
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => ({}) as never,
+				streamSimple: () => ({}) as never,
+			}),
+			readStoredCredential: () => {
+				storeReads += 1;
+				return undefined;
+			},
+		});
+
+		for (const choice of ["account", "personal"]) {
+			const prompts: Array<{ type: string; message: string }> = [];
+			await assert.rejects(
+				() =>
+					provider.auth.apiKey.login!({
+						signal: new AbortController().signal,
+						prompt: async (opts) => {
+							prompts.push(opts);
+							return prompts.length === 1 ? choice : "   ";
+						},
+					}),
+				(err: unknown) => {
+					if (!(err instanceof Error)) throw new Error("expected an Error");
+					assert.equal(err.message, "qdiv0 API key cannot be empty");
+					return true;
+				},
+			);
+			assert.deepEqual(prompts, [
+				notSetChoicePrompt,
+				choice === "personal" ? personalPrompt : accountPrompt,
+			]);
+		}
+
+		assert.equal(
+			storeReads,
+			2,
+			"the stored credential is read before prompting, so both attempts read it (S7)",
+		);
+	});
+
+	it("auth.apiKey.login changes nothing when the user cancels a prompt", async () => {
+		let storeReads = 0;
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => ({}) as never,
+				streamSimple: () => ({}) as never,
+			}),
+			readStoredCredential: () => {
+				storeReads += 1;
+				return { type: "api_key", key: "tk-stored-account-444" };
+			},
+		});
+
+		for (const cancelOnCall of [1, 2]) {
+			let calls = 0;
+			await assert.rejects(
+				() =>
+					provider.auth.apiKey.login!({
+						signal: new AbortController().signal,
+						prompt: async () => {
+							calls += 1;
+							if (calls === cancelOnCall) throw new Error("Login cancelled");
+							return calls === 1 ? "personal" : "uk-personal-cancel-444";
+						},
+					}),
+				/Login cancelled/,
+				`cancelling prompt ${cancelOnCall} must reject`,
+			);
+			assert.equal(calls, cancelOnCall, "no prompt runs after a cancel");
+		}
+
+		assert.equal(
+			storeReads,
+			2,
+			"the stored credential is read once per attempt, before the choice prompt (S7)",
+		);
 	});
 
 	it("auth.apiKey.login honours AbortSignal before and after each prompt", async () => {
@@ -523,12 +734,13 @@ describe("qdiv0 provider", () => {
 				stream: () => ({}) as never,
 				streamSimple: () => ({}) as never,
 			}),
+			readStoredCredential: () => undefined,
 		});
 
 		const cases = [
-			{ label: "before the account prompt", abortOnCall: 0 },
-			{ label: "after the account prompt", abortOnCall: 1 },
-			{ label: "after the personal prompt", abortOnCall: 2 },
+			{ label: "before the choice prompt", abortOnCall: 0 },
+			{ label: "after the choice prompt", abortOnCall: 1 },
+			{ label: "after the key prompt", abortOnCall: 2 },
 		];
 
 		for (const { label, abortOnCall } of cases) {
@@ -543,13 +755,207 @@ describe("qdiv0 provider", () => {
 						prompt: async (opts) => {
 							prompts.push(opts);
 							if (prompts.length === abortOnCall) controller.abort();
-							return prompts.length === 1 ? "tk-abort-key" : "uk-abort-key";
+							return prompts.length === 1 ? "account" : "tk-abort-key";
 						},
 					}),
 				`aborting ${label} must reject`,
 			);
 			assert.equal(prompts.length, Math.min(abortOnCall, 2), `aborting ${label}`);
 		}
+	});
+
+	it("shows ✓ saved for the stored account key and not set for the missing personal key", async () => {
+		const choice = await captureChoicePrompt(() => ({ type: "api_key", key: "tk-saved-account-901" }));
+
+		assert.equal(choice.message, "Which qdiv0 key do you want to add?");
+		assert.deepEqual(
+			choice.options?.map((option) => option.id),
+			["account", "personal"],
+			"option ids stay account/personal",
+		);
+		assert.deepEqual(optionLabels(choice), [
+			"Account key (tk_…) — models, chat and credits · ✓ saved",
+			"Personal key (uk_…) — deployments and GPUs · not set",
+		]);
+	});
+
+	it("shows ✓ saved for a stored personal key and not set for the missing account key", async () => {
+		const choice = await captureChoicePrompt(() => ({
+			type: "api_key",
+			env: { [QDIV0_USER_API_KEY_ENV]: "uk-saved-personal-902" },
+		}));
+
+		assert.deepEqual(optionLabels(choice), [
+			"Account key (tk_…) — models, chat and credits · not set",
+			"Personal key (uk_…) — deployments and GPUs · ✓ saved",
+		]);
+	});
+
+	it("shows ✓ from QDIV0_API_KEY when only the environment holds the account key", async () => {
+		process.env[QDIV0_API_KEY_ENV] = "tk-env-only-903";
+		const choice = await captureChoicePrompt(() => undefined);
+
+		assert.deepEqual(optionLabels(choice), [
+			"Account key (tk_…) — models, chat and credits · ✓ from QDIV0_API_KEY",
+			"Personal key (uk_…) — deployments and GPUs · not set",
+		]);
+	});
+
+	it("shows ✓ from QDIV0_USER_API_KEY when only the environment holds the personal key", async () => {
+		process.env[QDIV0_USER_API_KEY_ENV] = "uk-env-only-904";
+		const choice = await captureChoicePrompt(() => undefined);
+
+		assert.deepEqual(optionLabels(choice), [
+			"Account key (tk_…) — models, chat and credits · not set",
+			"Personal key (uk_…) — deployments and GPUs · ✓ from QDIV0_USER_API_KEY",
+		]);
+	});
+
+	it("prefers ✓ saved over the environment status for both keys", async () => {
+		process.env[QDIV0_API_KEY_ENV] = "tk-env-shadowed-905";
+		process.env[QDIV0_USER_API_KEY_ENV] = "uk-env-shadowed-906";
+		const choice = await captureChoicePrompt(() => ({
+			type: "api_key",
+			key: "tk-stored-905",
+			env: { [QDIV0_USER_API_KEY_ENV]: "uk-stored-906" },
+		}));
+
+		assert.deepEqual(optionLabels(choice), [
+			"Account key (tk_…) — models, chat and credits · ✓ saved",
+			"Personal key (uk_…) — deployments and GPUs · ✓ saved",
+		]);
+	});
+
+	it("treats a blank environment key as not set", async () => {
+		process.env[QDIV0_API_KEY_ENV] = "   ";
+		process.env[QDIV0_USER_API_KEY_ENV] = "\t";
+		const choice = await captureChoicePrompt(() => undefined);
+
+		assert.deepEqual(optionLabels(choice), [
+			"Account key (tk_…) — models, chat and credits · not set",
+			"Personal key (uk_…) — deployments and GPUs · not set",
+		]);
+	});
+
+	it("never puts key material in the choice labels", async () => {
+		const storedAccount = "tk-stored-do-not-leak-907";
+		const storedPersonal = "uk-stored-do-not-leak-908";
+		const envAccount = "tk-env-do-not-leak-909";
+		const envPersonal = "uk-env-do-not-leak-910";
+		process.env[QDIV0_API_KEY_ENV] = envAccount;
+		process.env[QDIV0_USER_API_KEY_ENV] = envPersonal;
+		const choice = await captureChoicePrompt(() => ({
+			type: "api_key",
+			key: storedAccount,
+			env: { [QDIV0_USER_API_KEY_ENV]: storedPersonal },
+		}));
+
+		const rendered = JSON.stringify(choice);
+		for (const key of [storedAccount, storedPersonal, envAccount, envPersonal]) {
+			assert.ok(!rendered.includes(key), "the choice prompt must not contain any key");
+		}
+	});
+
+	it("fails before any prompt when the stored credential cannot be read", async () => {
+		const unreadable = "Could not read the stored qdiv0 credential; nothing was changed.";
+		const readers: Array<{ label: string; read: () => unknown }> = [
+			{
+				label: "the reader throws",
+				read: () => {
+					throw new Error("store unavailable");
+				},
+			},
+			{
+				label: "the reader rejects",
+				read: async () => {
+					throw new Error("store unavailable");
+				},
+			},
+			{ label: "the reader returns a string", read: () => "nonsense" },
+			{ label: "the reader returns a number", read: () => 42 },
+			{ label: "the reader returns null", read: () => null },
+			{
+				label: "the reader returns another credential type",
+				read: () => ({ type: "oauth", access: "a" }),
+			},
+			{ label: "the reader returns an object without a type", read: () => ({ key: "x" }) },
+		];
+
+		for (const { label, read } of readers) {
+			const provider = await createQdiv0Provider({
+				resolveApi: async () => ({
+					stream: () => ({}) as never,
+					streamSimple: () => ({}) as never,
+				}),
+				readStoredCredential: read as unknown as StoredCredentialReader,
+			});
+			let prompts = 0;
+
+			await assert.rejects(
+				() =>
+					provider.auth.apiKey.login!({
+						signal: new AbortController().signal,
+						prompt: async () => {
+							prompts += 1;
+							return "account";
+						},
+					}),
+				(err: unknown) => {
+					if (!(err instanceof Error)) throw new Error("expected an Error");
+					assert.equal(err.message, unreadable, label);
+					return true;
+				},
+				label,
+			);
+			assert.equal(prompts, 0, `${label}: login must fail before any prompt`);
+		}
+	});
+
+	it("fails without prompting when the production credential reader is unavailable", async () => {
+		let prompts = 0;
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => ({}) as never,
+				streamSimple: () => ({}) as never,
+			}),
+		});
+
+		await assert.rejects(
+			() =>
+				provider.auth.apiKey.login!({
+					signal: new AbortController().signal,
+					prompt: async () => {
+						prompts += 1;
+						return "account";
+					},
+				}),
+			(err: unknown) => {
+				if (!(err instanceof Error)) throw new Error("expected an Error");
+				assert.equal(
+					err.message,
+					"Could not read the stored qdiv0 credential; nothing was changed.",
+				);
+				return true;
+			},
+		);
+		assert.equal(prompts, 0);
+	});
+
+	it("the production reader reports a failed read instead of reporting nothing stored", async () => {
+		// This repository has no @earendil-works/pi-coding-agent installed, so the import fails.
+		await assert.rejects(() => readQdiv0StoredCredential());
+	});
+
+	it("tells a missing auth.json apart from an unreadable one", () => {
+		assert.equal(
+			readStoredCredentialFile("/nonexistent-qdiv0-tests/auth.json"),
+			undefined,
+			"a missing file means nothing is stored",
+		);
+		assert.throws(
+			() => readStoredCredentialFile(process.cwd()),
+			"a file that cannot be read must not be reported as nothing stored",
+		);
 	});
 
 	it("resolve returns only the account key for inference and exposes the stored personal key via env", async () => {
@@ -593,6 +999,44 @@ describe("qdiv0 provider", () => {
 			signal: new AbortController().signal,
 		});
 		assert.equal(personalOnly, undefined);
+	});
+
+	it("treats a personal-only credential as no qdiv0 API key for inference and model refresh", async () => {
+		const personalKey = "uk-personal-only-555";
+		const calls: Array<{ url: string; init?: RequestInit }> = [];
+		const fetchImpl = mockFetch(
+			{
+				"/v1/models": { status: 200, body: modelsFixture },
+				"/v1/billing/subscriptions/credits": { status: 200, body: creditsFixture },
+			},
+			calls,
+		);
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => ({}) as never,
+				streamSimple: () => ({}) as never,
+			}),
+			fetchImpl,
+		});
+		const credential = { type: "api_key" as const, env: { [QDIV0_USER_API_KEY_ENV]: personalKey } };
+
+		const resolved = await provider.auth.apiKey.resolve({
+			ctx: { env: async () => undefined, fileExists: async () => false },
+			credential,
+			signal: new AbortController().signal,
+		});
+		assert.equal(resolved, undefined, "a personal key alone must not configure inference auth");
+
+		await provider.refreshModels!({
+			allowNetwork: true,
+			signal: new AbortController().signal,
+			credential,
+			publish: async (pub) => {
+				pub.update?.();
+				return true;
+			},
+		});
+		assert.equal(calls.length, 0, "a personal key alone must not refresh the catalog");
 	});
 
 	it("refreshModels uses only the account key when the credential also stores a personal key", async () => {
