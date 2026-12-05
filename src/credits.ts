@@ -1,5 +1,5 @@
 import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID } from "./catalog.ts";
-import { QDIV0_API_KEY_ENV, selectQdiv0ApiKey } from "./provider.ts";
+import { QDIV0_API_KEY_ENV, selectQdiv0ApiKey, type AuthResult } from "./provider.ts";
 
 const CREDITS_PATH = "/billing/subscriptions/credits";
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -17,6 +17,8 @@ export interface Qdiv0Credits {
 export interface CreditsContext {
 	modelRegistry: {
 		getApiKeyForProvider(provider: string): Promise<string | undefined>;
+		/** Absent on older Pi builds. */
+		getProviderAuth?(provider: string): Promise<AuthResult | undefined>;
 	};
 	ui: {
 		notify(message: string, type?: "info" | "warning" | "error"): void;

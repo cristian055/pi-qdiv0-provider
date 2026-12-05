@@ -10,6 +10,7 @@ import {
 import { SNAPSHOT_CREDITS, SNAPSHOT_MODELS } from "./snapshot.ts";
 
 export const QDIV0_API_KEY_ENV = "QDIV0_API_KEY" as const;
+export const QDIV0_USER_API_KEY_ENV = "QDIV0_USER_API_KEY" as const;
 
 export interface OpenAICompletionsStreams {
 	stream(model: unknown, context: unknown, options?: unknown): unknown;
@@ -17,7 +18,7 @@ export interface OpenAICompletionsStreams {
 }
 
 export interface RefreshModelsContext {
-	credential?: { type: string; key?: string };
+	credential?: { type: string; key?: string; env?: Record<string, string> };
 	allowNetwork: boolean;
 	signal: AbortSignal;
 	baseUrl?: string;
@@ -32,6 +33,7 @@ export interface AuthContext {
 export interface ApiKeyCredential {
 	type: "api_key";
 	key?: string;
+	env?: Record<string, string>;
 }
 
 export interface AuthResult {
@@ -40,6 +42,7 @@ export interface AuthResult {
 		headers?: Record<string, string>;
 		baseUrl?: string;
 	};
+	env?: Record<string, string>;
 	source?: string;
 }
 
@@ -100,6 +103,12 @@ export function selectQdiv0ApiKey(options: {
 	return undefined;
 }
 
+function storedPersonalApiKey(credential?: ApiKeyCredential): string | undefined {
+	if (credential?.type !== "api_key") return undefined;
+	const personalKey = credential.env?.[QDIV0_USER_API_KEY_ENV]?.trim();
+	return personalKey ? personalKey : undefined;
+}
+
 export function resolveQdiv0ApiKey(options: {
 	storedKey?: string;
 	envKey?: string;
@@ -144,16 +153,31 @@ export async function createQdiv0Provider(
 				name: "qdiv0 API key",
 				login: async (interaction) => {
 					interaction.signal.throwIfAborted();
-					const rawKey = await interaction.prompt({
+					const rawAccountKey = await interaction.prompt({
 						type: "secret",
-						message: "Enter qdiv0 API key",
+						message: "Enter qdiv0 account API key (tk_…)",
 					});
 					interaction.signal.throwIfAborted();
-					const key = rawKey.trim();
-					if (!key) {
+					const accountKey = rawAccountKey.trim();
+					if (!accountKey) {
 						throw new Error("qdiv0 API key cannot be empty");
 					}
-					return { type: "api_key", key };
+
+					const rawPersonalKey = await interaction.prompt({
+						type: "secret",
+						message:
+							"Enter qdiv0 personal API key (uk_…) for deployments and GPUs — leave empty to skip",
+					});
+					interaction.signal.throwIfAborted();
+					const personalKey = rawPersonalKey.trim();
+					if (!personalKey) {
+						return { type: "api_key", key: accountKey };
+					}
+					return {
+						type: "api_key",
+						key: accountKey,
+						env: { [QDIV0_USER_API_KEY_ENV]: personalKey },
+					};
 				},
 				resolve: async (input) => {
 					input.signal.throwIfAborted();
@@ -163,7 +187,14 @@ export async function createQdiv0Provider(
 						envKey,
 					});
 					if (!selected) return undefined;
-					return { auth: { apiKey: selected.apiKey }, source: selected.source };
+					const personalKey = storedPersonalApiKey(input.credential);
+					return {
+						auth: { apiKey: selected.apiKey },
+						...(personalKey
+							? { env: { [QDIV0_USER_API_KEY_ENV]: personalKey } }
+							: {}),
+						source: selected.source,
+					};
 				},
 			},
 		},

@@ -4,8 +4,8 @@ import qdiv0Extension from "../src/index.ts";
 import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID } from "../src/catalog.ts";
 import type { CreditsContext } from "../src/credits.ts";
 import type { Qdiv0Provider } from "../src/provider.ts";
+import { QDIV0_USER_API_KEY_ENV, createQdiv0Provider } from "../src/provider.ts";
 import {
-	QDIV0_USER_API_KEY_ENV,
 	fetchQdiv0Deployments,
 	fetchQdiv0Gpus,
 	formatDeploymentsSummary,
@@ -20,13 +20,14 @@ const gpusUrl = `${QDIV0_BASE_URL}/instance-config/gpus`;
 const fakeUserKey = "uk_dummy_user_key_do_not_leak_111";
 const fakeStoredKey = "stored-dummy-key-do-not-leak-222";
 const fakeEnvKey = "env-dummy-key-do-not-leak-333";
+const fakeStoredPersonalKey = "uk_stored_personal_do_not_leak_444";
 
 const missingKeyWarning =
-	"No qdiv0 API key configured. Run `/login qdiv0` or set QDIV0_USER_API_KEY.";
+	"No qdiv0 API key configured. Run `/login qdiv0` (add your personal uk_ key) or set QDIV0_USER_API_KEY.";
 const deploymentsAuthError =
-	"qdiv0 deployments require a personal uk_ key. Create one in the platform (User settings → API Keys) and set QDIV0_USER_API_KEY. (HTTP 401)";
+	"qdiv0 deployments require a personal uk_ key. Run `/login qdiv0` and add it (create one in User settings → API Keys), or set QDIV0_USER_API_KEY. (HTTP 401)";
 const gpusAuthError =
-	"qdiv0 GPUs require a personal uk_ key. Create one in the platform (User settings → API Keys) and set QDIV0_USER_API_KEY. (HTTP 403)";
+	"qdiv0 GPUs require a personal uk_ key. Run `/login qdiv0` and add it (create one in User settings → API Keys), or set QDIV0_USER_API_KEY. (HTTP 403)";
 
 const deploymentsFixture = {
 	instances: [
@@ -143,13 +144,22 @@ interface Harness {
 	commands: Map<string, Captured>;
 	notifications: Array<{ message: string; type?: string }>;
 	ctx: {
-		modelRegistry: { getApiKeyForProvider(provider: string): Promise<string | undefined> };
+		modelRegistry: {
+			getApiKeyForProvider(provider: string): Promise<string | undefined>;
+			getProviderAuth?(
+				provider: string,
+			): Promise<{ auth: { apiKey?: string }; env?: Record<string, string> } | undefined>;
+		};
 		ui: { notify(message: string, type?: "info" | "warning" | "error"): void };
 	};
 }
 
 async function setup(options: {
 	storedKey?: string;
+	providerAuth?: { auth: { apiKey?: string }; env?: Record<string, string> };
+	getProviderAuth?: (
+		provider: string,
+	) => Promise<{ auth: { apiKey?: string }; env?: Record<string, string> } | undefined>;
 	fetchImpl?: typeof fetch;
 }): Promise<Harness> {
 	const commands = new Map<string, Captured>();
@@ -187,6 +197,11 @@ async function setup(options: {
 		modelRegistry: {
 			getApiKeyForProvider: async (id: string) =>
 				id === QDIV0_PROVIDER_ID ? options.storedKey : undefined,
+			getProviderAuth: async (id: string) => {
+				if (id !== QDIV0_PROVIDER_ID) return undefined;
+				if (options.getProviderAuth) return options.getProviderAuth(id);
+				return options.providerAuth;
+			},
 		},
 		ui: {
 			notify: (message: string, type?: "info" | "warning" | "error") => {
@@ -633,6 +648,105 @@ describe("qdiv0 key resolution", () => {
 
 		const call = required(calls[0], "fetch should have been called");
 		assert.equal(call.auth, `Bearer ${fakeEnvKey}`);
+	});
+
+	it("uses the personal key stored by /login qdiv0 for /qdiv0:deployments", async () => {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse(deploymentsFixture));
+		const harness = await setup({
+			storedKey: fakeStoredKey,
+			providerAuth: {
+				auth: { apiKey: fakeStoredKey },
+				env: { [QDIV0_USER_API_KEY_ENV]: fakeStoredPersonalKey },
+			},
+			fetchImpl,
+		});
+
+		const { output } = await invoke(harness, "qdiv0:deployments");
+
+		const call = required(calls[0], "fetch should have been called");
+		assert.equal(call.auth, `Bearer ${fakeStoredPersonalKey}`);
+		assertNoSecrets(output, [fakeStoredPersonalKey, fakeStoredKey]);
+	});
+
+	it("uses the personal key stored by /login qdiv0 for /qdiv0:gpus", async () => {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse(gpusFixture));
+		const harness = await setup({
+			storedKey: fakeStoredKey,
+			providerAuth: {
+				auth: { apiKey: fakeStoredKey },
+				env: { [QDIV0_USER_API_KEY_ENV]: fakeStoredPersonalKey },
+			},
+			fetchImpl,
+		});
+
+		const { output } = await invoke(harness, "qdiv0:gpus", "--tier secure --limit 1");
+
+		const call = required(calls[0], "fetch should have been called");
+		assert.equal(call.auth, `Bearer ${fakeStoredPersonalKey}`);
+		assert.equal(call.url, gpusUrl);
+		assertNoSecrets(output, [fakeStoredPersonalKey, fakeStoredKey]);
+	});
+
+	it("prefers QDIV0_USER_API_KEY over the personal key stored by /login qdiv0", async () => {
+		process.env[QDIV0_USER_API_KEY_ENV] = fakeUserKey;
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse(deploymentsFixture));
+		const harness = await setup({
+			storedKey: fakeStoredKey,
+			providerAuth: {
+				auth: { apiKey: fakeStoredKey },
+				env: { [QDIV0_USER_API_KEY_ENV]: fakeStoredPersonalKey },
+			},
+			fetchImpl,
+		});
+
+		await invoke(harness, "qdiv0:deployments");
+
+		const call = required(calls[0], "fetch should have been called");
+		assert.equal(call.auth, `Bearer ${fakeUserKey}`);
+	});
+
+	it("falls back to the account key for a credential saved before the personal key existed", async () => {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse(deploymentsFixture));
+		const harness = await setup({ storedKey: fakeStoredKey, fetchImpl });
+
+		await invoke(harness, "qdiv0:deployments");
+
+		const call = required(calls[0], "fetch should have been called");
+		assert.equal(call.auth, `Bearer ${fakeStoredKey}`);
+	});
+
+	it("resolves the stored personal key through the real provider auth for /qdiv0:deployments", async () => {
+		const accountKey = "tk_roundtrip_account_do_not_leak_555";
+		const personalKey = "uk_roundtrip_personal_do_not_leak_666";
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse(deploymentsFixture));
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => ({}) as never,
+				streamSimple: () => ({}) as never,
+			}),
+		});
+		const credential = {
+			type: "api_key" as const,
+			key: accountKey,
+			env: { [QDIV0_USER_API_KEY_ENV]: personalKey },
+		};
+
+		const harness = await setup({
+			storedKey: accountKey,
+			getProviderAuth: () =>
+				provider.auth.apiKey.resolve({
+					ctx: { env: async () => undefined, fileExists: async () => false },
+					credential,
+					signal: new AbortController().signal,
+				}),
+			fetchImpl,
+		});
+
+		const { output } = await invoke(harness, "qdiv0:deployments");
+
+		const call = required(calls[0], "fetch should have been called");
+		assert.equal(call.auth, `Bearer ${personalKey}`);
+		assertNoSecrets(output, [personalKey, accountKey]);
 	});
 });
 
