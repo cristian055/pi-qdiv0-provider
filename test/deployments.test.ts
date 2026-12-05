@@ -756,6 +756,41 @@ describe("qdiv0 deployments error safety", () => {
 		);
 	});
 
+	it("schedules a 60 s default timeout for the GPU catalog and keeps 10 s for deployments", async () => {
+		const realSetTimeout = globalThis.setTimeout;
+		const scheduledDelays: number[] = [];
+		globalThis.setTimeout = ((
+			handler: (...args: unknown[]) => void,
+			delay?: number,
+			...args: unknown[]
+		) => {
+			scheduledDelays.push(delay ?? 0);
+			return realSetTimeout(handler, 2_147_483_647, ...args);
+		}) as typeof setTimeout;
+
+		try {
+			const gpus = makeFetch(() => jsonResponse(gpusFixture));
+			await fetchQdiv0Gpus({ apiKey: fakeUserKey, fetch: gpus.fetchImpl });
+			assert.deepEqual(scheduledDelays, [60_000], "the GPU catalog defaults to a 60 s timeout");
+
+			scheduledDelays.length = 0;
+			const deployments = makeFetch(() => jsonResponse(deploymentsFixture));
+			await fetchQdiv0Deployments({ apiKey: fakeUserKey, fetch: deployments.fetchImpl });
+			assert.deepEqual(scheduledDelays, [10_000], "deployments keep the 10 s timeout");
+
+			scheduledDelays.length = 0;
+			const overridden = makeFetch(() => jsonResponse(gpusFixture));
+			await fetchQdiv0Gpus({
+				apiKey: fakeUserKey,
+				fetch: overridden.fetchImpl,
+				timeoutMs: 25,
+			});
+			assert.deepEqual(scheduledDelays, [25], "an explicit timeoutMs still overrides the default");
+		} finally {
+			globalThis.setTimeout = realSetTimeout;
+		}
+	});
+
 	it("never leaks the key through notifications, thrown errors or console output", async () => {
 		const logs: string[] = [];
 		const originalConsole = {

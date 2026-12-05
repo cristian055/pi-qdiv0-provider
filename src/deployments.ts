@@ -6,7 +6,8 @@ export const QDIV0_USER_API_KEY_ENV = "QDIV0_USER_API_KEY" as const;
 
 const DEPLOYMENTS_PATH = "/instances";
 const GPUS_PATH = "/instance-config/gpus";
-const DEFAULT_TIMEOUT_MS = 10_000;
+const DEPLOYMENTS_TIMEOUT_MS = 10_000;
+const GPUS_TIMEOUT_MS = 60_000;
 const DEFAULT_LIMIT = 15;
 const MIN_LIMIT = 1;
 const MAX_LIMIT = 50;
@@ -187,10 +188,11 @@ async function requestQdiv0List(
 	options: FetchQdiv0ListOptions,
 	path: string,
 	noun: "deployments" | "GPUs",
+	defaultTimeoutMs: number,
 ): Promise<Record<string, unknown>> {
 	const fetchFn = options.fetch ?? globalThis.fetch;
 	const baseUrl = (options.baseUrl ?? QDIV0_BASE_URL).replace(/\/+$/, "");
-	const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+	const timeoutMs = options.timeoutMs ?? defaultTimeoutMs;
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), timeoutMs);
 	const onOuterAbort = () => controller.abort();
@@ -230,7 +232,7 @@ async function requestQdiv0List(
 export async function fetchQdiv0Deployments(
 	options: FetchQdiv0ListOptions,
 ): Promise<Qdiv0Deployment[]> {
-	const payload = await requestQdiv0List(options, DEPLOYMENTS_PATH, "deployments");
+	const payload = await requestQdiv0List(options, DEPLOYMENTS_PATH, "deployments", DEPLOYMENTS_TIMEOUT_MS);
 	const instances = payload.instances;
 	if (!Array.isArray(instances)) {
 		throw new Error("qdiv0 deployments request returned an invalid payload");
@@ -241,7 +243,7 @@ export async function fetchQdiv0Deployments(
 export async function fetchQdiv0Gpus(
 	options: FetchQdiv0ListOptions,
 ): Promise<Qdiv0GpuOffer[]> {
-	const payload = await requestQdiv0List(options, GPUS_PATH, "GPUs");
+	const payload = await requestQdiv0List(options, GPUS_PATH, "GPUs", GPUS_TIMEOUT_MS);
 	const gpus = payload.gpus;
 	if (!Array.isArray(gpus)) {
 		throw new Error("qdiv0 GPUs request returned an invalid payload");

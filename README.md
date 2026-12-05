@@ -60,7 +60,7 @@ It calls `GET /v1/billing/subscriptions/credits` with your resolved API key (sto
 - `--min-vram <number>` — keep only offers whose total VRAM (`vram_gb * gpu_count`) is at least `<number>`.
 - `--limit <integer>` — show at most that many lines (default `15`, clamped to `1`–`50`).
 
-An unparsable `--min-vram` or `--limit` value shows a warning and makes no API call.
+An unparsable `--min-vram` or `--limit` value shows a warning and makes no API call. The GPU catalog response is several MB, so loading it may take ~20–30 s.
 
 Both commands resolve the key in this order: `QDIV0_USER_API_KEY`, then the stored `/login qdiv0` credential, then `QDIV0_API_KEY`. Listing deployments and GPUs requires a personal `uk_` key; account `tk_` keys are rejected with HTTP 401. Create one in the qdiv0 platform under **User settings → API Keys** and set `QDIV0_USER_API_KEY`. The key is only sent in the `Authorization: Bearer` header, and notifications and errors report just the HTTP status and, when the API returns one, its JSON `message` — never the key.
 
