@@ -1,0 +1,803 @@
+import { afterEach, beforeEach, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import qdiv0Extension from "../src/index.ts";
+import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID } from "../src/catalog.ts";
+import type { CreditsContext } from "../src/credits.ts";
+import type { Qdiv0Provider } from "../src/provider.ts";
+import {
+	QDIV0_USER_API_KEY_ENV,
+	fetchQdiv0Deployments,
+	fetchQdiv0Gpus,
+	formatDeploymentsSummary,
+	formatGpusSummary,
+	parseGpusArgs,
+	type Qdiv0GpuOffer,
+} from "../src/deployments.ts";
+
+const deploymentsUrl = `${QDIV0_BASE_URL}/instances`;
+const gpusUrl = `${QDIV0_BASE_URL}/instance-config/gpus`;
+
+const fakeUserKey = "uk_dummy_user_key_do_not_leak_111";
+const fakeStoredKey = "stored-dummy-key-do-not-leak-222";
+const fakeEnvKey = "env-dummy-key-do-not-leak-333";
+
+const missingKeyWarning =
+	"No qdiv0 API key configured. Run `/login qdiv0` or set QDIV0_USER_API_KEY.";
+const deploymentsAuthError =
+	"qdiv0 deployments require a personal uk_ key. Create one in the platform (User settings → API Keys) and set QDIV0_USER_API_KEY. (HTTP 401)";
+const gpusAuthError =
+	"qdiv0 GPUs require a personal uk_ key. Create one in the platform (User settings → API Keys) and set QDIV0_USER_API_KEY. (HTTP 403)";
+
+const deploymentsFixture = {
+	instances: [
+		{
+			id: "inst_1",
+			name: "qwen-prod",
+			serving_name: "qwen3.8",
+			state: "running",
+			public_gpu_id: "RTX-PRO-6000",
+			gpu_count: 2,
+			public_price_per_hour_eur: 2.484,
+			started_at: "2026-12-04T10:00:00Z",
+		},
+		{
+			id: "inst_2",
+			name: "glm-dev",
+			serving_name: "glm5",
+			state: "failed",
+			gpu_count: 1,
+			failure_reason: "GPU unavailable",
+		},
+	],
+};
+
+const gpusFixture = {
+	gpus: [
+		{
+			display_name: "RTX PRO 6000",
+			vram_gb: 96,
+			gpu_count: 1,
+			price_per_hour_eur: 2.73,
+			provider_codename: "rt6000",
+			capacity_tier: "secure",
+			market_type: "on_demand",
+			public_gpu_id: "gpu_rtx",
+			country: "eu",
+		},
+		{
+			display_name: "L40S",
+			vram_gb: 48,
+			gpu_count: 2,
+			price_eur_per_hour: 1.5,
+			provider_codename: "l40s",
+			capacity_tier: "secure",
+			market_type: "spot",
+			region: "us",
+		},
+		{
+			display_name: "H100",
+			vram_gb: 80,
+			gpu_count: 1,
+			price_per_hour_eur: 0.9,
+			provider_codename: "h100",
+			capacity_tier: "preemptible",
+			market_type: "spot",
+		},
+		{
+			display_name: "A100",
+			vram_gb: 40,
+			gpu_count: 1,
+			provider_codename: "a100",
+			capacity_tier: "secure",
+			market_type: "spot",
+		},
+		{
+			display_name: "T4",
+			vram_gb: 16,
+			gpu_count: 1,
+		},
+	],
+};
+
+function jsonResponse(body: unknown, status = 200): Response {
+	return new Response(JSON.stringify(body), {
+		status,
+		headers: { "content-type": "application/json" },
+	});
+}
+
+interface FetchCall {
+	url: string;
+	auth: string | null;
+	signal: AbortSignal | null | undefined;
+}
+
+function makeFetch(respond: (call: FetchCall) => Response | Promise<Response>): {
+	fetchImpl: typeof fetch;
+	calls: FetchCall[];
+} {
+	const calls: FetchCall[] = [];
+	const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+		const call: FetchCall = {
+			url: String(input),
+			auth: new Headers(init?.headers).get("authorization"),
+			signal: init?.signal,
+		};
+		calls.push(call);
+		return await respond(call);
+	}) as typeof fetch;
+	return { fetchImpl, calls };
+}
+
+interface Captured {
+	description?: string;
+	handler: (args: string, ctx: CreditsContext) => Promise<void> | void;
+}
+
+function required<T>(value: T | null | undefined, message: string): T {
+	if (value === undefined || value === null) throw new Error(message);
+	return value;
+}
+
+interface Harness {
+	commands: Map<string, Captured>;
+	notifications: Array<{ message: string; type?: string }>;
+	ctx: {
+		modelRegistry: { getApiKeyForProvider(provider: string): Promise<string | undefined> };
+		ui: { notify(message: string, type?: "info" | "warning" | "error"): void };
+	};
+}
+
+async function setup(options: {
+	storedKey?: string;
+	fetchImpl?: typeof fetch;
+}): Promise<Harness> {
+	const commands = new Map<string, Captured>();
+	const notifications: Array<{ message: string; type?: string }> = [];
+	const provider: Qdiv0Provider = {
+		id: QDIV0_PROVIDER_ID,
+		name: QDIV0_PROVIDER_ID,
+		baseUrl: QDIV0_BASE_URL,
+		auth: {
+			apiKey: {
+				name: "qdiv0 API key",
+				resolve: async () => undefined,
+			},
+		},
+		getModels: () => [],
+		refreshModels: async () => {},
+		stream: () => ({}),
+		streamSimple: () => ({}),
+	};
+
+	await qdiv0Extension(
+		{
+			registerProvider: () => {},
+			registerCommand: (name: string, captured: Captured) => {
+				commands.set(name, captured);
+			},
+		},
+		{
+			createProvider: async () => provider,
+			fetchImpl: options.fetchImpl,
+		},
+	);
+
+	const ctx = {
+		modelRegistry: {
+			getApiKeyForProvider: async (id: string) =>
+				id === QDIV0_PROVIDER_ID ? options.storedKey : undefined,
+		},
+		ui: {
+			notify: (message: string, type?: "info" | "warning" | "error") => {
+				notifications.push({ message, type });
+			},
+		},
+	};
+
+	return { commands, notifications, ctx };
+}
+
+async function invoke(
+	harness: Harness,
+	name: string,
+	args = "",
+): Promise<{ output: string }> {
+	const command = required(harness.commands.get(name), `${name} command should be registered`);
+	await command.handler(args, harness.ctx);
+	assert.ok(harness.notifications.length > 0, "command should notify the user");
+	return { output: harness.notifications.map((n) => n.message).join("\n") };
+}
+
+function onlyNotification(harness: Harness): { message: string; type?: string } {
+	assert.equal(harness.notifications.length, 1, "expected exactly one notification");
+	return required(harness.notifications[0], "expected exactly one notification");
+}
+
+function assertNoSecrets(output: string, secrets: readonly string[]): void {
+	for (const secret of secrets) {
+		assert.ok(!output.includes(secret), "output must never contain an API key");
+	}
+}
+
+const originalApiKey = process.env.QDIV0_API_KEY;
+const originalUserKey = process.env[QDIV0_USER_API_KEY_ENV];
+
+beforeEach(() => {
+	delete process.env.QDIV0_API_KEY;
+	delete process.env[QDIV0_USER_API_KEY_ENV];
+});
+
+afterEach(() => {
+	if (originalApiKey === undefined) {
+		delete process.env.QDIV0_API_KEY;
+	} else {
+		process.env.QDIV0_API_KEY = originalApiKey;
+	}
+	if (originalUserKey === undefined) {
+		delete process.env[QDIV0_USER_API_KEY_ENV];
+	} else {
+		process.env[QDIV0_USER_API_KEY_ENV] = originalUserKey;
+	}
+});
+
+describe("qdiv0 deployments command", () => {
+	it("registers the qdiv0:deployments and qdiv0:gpus commands with descriptions", async () => {
+		const harness = await setup({});
+		const deployments = required(
+			harness.commands.get("qdiv0:deployments"),
+			"qdiv0:deployments should be registered",
+		);
+		const gpus = required(harness.commands.get("qdiv0:gpus"), "qdiv0:gpus should be registered");
+		assert.match(deployments.description ?? "", /deployment/i);
+		assert.match(gpus.description ?? "", /gpu/i);
+	});
+
+	it("lists deployments with the exact S1 line format and FAIL suffix", async () => {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse(deploymentsFixture));
+		const harness = await setup({ storedKey: fakeStoredKey, fetchImpl });
+
+		await invoke(harness, "qdiv0:deployments");
+
+		const notification = onlyNotification(harness);
+		assert.equal(notification.type, "info");
+		assert.equal(
+			notification.message,
+			[
+				"qdiv0 deployments: 2",
+				"qwen-prod · serving=qwen3.8 · running · gpu=RTX-PRO-6000x2 · 2.4840 €/h",
+				"glm-dev · serving=glm5 · failed · gpu=-x1 · - €/h · FAIL: GPU unavailable",
+			].join("\n"),
+		);
+
+		assert.equal(calls.length, 1);
+		const call = required(calls[0], "fetch should have been called");
+		assert.equal(call.url, deploymentsUrl);
+		assert.equal(call.auth, `Bearer ${fakeStoredKey}`);
+		assert.ok(call.signal instanceof AbortSignal, "fetch should receive an abort signal");
+	});
+
+	it("renders exactly `qdiv0 deployments: 0` when there are no deployments", async () => {
+		const { fetchImpl } = makeFetch(() => jsonResponse({ instances: [] }));
+		const harness = await setup({ storedKey: fakeStoredKey, fetchImpl });
+
+		await invoke(harness, "qdiv0:deployments");
+
+		const notification = onlyNotification(harness);
+		assert.equal(notification.type, "info");
+		assert.equal(notification.message, "qdiv0 deployments: 0");
+	});
+
+	it("formats prices with 4 decimals and falls back to - for missing or non-numeric prices", () => {
+		const summary = formatDeploymentsSummary([
+			{
+				name: "cheap",
+				serving_name: "cheap-1",
+				state: "running",
+				public_gpu_id: "gpu_a",
+				gpu_count: 1,
+				public_price_per_hour_eur: 0.5,
+			},
+			{
+				name: "unknown-price",
+				serving_name: "unknown-1",
+				state: "running",
+				public_gpu_id: "gpu_b",
+				gpu_count: 1,
+				public_price_per_hour_eur: "n/a" as unknown as number,
+				failure_reason: "",
+			},
+		]);
+
+		assert.equal(
+			summary,
+			[
+				"qdiv0 deployments: 2",
+				"cheap · serving=cheap-1 · running · gpu=gpu_ax1 · 0.5000 €/h",
+				"unknown-price · serving=unknown-1 · running · gpu=gpu_bx1 · - €/h",
+			].join("\n"),
+		);
+	});
+
+	it("warns with the exact missing-key text and never calls the API", async () => {
+		for (const name of ["qdiv0:deployments", "qdiv0:gpus"]) {
+			const { fetchImpl, calls } = makeFetch(() => jsonResponse({}));
+			const harness = await setup({ fetchImpl });
+
+			await invoke(harness, name);
+
+			const notification = onlyNotification(harness);
+			assert.equal(notification.type, "warning");
+			assert.equal(notification.message, missingKeyWarning);
+			assert.equal(calls.length, 0, `${name} should not call the API without a key`);
+		}
+	});
+
+	it("notifies the exact 401 message for deployments", async () => {
+		const { fetchImpl, calls } = makeFetch(() =>
+			jsonResponse({ message: "invalid access token" }, 401),
+		);
+		const harness = await setup({ storedKey: fakeStoredKey, fetchImpl });
+
+		await invoke(harness, "qdiv0:deployments");
+
+		const notification = onlyNotification(harness);
+		assert.equal(notification.type, "error");
+		assert.equal(notification.message, deploymentsAuthError);
+		assert.equal(calls.length, 1);
+		assertNoSecrets(notification.message, [fakeStoredKey]);
+	});
+});
+
+describe("qdiv0 gpus command", () => {
+	it("sorts cheapest first, keeps unpriced offers in order and applies field fallbacks", async () => {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse(gpusFixture));
+		const harness = await setup({ storedKey: fakeStoredKey, fetchImpl });
+
+		await invoke(harness, "qdiv0:gpus");
+
+		const notification = onlyNotification(harness);
+		assert.equal(notification.type, "info");
+		assert.equal(
+			notification.message,
+			[
+				"qdiv0 GPUs: showing 5 of 5 (cheapest first)",
+				"H100 x1 · 80 GB · 0.9000 €/h · h100 · preemptible · spot",
+				"L40S x2 · 48 GB · 1.5000 €/h · l40s · secure · spot",
+				"RTX PRO 6000 x1 · 96 GB · 2.7300 €/h · rt6000 · secure · on_demand",
+				"A100 x1 · 40 GB · - €/h · a100 · secure · spot",
+				"T4 x1 · 16 GB · - €/h · - · - · -",
+			].join("\n"),
+		);
+
+		assert.equal(calls.length, 1);
+		const call = required(calls[0], "fetch should have been called");
+		assert.equal(call.url, gpusUrl);
+	});
+
+	it("reports an empty catalog with the exact header", async () => {
+		const { fetchImpl } = makeFetch(() => jsonResponse({ gpus: [] }));
+		const harness = await setup({ storedKey: fakeStoredKey, fetchImpl });
+
+		await invoke(harness, "qdiv0:gpus");
+
+		const notification = onlyNotification(harness);
+		assert.equal(notification.type, "info");
+		assert.equal(notification.message, "qdiv0 GPUs: showing 0 of 0 (cheapest first)");
+	});
+
+	it("honors --limit and clamps it to 1..50", async () => {
+		const cases = [
+			{ args: "--limit 2", header: "qdiv0 GPUs: showing 2 of 5 (cheapest first)" },
+			{ args: "--limit 0", header: "qdiv0 GPUs: showing 1 of 5 (cheapest first)" },
+			{ args: "--limit -4", header: "qdiv0 GPUs: showing 1 of 5 (cheapest first)" },
+			{ args: "--limit 99", header: "qdiv0 GPUs: showing 5 of 5 (cheapest first)" },
+		];
+
+		for (const testCase of cases) {
+			const { fetchImpl } = makeFetch(() => jsonResponse(gpusFixture));
+			const harness = await setup({ storedKey: fakeStoredKey, fetchImpl });
+
+			await invoke(harness, "qdiv0:gpus", testCase.args);
+
+			const notification = onlyNotification(harness);
+			assert.equal(notification.message.split("\n")[0], testCase.header, testCase.args);
+		}
+	});
+
+	it("defaults to 15 lines when --limit is absent", () => {
+		const offers: Qdiv0GpuOffer[] = Array.from({ length: 20 }, (_value, index) => ({
+			display_name: `gpu-${index}`,
+			vram_gb: 1,
+			gpu_count: 1,
+			price_per_hour_eur: index + 1,
+		}));
+
+		const header = formatGpusSummary(offers).split("\n")[0];
+		assert.equal(header, "qdiv0 GPUs: showing 15 of 20 (cheapest first)");
+	});
+
+	it("clamps --limit to 50 when more offers are available", () => {
+		const offers: Qdiv0GpuOffer[] = Array.from({ length: 60 }, (_value, index) => ({
+			display_name: `gpu-${index}`,
+			vram_gb: 1,
+			gpu_count: 1,
+			price_per_hour_eur: index + 1,
+		}));
+
+		const header = formatGpusSummary(offers, { limit: 99 }).split("\n")[0];
+		assert.equal(header, "qdiv0 GPUs: showing 50 of 60 (cheapest first)");
+	});
+
+	it("filters with --tier before sorting and counting the total", async () => {
+		const { fetchImpl } = makeFetch(() => jsonResponse(gpusFixture));
+		const harness = await setup({ storedKey: fakeStoredKey, fetchImpl });
+
+		await invoke(harness, "qdiv0:gpus", "--tier secure");
+
+		const notification = onlyNotification(harness);
+		assert.equal(
+			notification.message,
+			[
+				"qdiv0 GPUs: showing 3 of 3 (cheapest first)",
+				"L40S x2 · 48 GB · 1.5000 €/h · l40s · secure · spot",
+				"RTX PRO 6000 x1 · 96 GB · 2.7300 €/h · rt6000 · secure · on_demand",
+				"A100 x1 · 40 GB · - €/h · a100 · secure · spot",
+			].join("\n"),
+		);
+	});
+
+	it("filters with --min-vram using vram_gb * gpu_count", async () => {
+		const { fetchImpl } = makeFetch(() => jsonResponse(gpusFixture));
+		const harness = await setup({ storedKey: fakeStoredKey, fetchImpl });
+
+		await invoke(harness, "qdiv0:gpus", "--min-vram 96");
+
+		const notification = onlyNotification(harness);
+		assert.equal(
+			notification.message,
+			[
+				"qdiv0 GPUs: showing 2 of 2 (cheapest first)",
+				"L40S x2 · 48 GB · 1.5000 €/h · l40s · secure · spot",
+				"RTX PRO 6000 x1 · 96 GB · 2.7300 €/h · rt6000 · secure · on_demand",
+			].join("\n"),
+		);
+	});
+
+	it("accepts flags in any order and counts the total after filters", async () => {
+		const { fetchImpl } = makeFetch(() => jsonResponse(gpusFixture));
+		const harness = await setup({ storedKey: fakeStoredKey, fetchImpl });
+
+		await invoke(harness, "qdiv0:gpus", "--min-vram 90 --limit 1 --tier secure");
+
+		const notification = onlyNotification(harness);
+		assert.equal(
+			notification.message,
+			[
+				"qdiv0 GPUs: showing 1 of 2 (cheapest first)",
+				"L40S x2 · 48 GB · 1.5000 €/h · l40s · secure · spot",
+			].join("\n"),
+		);
+	});
+
+	it("warns and skips the API call on an invalid --min-vram value", async () => {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse(gpusFixture));
+		const harness = await setup({ storedKey: fakeStoredKey, fetchImpl });
+
+		await invoke(harness, "qdiv0:gpus", "--min-vram banana");
+
+		const notification = onlyNotification(harness);
+		assert.equal(notification.type, "warning");
+		assert.equal(notification.message, "Invalid value for --min-vram: banana");
+		assert.equal(calls.length, 0, "no API call should be made for invalid arguments");
+	});
+
+	it("warns and skips the API call on an invalid --limit value", async () => {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse(gpusFixture));
+		const harness = await setup({ storedKey: fakeStoredKey, fetchImpl });
+
+		await invoke(harness, "qdiv0:gpus", "--limit 2.5");
+
+		const notification = onlyNotification(harness);
+		assert.equal(notification.type, "warning");
+		assert.equal(notification.message, "Invalid value for --limit: 2.5");
+		assert.equal(calls.length, 0, "no API call should be made for invalid arguments");
+	});
+
+	it("notifies the exact 403 message for GPUs", async () => {
+		const { fetchImpl } = makeFetch(() =>
+			jsonResponse({ message: "invalid access token" }, 403),
+		);
+		const harness = await setup({ storedKey: fakeStoredKey, fetchImpl });
+
+		await invoke(harness, "qdiv0:gpus");
+
+		const notification = onlyNotification(harness);
+		assert.equal(notification.type, "error");
+		assert.equal(notification.message, gpusAuthError);
+		assertNoSecrets(notification.message, [fakeStoredKey]);
+	});
+
+	it("parses GPU arguments independently of order", () => {
+		assert.deepEqual(parseGpusArgs(""), {});
+		assert.deepEqual(parseGpusArgs("--min-vram 24 --tier secure"), {
+			tier: "secure",
+			minVram: 24,
+		});
+		assert.deepEqual(parseGpusArgs("--tier secure --limit 7 --min-vram 95.5"), {
+			tier: "secure",
+			limit: 7,
+			minVram: 95.5,
+		});
+		assert.deepEqual(parseGpusArgs("--limit 3.5"), {
+			error: { flag: "--limit", value: "3.5" },
+		});
+		assert.deepEqual(parseGpusArgs("--min-vram nope"), {
+			error: { flag: "--min-vram", value: "nope" },
+		});
+	});
+
+	it("treats a missing vram_gb or gpu_count as 0 for --min-vram", () => {
+		const summary = formatGpusSummary(
+			[
+				{ display_name: "no-vram", gpu_count: 4 },
+				{ display_name: "no-count", vram_gb: 48 },
+				{ display_name: "small", vram_gb: 1, gpu_count: 1 },
+			],
+			{ minVram: 1 },
+		);
+
+		assert.equal(
+			summary,
+			[
+				"qdiv0 GPUs: showing 1 of 1 (cheapest first)",
+				"small x1 · 1 GB · - €/h · - · - · -",
+			].join("\n"),
+		);
+	});
+
+	it("renders missing numeric fields as -", () => {
+		const summary = formatGpusSummary([{ display_name: "ghost" }]);
+		assert.equal(
+			summary,
+			[
+				"qdiv0 GPUs: showing 1 of 1 (cheapest first)",
+				"ghost x- · - GB · - €/h · - · - · -",
+			].join("\n"),
+		);
+	});
+
+	it("resolves the GPU price field and the country/region fallback when parsing the catalog", async () => {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse(gpusFixture));
+
+		const gpus = await fetchQdiv0Gpus({ apiKey: fakeUserKey, fetch: fetchImpl });
+
+		assert.equal(calls.length, 1);
+		const call = required(calls[0], "fetch should have been called");
+		assert.equal(call.url, gpusUrl);
+		assert.equal(call.auth, `Bearer ${fakeUserKey}`);
+
+		assert.equal(gpus.length, 5);
+		const rtx = required(gpus[0], "RTX PRO 6000 offer should be present");
+		const l40s = required(gpus[1], "L40S offer should be present");
+		const t4 = required(gpus[4], "T4 offer should be present");
+		assert.equal(rtx.price_per_hour_eur, 2.73);
+		assert.equal(rtx.country, "eu");
+		assert.equal(l40s.price_per_hour_eur, 1.5);
+		assert.equal(l40s.country, "us");
+		assert.equal(t4.price_per_hour_eur, undefined);
+	});
+});
+
+describe("qdiv0 key resolution", () => {
+	it("prefers QDIV0_USER_API_KEY over the stored credential and QDIV0_API_KEY", async () => {
+		process.env[QDIV0_USER_API_KEY_ENV] = fakeUserKey;
+		process.env.QDIV0_API_KEY = fakeEnvKey;
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse(deploymentsFixture));
+		const harness = await setup({ storedKey: fakeStoredKey, fetchImpl });
+
+		await invoke(harness, "qdiv0:deployments");
+
+		const call = required(calls[0], "fetch should have been called");
+		assert.equal(call.auth, `Bearer ${fakeUserKey}`);
+	});
+
+	it("prefers QDIV0_USER_API_KEY over the stored credential for /qdiv0:gpus", async () => {
+		process.env[QDIV0_USER_API_KEY_ENV] = fakeUserKey;
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse(gpusFixture));
+		const harness = await setup({ storedKey: fakeStoredKey, fetchImpl });
+
+		await invoke(harness, "qdiv0:gpus");
+
+		const call = required(calls[0], "fetch should have been called");
+		assert.equal(call.auth, `Bearer ${fakeUserKey}`);
+	});
+
+	it("prefers the stored credential over QDIV0_API_KEY when no user key is set", async () => {
+		process.env.QDIV0_API_KEY = fakeEnvKey;
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse({ instances: [] }));
+		const harness = await setup({ storedKey: fakeStoredKey, fetchImpl });
+
+		await invoke(harness, "qdiv0:deployments");
+
+		const call = required(calls[0], "fetch should have been called");
+		assert.equal(call.auth, `Bearer ${fakeStoredKey}`);
+	});
+
+	it("falls back to QDIV0_API_KEY when no user key or stored credential exists", async () => {
+		process.env.QDIV0_API_KEY = fakeEnvKey;
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse({ gpus: [] }));
+		const harness = await setup({ fetchImpl });
+
+		await invoke(harness, "qdiv0:gpus");
+
+		const call = required(calls[0], "fetch should have been called");
+		assert.equal(call.auth, `Bearer ${fakeEnvKey}`);
+	});
+});
+
+describe("qdiv0 deployments error safety", () => {
+	it("reports the HTTP status and a JSON message without exposing the key", async () => {
+		const { fetchImpl } = makeFetch(() => jsonResponse({ message: "upstream exploded" }, 500));
+		const harness = await setup({ storedKey: fakeStoredKey, fetchImpl });
+
+		const { output } = await invoke(harness, "qdiv0:deployments");
+
+		assert.match(output, /500/);
+		assert.match(output, /upstream exploded/);
+		assertNoSecrets(output, [fakeStoredKey, fakeUserKey, fakeEnvKey]);
+	});
+
+	it("truncates a JSON message to 200 characters", async () => {
+		const longMessage = "x".repeat(250);
+		const { fetchImpl } = makeFetch(() => jsonResponse({ message: longMessage }, 502));
+		const harness = await setup({ storedKey: fakeStoredKey, fetchImpl });
+
+		const { output } = await invoke(harness, "qdiv0:deployments");
+
+		assert.match(output, /502/);
+		assert.ok(output.includes(longMessage.slice(0, 200)), "first 200 chars should be reported");
+		assert.ok(!output.includes(longMessage), "the full message should be truncated");
+	});
+
+	it("reports network failures without throwing or exposing the key", async () => {
+		const { fetchImpl } = makeFetch(() => {
+			throw new Error("socket hang up");
+		});
+		const harness = await setup({ storedKey: fakeStoredKey, fetchImpl });
+
+		const { output } = await invoke(harness, "qdiv0:gpus");
+
+		assert.match(output, /socket hang up/);
+		assertNoSecrets(output, [fakeStoredKey]);
+	});
+
+	it("throws HTTP errors that carry the status and never the key", async () => {
+		const { fetchImpl } = makeFetch(() =>
+			jsonResponse({ message: "invalid access token" }, 401),
+		);
+
+		await assert.rejects(
+			fetchQdiv0Deployments({ apiKey: fakeUserKey, fetch: fetchImpl }),
+			(error: unknown) => {
+				if (!(error instanceof Error)) throw new Error("expected an Error");
+				assert.match(error.message, /HTTP 401/);
+				assertNoSecrets(error.message, [fakeUserKey]);
+				return true;
+			},
+		);
+	});
+
+	it("aborts the request when the outer signal aborts", async () => {
+		let seenSignal: AbortSignal | null | undefined;
+		const fetchImpl = (async (_input: string | URL | Request, init?: RequestInit) => {
+			seenSignal = init?.signal;
+			return await new Promise<Response>((_resolve, reject) => {
+				init?.signal?.addEventListener("abort", () =>
+					reject(new DOMException("aborted", "AbortError")),
+				);
+			});
+		}) as typeof fetch;
+		const controller = new AbortController();
+
+		const pending = fetchQdiv0Gpus({
+			apiKey: fakeUserKey,
+			fetch: fetchImpl,
+			signal: controller.signal,
+		});
+		controller.abort();
+
+		await assert.rejects(pending);
+		const observed = required(seenSignal, "fetch should receive a signal");
+		assert.equal(observed.aborted, true);
+	});
+
+	it("aborts the request after the configured timeout", async () => {
+		const fetchImpl = (async (_input: string | URL | Request, init?: RequestInit) => {
+			return await new Promise<Response>((_resolve, reject) => {
+				init?.signal?.addEventListener("abort", () =>
+					reject(new DOMException("aborted", "AbortError")),
+				);
+			});
+		}) as typeof fetch;
+
+		await assert.rejects(
+			fetchQdiv0Deployments({ apiKey: fakeUserKey, fetch: fetchImpl, timeoutMs: 10 }),
+		);
+	});
+
+	it("never leaks the key through notifications, thrown errors or console output", async () => {
+		const logs: string[] = [];
+		const originalConsole = {
+			log: console.log,
+			info: console.info,
+			debug: console.debug,
+			warn: console.warn,
+			error: console.error,
+		};
+		const capture = (...args: unknown[]) => {
+			logs.push(args.map((value) => String(value)).join(" "));
+		};
+		console.log = capture;
+		console.info = capture;
+		console.debug = capture;
+		console.warn = capture;
+		console.error = capture;
+
+		try {
+			process.env[QDIV0_USER_API_KEY_ENV] = fakeUserKey;
+
+			const success = makeFetch(() => jsonResponse(deploymentsFixture));
+			const successHarness = await setup({ storedKey: fakeStoredKey, fetchImpl: success.fetchImpl });
+			const successResult = await invoke(successHarness, "qdiv0:deployments");
+			const successCall = required(success.calls[0], "fetch should have been called");
+			assert.equal(successCall.auth, `Bearer ${fakeUserKey}`);
+
+			delete process.env[QDIV0_USER_API_KEY_ENV];
+
+			const unauthorized = makeFetch(() =>
+				jsonResponse({ message: "invalid access token" }, 401),
+			);
+			const unauthorizedHarness = await setup({
+				storedKey: fakeStoredKey,
+				fetchImpl: unauthorized.fetchImpl,
+			});
+			const unauthorizedResult = await invoke(unauthorizedHarness, "qdiv0:gpus");
+
+			const network = makeFetch(() => {
+				throw new Error("socket hang up");
+			});
+			const networkHarness = await setup({
+				storedKey: fakeStoredKey,
+				fetchImpl: network.fetchImpl,
+			});
+			const networkResult = await invoke(networkHarness, "qdiv0:deployments");
+
+			let thrownMessage = "";
+			await assert.rejects(
+				fetchQdiv0Gpus({ apiKey: fakeStoredKey, fetch: unauthorized.fetchImpl }),
+				(error: unknown) => {
+					thrownMessage = error instanceof Error ? error.message : String(error);
+					return true;
+				},
+			);
+
+			const combined = [
+				successResult.output,
+				unauthorizedResult.output,
+				networkResult.output,
+				thrownMessage,
+				logs.join("\n"),
+			].join("\n");
+
+			assertNoSecrets(combined, [fakeUserKey, fakeStoredKey, fakeEnvKey]);
+			assert.equal(logs.length, 0, "the commands must not log");
+		} finally {
+			console.log = originalConsole.log;
+			console.info = originalConsole.info;
+			console.debug = originalConsole.debug;
+			console.warn = originalConsole.warn;
+			console.error = originalConsole.error;
+		}
+	});
+});

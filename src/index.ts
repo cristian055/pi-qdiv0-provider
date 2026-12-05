@@ -1,5 +1,6 @@
 import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID } from "./catalog.ts";
 import { registerCreditsCommand, type CreditsContext } from "./credits.ts";
+import { registerDeploymentsCommands } from "./deployments.ts";
 import {
 	QDIV0_API_KEY_ENV,
 	createQdiv0Provider,
@@ -29,7 +30,9 @@ export default async function qdiv0ProviderExtension(
 	deps: ExtensionDeps = {},
 ): Promise<void> {
 	if (typeof pi.registerCommand === "function") {
-		registerCreditsCommand(pi, { fetchImpl: deps.fetchImpl });
+		const commandPi = { registerCommand: pi.registerCommand.bind(pi) };
+		registerCreditsCommand(commandPi, { fetchImpl: deps.fetchImpl });
+		registerDeploymentsCommands(commandPi, { fetchImpl: deps.fetchImpl });
 	}
 
 	const buildProvider = deps.createProvider ?? (() => createQdiv0Provider());
