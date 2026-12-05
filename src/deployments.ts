@@ -197,6 +197,10 @@ async function requestQdiv0List(
 	options.signal?.addEventListener("abort", onOuterAbort, { once: true });
 
 	try {
+		if (options.signal?.aborted) {
+			controller.abort();
+			throw controller.signal.reason;
+		}
 		const response = await fetchFn(`${baseUrl}${path}`, {
 			method: "GET",
 			headers: {

@@ -712,6 +712,36 @@ describe("qdiv0 deployments error safety", () => {
 		assert.equal(observed.aborted, true);
 	});
 
+	it("does not dispatch deployments when the outer signal is already aborted", async () => {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse(deploymentsFixture));
+		let message = "";
+
+		await assert.rejects(
+			fetchQdiv0Deployments({ apiKey: fakeUserKey, fetch: fetchImpl, signal: AbortSignal.abort() }),
+			(error: unknown) => {
+				message = error instanceof Error ? error.message : String(error);
+				return true;
+			},
+		);
+		assert.equal(calls.length, 0, "an already-aborted signal must not reach fetch");
+		assertNoSecrets(message, [fakeUserKey]);
+	});
+
+	it("does not dispatch GPUs when the outer signal is already aborted", async () => {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse(gpusFixture));
+		let message = "";
+
+		await assert.rejects(
+			fetchQdiv0Gpus({ apiKey: fakeUserKey, fetch: fetchImpl, signal: AbortSignal.abort() }),
+			(error: unknown) => {
+				message = error instanceof Error ? error.message : String(error);
+				return true;
+			},
+		);
+		assert.equal(calls.length, 0, "an already-aborted signal must not reach fetch");
+		assertNoSecrets(message, [fakeUserKey]);
+	});
+
 	it("aborts the request after the configured timeout", async () => {
 		const fetchImpl = (async (_input: string | URL | Request, init?: RequestInit) => {
 			return await new Promise<Response>((_resolve, reject) => {
