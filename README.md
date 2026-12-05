@@ -34,6 +34,12 @@ The provider resolves your API key in the following order:
 
 The key is never logged, printed, or persisted by the plugin.
 
+## Commands
+
+- `/qdiv0:credits` — show your qdiv0 AI-credit balance.
+- `/qdiv0:deployments` — list your qdiv0 GPU deployments.
+- `/qdiv0:gpus` — list the qdiv0 GPU catalog, cheapest first.
+
 ## Checking your AI-credit balance
 
 Run the `/qdiv0:credits` command inside Pi to see your subscription's AI-credit balance:
@@ -43,6 +49,20 @@ Run the `/qdiv0:credits` command inside Pi to see your subscription's AI-credit 
 ```
 
 It calls `GET /v1/billing/subscriptions/credits` with your resolved API key (stored credential first, then `QDIV0_API_KEY`) and shows your allowance in the reported unit (`ai_credits` by default), plus the available balance, reserved amount, subscription status, and current billing-period end when the endpoint reports them. Fields the endpoint does not report are omitted, and a missing available balance is shown as an allowance line instead. If no key is configured it tells you to run `/login qdiv0` or set `QDIV0_API_KEY`; if the request fails it reports the HTTP status or network error. The API key itself is never printed.
+
+## Listing deployments and GPUs
+
+`/qdiv0:deployments` calls `GET /v1/instances` and lists what you have running: one line per deployment with its name, serving name, state, GPU id and count, and hourly price, plus the failure reason when the API reports one. It takes no arguments.
+
+`/qdiv0:gpus` calls `GET /v1/instance-config/gpus` and lists the GPU catalog cheapest first, one line per offer with its display name, GPU count, VRAM, hourly price, provider codename, capacity tier, and market type. Offers without a numeric price are listed last. Optional arguments, in any order:
+
+- `--tier <value>` — keep only offers whose `capacity_tier` equals `<value>`.
+- `--min-vram <number>` — keep only offers whose total VRAM (`vram_gb * gpu_count`) is at least `<number>`.
+- `--limit <integer>` — show at most that many lines (default `15`, clamped to `1`–`50`).
+
+An unparsable `--min-vram` or `--limit` value shows a warning and makes no API call.
+
+Both commands resolve the key in this order: `QDIV0_USER_API_KEY`, then the stored `/login qdiv0` credential, then `QDIV0_API_KEY`. Listing deployments and GPUs requires a personal `uk_` key; account `tk_` keys are rejected with HTTP 401. Create one in the qdiv0 platform under **User settings → API Keys** and set `QDIV0_USER_API_KEY`. The key is only sent in the `Authorization: Bearer` header, and notifications and errors report just the HTTP status and, when the API returns one, its JSON `message` — never the key.
 
 ## Tiers & Model Filtering
 
