@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import qdiv0Extension from "../src/index.ts";
 import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID } from "../src/catalog.ts";
 import type { Qdiv0Provider } from "../src/provider.ts";
+import type { CreditsContext } from "../src/credits.ts";
 
 const creditsUrl = `${QDIV0_BASE_URL}/billing/subscriptions/credits`;
 const fakeKey = "qdiv0-credits-secret-key-abc123";
@@ -20,20 +21,31 @@ const creditsFixture = {
 
 interface Captured {
 	description?: string;
-	handler: (args: string, ctx: unknown) => Promise<void> | void;
+	handler: (args: string, ctx: CreditsContext) => Promise<void> | void;
+}
+
+function required<T>(value: T | null | undefined, message: string): T {
+	if (value === undefined || value === null) throw new Error(message);
+	return value;
 }
 
 interface Harness {
 	commands: Map<string, Captured>;
 	notifications: Array<{ message: string; type?: string }>;
 	ctx: {
-		modelRegistry: { getApiKeyForProvider(provider: string): Promise<string | undefined> };
+		modelRegistry: {
+			getApiKeyForProvider(provider: string): Promise<string | undefined>;
+			getProviderAuth?(
+				provider: string,
+			): Promise<{ auth: { apiKey?: string }; env?: Record<string, string> } | undefined>;
+		};
 		ui: { notify(message: string, type?: "info" | "warning" | "error"): void };
 	};
 }
 
 async function setup(options: {
 	storedKey?: string;
+	providerAuth?: { auth: { apiKey?: string }; env?: Record<string, string> };
 	fetchImpl?: typeof fetch;
 }): Promise<Harness> {
 	const commands = new Map<string, Captured>();
@@ -71,6 +83,8 @@ async function setup(options: {
 		modelRegistry: {
 			getApiKeyForProvider: async (id: string) =>
 				id === QDIV0_PROVIDER_ID ? options.storedKey : undefined,
+			getProviderAuth: async (id: string) =>
+				id === QDIV0_PROVIDER_ID ? options.providerAuth : undefined,
 		},
 		ui: {
 			notify: (message: string, type?: "info" | "warning" | "error") => {
@@ -83,8 +97,10 @@ async function setup(options: {
 }
 
 async function invoke(harness: Harness): Promise<string> {
-	const command = harness.commands.get("qdiv0:credits");
-	assert.ok(command, "qdiv0:credits command should be registered");
+	const command = required(
+		harness.commands.get("qdiv0:credits"),
+		"qdiv0:credits command should be registered",
+	);
 	await command.handler("", harness.ctx);
 	assert.ok(harness.notifications.length > 0, "command should notify the user");
 	return harness.notifications.map((n) => n.message).join("\n");
@@ -107,8 +123,10 @@ afterEach(() => {
 describe("qdiv0 credits command", () => {
 	it("registers the qdiv0:credits command with a description", async () => {
 		const harness = await setup({ storedKey: fakeKey });
-		const command = harness.commands.get("qdiv0:credits");
-		assert.ok(command);
+		const command = required(
+			harness.commands.get("qdiv0:credits"),
+			"qdiv0:credits should be registered",
+		);
 		assert.match(command.description ?? "", /credit/i);
 	});
 
@@ -142,7 +160,7 @@ describe("qdiv0 credits command", () => {
 
 		const output = await invoke(harness);
 		assert.equal(calls.length, 1);
-		assert.equal(calls[0].url, creditsUrl);
+		assert.equal(required(calls[0], "fetch should have been called").url, creditsUrl);
 		assert.match(output, /2531\.61/);
 		assert.match(output, /5000/);
 		assert.match(output, /ai_credits/);
@@ -316,5 +334,29 @@ describe("qdiv0 credits command", () => {
 
 		const output = await invoke(harness);
 		assert.match(output, /2531\.61/);
+	});
+
+	it("never sends or shows the personal key stored by /login qdiv0", async () => {
+		const accountKey = "tk-credits-account-do-not-leak-777";
+		const personalKey = "uk-credits-personal-do-not-leak-888";
+		const harness = await setup({
+			storedKey: accountKey,
+			providerAuth: {
+				auth: { apiKey: accountKey },
+				env: { QDIV0_USER_API_KEY: personalKey },
+			},
+			fetchImpl: (async (_input: string | URL | Request, init?: RequestInit) => {
+				assert.equal(new Headers(init?.headers).get("authorization"), `Bearer ${accountKey}`);
+				return new Response(JSON.stringify(creditsFixture), {
+					status: 200,
+					headers: { "content-type": "application/json" },
+				});
+			}) as typeof fetch,
+		});
+
+		const output = await invoke(harness);
+		assert.equal(harness.notifications.length, 1);
+		assert.ok(!output.includes(personalKey), "the personal key must never be sent or shown");
+		assert.ok(!output.includes(accountKey), "the account key must never be shown");
 	});
 });

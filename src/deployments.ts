@@ -1,8 +1,8 @@
 import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID } from "./catalog.ts";
 import type { CreditsContext } from "./credits.ts";
-import { QDIV0_API_KEY_ENV, selectQdiv0ApiKey } from "./provider.ts";
+import { QDIV0_API_KEY_ENV, QDIV0_USER_API_KEY_ENV, selectQdiv0ApiKey } from "./provider.ts";
 
-export const QDIV0_USER_API_KEY_ENV = "QDIV0_USER_API_KEY" as const;
+export { QDIV0_USER_API_KEY_ENV };
 
 const DEPLOYMENTS_PATH = "/instances";
 const GPUS_PATH = "/instance-config/gpus";
@@ -260,6 +260,10 @@ async function resolveUserApiKey(ctx: CreditsContext): Promise<string | undefine
 	const userKey = process.env[QDIV0_USER_API_KEY_ENV]?.trim();
 	if (userKey) return userKey;
 
+	const authorization = await ctx.modelRegistry.getProviderAuth?.(QDIV0_PROVIDER_ID);
+	const storedPersonalKey = authorization?.env?.[QDIV0_USER_API_KEY_ENV]?.trim();
+	if (storedPersonalKey) return storedPersonalKey;
+
 	const stored = await ctx.modelRegistry.getApiKeyForProvider(QDIV0_PROVIDER_ID);
 	const selected = selectQdiv0ApiKey({
 		credential: stored ? { type: "api_key", key: stored } : undefined,
@@ -269,11 +273,11 @@ async function resolveUserApiKey(ctx: CreditsContext): Promise<string | undefine
 }
 
 function missingKeyWarning(): string {
-	return `No qdiv0 API key configured. Run \`/login qdiv0\` or set ${QDIV0_USER_API_KEY_ENV}.`;
+	return `No qdiv0 API key configured. Run \`/login qdiv0\` (add your personal uk_ key) or set ${QDIV0_USER_API_KEY_ENV}.`;
 }
 
 function personalKeyWarning(noun: "deployments" | "GPUs", status: number): string {
-	return `qdiv0 ${noun} require a personal uk_ key. Create one in the platform (User settings → API Keys) and set ${QDIV0_USER_API_KEY_ENV}. (HTTP ${status})`;
+	return `qdiv0 ${noun} require a personal uk_ key. Run \`/login qdiv0\` and add it (create one in User settings → API Keys), or set ${QDIV0_USER_API_KEY_ENV}. (HTTP ${status})`;
 }
 
 function errorMessage(error: unknown): string {

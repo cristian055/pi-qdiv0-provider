@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import qdiv0Extension from "../src/index.ts";
 import {
+	QDIV0_USER_API_KEY_ENV,
 	createQdiv0Provider,
 	getSnapshotModels,
 	resolveQdiv0ApiKey,
@@ -21,6 +22,16 @@ const modelsFixture = {
 			capabilities: ["completion", "reasoning"],
 		},
 	],
+};
+
+const accountPrompt = {
+	type: "secret",
+	message: "Enter qdiv0 account API key (tk_…)",
+};
+const personalPrompt = {
+	type: "secret",
+	message:
+		"Enter qdiv0 personal API key (uk_…) for deployments and GPUs — leave empty to skip",
 };
 
 const creditsFixture = {
@@ -134,7 +145,7 @@ describe("qdiv0 provider", () => {
 			assert.throws(
 				() => resolveQdiv0ApiKey({ storedKey: undefined, envKey: undefined }),
 				(err: unknown) => {
-					assert.ok(err instanceof Error);
+					if (!(err instanceof Error)) throw new Error("expected an Error");
 					assert.match(err.message, /qdiv0/i);
 					assert.ok(!err.message.includes(storedKey));
 					assert.ok(!err.message.includes(envKey));
@@ -414,7 +425,7 @@ describe("qdiv0 provider", () => {
 				},
 			});
 			assert.ok(calls.length > 0);
-			const headers = new Headers(calls[0].init?.headers);
+			const headers = new Headers(calls[0]?.init?.headers);
 			assert.equal(headers.get("authorization"), "Bearer qdiv0-env-refresh-key");
 		} finally {
 			if (prevEnv !== undefined) {
@@ -425,7 +436,7 @@ describe("qdiv0 provider", () => {
 		}
 	});
 
-	it("auth.apiKey.login prompts for secret key and honors AbortSignal", async () => {
+	it("auth.apiKey.login prompts for the account and personal keys and stores both", async () => {
 		const provider = await createQdiv0Provider({
 			resolveApi: async () => ({
 				stream: () => ({}) as never,
@@ -440,37 +451,192 @@ describe("qdiv0 provider", () => {
 			signal: new AbortController().signal,
 			prompt: async (opts) => {
 				prompts.push(opts);
-				return "  qdiv0-login-key-123  ";
+				return prompts.length === 1 ? "  tk-account-login-123  " : "  uk-personal-login-456  ";
 			},
 		});
-		assert.deepEqual(cred, { type: "api_key", key: "qdiv0-login-key-123" });
-		assert.equal(prompts.length, 1);
-		assert.equal(prompts[0].type, "secret");
 
-		// Empty/whitespace-only input throws without echoing input
+		assert.deepEqual(prompts, [accountPrompt, personalPrompt]);
+		assert.deepEqual(cred, {
+			type: "api_key",
+			key: "tk-account-login-123",
+			env: { [QDIV0_USER_API_KEY_ENV]: "uk-personal-login-456" },
+		});
+	});
+
+	it("auth.apiKey.login stores only the account key when the personal key is left empty", async () => {
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => ({}) as never,
+				streamSimple: () => ({}) as never,
+			}),
+		});
+
+		for (const skipped of ["", "   "]) {
+			const prompts: Array<{ type: string; message: string }> = [];
+			const cred = await provider.auth.apiKey.login!({
+				signal: new AbortController().signal,
+				prompt: async (opts) => {
+					prompts.push(opts);
+					return prompts.length === 1 ? "tk-account-login-123" : skipped;
+				},
+			});
+
+			assert.deepEqual(prompts, [accountPrompt, personalPrompt]);
+			assert.deepEqual(
+				cred,
+				{ type: "api_key", key: "tk-account-login-123" },
+				"skipping the personal key must clear it from the credential",
+			);
+		}
+	});
+
+	it("auth.apiKey.login rejects an empty account key without storing or echoing it", async () => {
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => ({}) as never,
+				streamSimple: () => ({}) as never,
+			}),
+		});
+
+		const prompts: Array<{ type: string; message: string }> = [];
 		await assert.rejects(
 			() =>
 				provider.auth.apiKey.login!({
 					signal: new AbortController().signal,
-					prompt: async () => "   ",
+					prompt: async (opts) => {
+						prompts.push(opts);
+						return "   ";
+					},
 				}),
 			(err: unknown) => {
-				assert.ok(err instanceof Error);
-				assert.match(err.message, /cannot be empty/i);
-				assert.ok(!err.message.includes("   "));
+				if (!(err instanceof Error)) throw new Error("expected an Error");
+				assert.equal(err.message, "qdiv0 API key cannot be empty");
 				return true;
 			},
 		);
+		assert.deepEqual(prompts, [accountPrompt], "the account key is required before the personal prompt");
+	});
 
-		// Aborted before prompt
-		const aborted = new AbortController();
-		aborted.abort();
-		await assert.rejects(() =>
-			provider.auth.apiKey.login!({
-				signal: aborted.signal,
-				prompt: async () => "should-not-return",
+	it("auth.apiKey.login honours AbortSignal before and after each prompt", async () => {
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => ({}) as never,
+				streamSimple: () => ({}) as never,
 			}),
+		});
+
+		const cases = [
+			{ label: "before the account prompt", abortOnCall: 0 },
+			{ label: "after the account prompt", abortOnCall: 1 },
+			{ label: "after the personal prompt", abortOnCall: 2 },
+		];
+
+		for (const { label, abortOnCall } of cases) {
+			const controller = new AbortController();
+			if (abortOnCall === 0) controller.abort();
+			const prompts: Array<{ type: string; message: string }> = [];
+
+			await assert.rejects(
+				() =>
+					provider.auth.apiKey.login!({
+						signal: controller.signal,
+						prompt: async (opts) => {
+							prompts.push(opts);
+							if (prompts.length === abortOnCall) controller.abort();
+							return prompts.length === 1 ? "tk-abort-key" : "uk-abort-key";
+						},
+					}),
+				`aborting ${label} must reject`,
+			);
+			assert.equal(prompts.length, Math.min(abortOnCall, 2), `aborting ${label}`);
+		}
+	});
+
+	it("resolve returns only the account key for inference and exposes the stored personal key via env", async () => {
+		const accountKey = "tk-account-resolve-111";
+		const personalKey = "uk-personal-resolve-222";
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => ({}) as never,
+				streamSimple: () => ({}) as never,
+			}),
+		});
+
+		const resolved = await provider.auth.apiKey.resolve({
+			ctx: { env: async () => undefined, fileExists: async () => false },
+			credential: {
+				type: "api_key",
+				key: accountKey,
+				env: { [QDIV0_USER_API_KEY_ENV]: personalKey },
+			},
+			signal: new AbortController().signal,
+		});
+
+		assert.deepEqual(resolved, {
+			auth: { apiKey: accountKey },
+			env: { [QDIV0_USER_API_KEY_ENV]: personalKey },
+			source: "stored",
+		});
+		assert.equal(resolved?.auth.headers, undefined, "auth must not carry the personal key");
+		assert.ok(
+			!JSON.stringify(resolved?.auth).includes(personalKey),
+			"the personal key must never be part of the inference auth",
 		);
+
+		// A personal key alone is not a chat credential.
+		const personalOnly = await provider.auth.apiKey.resolve({
+			ctx: { env: async () => undefined, fileExists: async () => false },
+			credential: {
+				type: "api_key",
+				env: { [QDIV0_USER_API_KEY_ENV]: personalKey },
+			},
+			signal: new AbortController().signal,
+		});
+		assert.equal(personalOnly, undefined);
+	});
+
+	it("refreshModels uses only the account key when the credential also stores a personal key", async () => {
+		const accountKey = "tk-account-refresh-333";
+		const personalKey = "uk-personal-refresh-444";
+		const calls: Array<{ url: string; init?: RequestInit }> = [];
+		const fetchImpl = mockFetch(
+			{
+				"/v1/models": { status: 200, body: modelsFixture },
+				"/v1/billing/subscriptions/credits": { status: 200, body: creditsFixture },
+			},
+			calls,
+		);
+
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => ({}) as never,
+				streamSimple: () => ({}) as never,
+			}),
+			fetchImpl,
+		});
+
+		await provider.refreshModels!({
+			allowNetwork: true,
+			signal: new AbortController().signal,
+			credential: {
+				type: "api_key",
+				key: accountKey,
+				env: { [QDIV0_USER_API_KEY_ENV]: personalKey },
+			},
+			publish: async (pub) => {
+				pub.update?.();
+				return true;
+			},
+		});
+
+		assert.ok(calls.length > 0, "expected fetch calls");
+		for (const call of calls) {
+			assert.equal(
+				new Headers(call.init?.headers).get("authorization"),
+				`Bearer ${accountKey}`,
+				"refreshModels must never send the personal key",
+			);
+		}
 	});
 
 	it("propagates registerProvider errors without falling back to legacy registration", async () => {
@@ -500,6 +666,12 @@ describe("qdiv0 provider", () => {
 
 	it("never leaks API key in thrown errors or console output", async () => {
 		const secret = "qdiv0-super-secret-do-not-leak";
+		const personalSecret = "qdiv0-super-personal-secret-do-not-leak";
+		const credential = {
+			type: "api_key" as const,
+			key: secret,
+			env: { [QDIV0_USER_API_KEY_ENV]: personalSecret },
+		};
 		const logs: string[] = [];
 		const origLog = console.log;
 		const origInfo = console.info;
@@ -528,7 +700,7 @@ describe("qdiv0 provider", () => {
 			await provider.refreshModels!({
 				allowNetwork: true,
 				signal: new AbortController().signal,
-				credential: { type: "api_key", key: secret },
+				credential,
 				publish: async (pub) => {
 					pub.update?.();
 					return true;
@@ -543,7 +715,7 @@ describe("qdiv0 provider", () => {
 				await provider.refreshModels!({
 					allowNetwork: true,
 					signal: aborted.signal,
-					credential: { type: "api_key", key: secret },
+					credential,
 					publish: async (pub) => {
 						pub.update?.();
 						return true;
@@ -554,9 +726,32 @@ describe("qdiv0 provider", () => {
 			}
 			assert.ok(thrownFromRefresh.length > 0);
 			assert.ok(!thrownFromRefresh.includes(secret), "secret must not appear in thrown error");
+			assert.ok(
+				!thrownFromRefresh.includes(personalSecret),
+				"the personal key must not appear in a thrown error",
+			);
+
+			// Login errors must not echo either key.
+			await assert.rejects(
+				() =>
+					provider.auth.apiKey.login!({
+						signal: new AbortController().signal,
+						prompt: async () => "   ",
+					}),
+				(err: unknown) => {
+					if (!(err instanceof Error)) throw new Error("expected an Error");
+					assert.ok(!err.message.includes(secret));
+					assert.ok(!err.message.includes(personalSecret));
+					return true;
+				},
+			);
 
 			for (const line of logs) {
 				assert.ok(!line.includes(secret), "secret must not appear in console output");
+				assert.ok(
+					!line.includes(personalSecret),
+					"the personal key must not appear in console output",
+				);
 			}
 		} finally {
 			console.log = origLog;

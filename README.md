@@ -27,12 +27,16 @@ pi install ./pi-qdiv0-provider
 
 ## Authentication
 
-The provider resolves your API key in the following order:
+Run `/login qdiv0` and paste your qdiv0 account API key (`tk_…`). The second prompt asks for your personal API key (`uk_…`) and can be left empty to skip it; only `/qdiv0:deployments` and `/qdiv0:gpus` need it. Re-running `/login qdiv0` replaces both keys, and skipping the second prompt clears the stored personal key. Both live in Pi's credential store (`~/.pi/agent/auth.json` under `qdiv0`); the plugin writes no file of its own.
 
-1. Stored Pi credential (`/login qdiv0`, saved in `~/.pi/agent/auth.json` under `qdiv0`)
-2. Environment variable `QDIV0_API_KEY`
+Chat, model refresh and `/qdiv0:credits` always use the account key, so the personal `uk_` key alone does not list the `subscription:` models.
 
-The key is never logged, printed, or persisted by the plugin.
+Environment variables are an alternative to `/login qdiv0`:
+
+- `QDIV0_API_KEY` — account key, used when `/login qdiv0` has not stored one.
+- `QDIV0_USER_API_KEY` — personal `uk_` key for `/qdiv0:deployments` and `/qdiv0:gpus`; it wins over the personal key stored by `/login qdiv0`.
+
+Neither key is ever logged, printed, or sent anywhere except as the `Authorization: Bearer` header to the qdiv0 API; the personal key only reaches the deployments and GPUs endpoints.
 
 ## Commands
 
@@ -62,7 +66,7 @@ It calls `GET /v1/billing/subscriptions/credits` with your resolved API key (sto
 
 An unparsable `--min-vram` or `--limit` value shows a warning and makes no API call. The GPU catalog response is several MB, so loading it may take ~20–30 s.
 
-Both commands resolve the key in this order: `QDIV0_USER_API_KEY`, then the stored `/login qdiv0` credential, then `QDIV0_API_KEY`. Listing deployments and GPUs requires a personal `uk_` key; account `tk_` keys are rejected with HTTP 401. Create one in the qdiv0 platform under **User settings → API Keys** and set `QDIV0_USER_API_KEY`. The key is only sent in the `Authorization: Bearer` header, and notifications and errors report just the HTTP status and, when the API returns one, its JSON `message` — never the key.
+Both commands resolve the key in this order: `QDIV0_USER_API_KEY`, then the personal key stored by `/login qdiv0`, then the account key (stored, then `QDIV0_API_KEY`). Listing deployments and GPUs requires a personal `uk_` key; account `tk_` keys are rejected with HTTP 401. Create one in the qdiv0 platform under **User settings → API Keys** and add it with `/login qdiv0` or `QDIV0_USER_API_KEY`. The key is only sent in the `Authorization: Bearer` header, and notifications and errors report just the HTTP status and, when the API returns one, its JSON `message` — never the key.
 
 ## Tiers & Model Filtering
 
