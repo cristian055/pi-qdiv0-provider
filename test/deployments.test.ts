@@ -4,13 +4,19 @@ import qdiv0Extension from "../src/index.ts";
 import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID } from "../src/catalog.ts";
 import type { CreditsContext } from "../src/credits.ts";
 import type { Qdiv0Provider } from "../src/provider.ts";
-import { QDIV0_USER_API_KEY_ENV, createQdiv0Provider } from "../src/provider.ts";
+import {
+	QDIV0_USER_API_KEY_ENV,
+	createQdiv0Provider,
+	type ApiKeyCredential,
+	type StoredCredentialReader,
+} from "../src/provider.ts";
 import {
 	fetchQdiv0Deployments,
 	fetchQdiv0Gpus,
 	formatDeploymentsSummary,
 	formatGpusSummary,
 	parseGpusArgs,
+	registerDeploymentsCommands,
 	type Qdiv0GpuOffer,
 } from "../src/deployments.ts";
 
@@ -202,6 +208,41 @@ async function setup(options: {
 				if (options.getProviderAuth) return options.getProviderAuth(id);
 				return options.providerAuth;
 			},
+		},
+		ui: {
+			notify: (message: string, type?: "info" | "warning" | "error") => {
+				notifications.push({ message, type });
+			},
+		},
+	};
+
+	return { commands, notifications, ctx };
+}
+
+async function setupWithStore(options: {
+	storedKey?: string;
+	providerAuth?: { auth: { apiKey?: string }; env?: Record<string, string> };
+	readStoredCredential: StoredCredentialReader;
+	fetchImpl?: typeof fetch;
+}): Promise<Harness> {
+	const commands = new Map<string, Captured>();
+	const notifications: Array<{ message: string; type?: string }> = [];
+
+	registerDeploymentsCommands(
+		{
+			registerCommand: (name: string, captured: Captured) => {
+				commands.set(name, captured);
+			},
+		},
+		{ fetchImpl: options.fetchImpl, readStoredCredential: options.readStoredCredential },
+	);
+
+	const ctx = {
+		modelRegistry: {
+			getApiKeyForProvider: async (id: string) =>
+				id === QDIV0_PROVIDER_ID ? options.storedKey : undefined,
+			getProviderAuth: async (id: string) =>
+				id === QDIV0_PROVIDER_ID ? options.providerAuth : undefined,
 		},
 		ui: {
 			notify: (message: string, type?: "info" | "warning" | "error") => {
@@ -747,6 +788,109 @@ describe("qdiv0 key resolution", () => {
 		const call = required(calls[0], "fetch should have been called");
 		assert.equal(call.auth, `Bearer ${personalKey}`);
 		assertNoSecrets(output, [personalKey, accountKey]);
+	});
+
+	it("uses a personal-only stored credential for /qdiv0:deployments", async () => {
+		const personalOnlyCredential: ApiKeyCredential = {
+			type: "api_key",
+			env: { [QDIV0_USER_API_KEY_ENV]: fakeStoredPersonalKey },
+		};
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse(deploymentsFixture));
+		const harness = await setupWithStore({
+			readStoredCredential: () => personalOnlyCredential,
+			fetchImpl,
+		});
+
+		const { output } = await invoke(harness, "qdiv0:deployments");
+
+		const call = required(calls[0], "fetch should have been called");
+		assert.equal(call.auth, `Bearer ${fakeStoredPersonalKey}`);
+		assertNoSecrets(output, [fakeStoredPersonalKey]);
+	});
+
+	it("uses a personal-only stored credential for /qdiv0:gpus", async () => {
+		const personalOnlyCredential: ApiKeyCredential = {
+			type: "api_key",
+			env: { [QDIV0_USER_API_KEY_ENV]: fakeStoredPersonalKey },
+		};
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse(gpusFixture));
+		const harness = await setupWithStore({
+			readStoredCredential: () => personalOnlyCredential,
+			fetchImpl,
+		});
+
+		const { output } = await invoke(harness, "qdiv0:gpus");
+
+		const call = required(calls[0], "fetch should have been called");
+		assert.equal(call.auth, `Bearer ${fakeStoredPersonalKey}`);
+		assertNoSecrets(output, [fakeStoredPersonalKey]);
+	});
+
+	it("prefers the stored personal key over the stored account key", async () => {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse(deploymentsFixture));
+		const harness = await setupWithStore({
+			storedKey: fakeStoredKey,
+			readStoredCredential: () => ({
+				type: "api_key",
+				key: fakeStoredKey,
+				env: { [QDIV0_USER_API_KEY_ENV]: fakeStoredPersonalKey },
+			}),
+			fetchImpl,
+		});
+
+		await invoke(harness, "qdiv0:deployments");
+
+		const call = required(calls[0], "fetch should have been called");
+		assert.equal(call.auth, `Bearer ${fakeStoredPersonalKey}`);
+	});
+
+	it("does not read the credential store when QDIV0_USER_API_KEY is set", async () => {
+		process.env[QDIV0_USER_API_KEY_ENV] = fakeUserKey;
+		let storeReads = 0;
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse(deploymentsFixture));
+		const harness = await setupWithStore({
+			readStoredCredential: () => {
+				storeReads += 1;
+				return undefined;
+			},
+			fetchImpl,
+		});
+
+		await invoke(harness, "qdiv0:deployments");
+
+		assert.equal(storeReads, 0);
+		const call = required(calls[0], "fetch should have been called");
+		assert.equal(call.auth, `Bearer ${fakeUserKey}`);
+	});
+
+	it("falls back to the stored account key when the store holds no personal key", async () => {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse(deploymentsFixture));
+		const harness = await setupWithStore({
+			storedKey: fakeStoredKey,
+			readStoredCredential: () => ({ type: "api_key", key: fakeStoredKey }),
+			fetchImpl,
+		});
+
+		await invoke(harness, "qdiv0:deployments");
+
+		const call = required(calls[0], "fetch should have been called");
+		assert.equal(call.auth, `Bearer ${fakeStoredKey}`);
+	});
+
+	it("falls back to the stored account key when the credential store cannot be read", async () => {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse(deploymentsFixture));
+		const harness = await setupWithStore({
+			storedKey: fakeStoredKey,
+			readStoredCredential: () => {
+				throw new Error("store unavailable");
+			},
+			fetchImpl,
+		});
+
+		await invoke(harness, "qdiv0:deployments");
+
+		const call = required(calls[0], "fetch should have been called");
+		assert.equal(call.auth, `Bearer ${fakeStoredKey}`);
 	});
 });
 

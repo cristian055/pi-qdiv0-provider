@@ -27,9 +27,9 @@ pi install ./pi-qdiv0-provider
 
 ## Authentication
 
-Run `/login qdiv0` and paste your qdiv0 account API key (`tk_…`). The second prompt asks for your personal API key (`uk_…`) and can be left empty to skip it; only `/qdiv0:deployments` and `/qdiv0:gpus` need it. Re-running `/login qdiv0` replaces both keys, and skipping the second prompt clears the stored personal key. Both live in Pi's credential store (`~/.pi/agent/auth.json` under `qdiv0`); the plugin writes no file of its own.
+Run `/login qdiv0` once per key. Each run first asks which qdiv0 key you want to add — `Account key (tk_…) — models, chat and credits` or `Personal key (uk_…) — deployments and GPUs` — and then asks only for that key. The key you are not adding stays stored, so adding the personal key never forces you to paste the account key again. Each choice shows its status: `✓ saved` when that key is already in Pi's store, `✓ from QDIV0_API_KEY` or `✓ from QDIV0_USER_API_KEY` when only the environment has it, and `not set` otherwise. Both live in Pi's credential store (`~/.pi/agent/auth.json` under `qdiv0`); the plugin writes no file of its own.
 
-Chat, model refresh and `/qdiv0:credits` always use the account key, so the personal `uk_` key alone does not list the `subscription:` models.
+Chat, model refresh and `/qdiv0:credits` always use the account key, so the personal `uk_` key alone does not list the `subscription:` models. `/qdiv0:deployments` and `/qdiv0:gpus` work with a stored personal key even when no account key is stored.
 
 Environment variables are an alternative to `/login qdiv0`:
 
