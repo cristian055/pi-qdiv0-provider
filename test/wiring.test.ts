@@ -1,5 +1,8 @@
-import { describe, it } from "node:test";
+import { after, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import qdiv0Extension from "../src/index.ts";
 import type { Qdiv0Provider } from "../src/provider.ts";
 
@@ -19,6 +22,30 @@ const writeTools = [
 	"qdiv0_serving_create", "qdiv0_key_create", "qdiv0_key_revoke",
 ];
 
+// The extension registers with Pi's default credential reader, which has no injection point, so
+// point Pi's agent directory at an empty temp dir; nothing here can read the machine's real auth.json.
+const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
+const emptyAgentDir = mkdtempSync(join(tmpdir(), "qdiv0-agent-dir-"));
+process.env.PI_CODING_AGENT_DIR = emptyAgentDir;
+
+after(() => {
+	rmSync(emptyAgentDir, { recursive: true, force: true });
+	if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+	else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
+});
+
+const toolParams: Record<string, Record<string, unknown>> = {
+	qdiv0_create: { huggingface_repo_id: "a/b", serverless: true, confirmed: true },
+	qdiv0_start: { id: "inst_1", confirmed: true },
+	qdiv0_stop: { id: "inst_1", confirmed: true },
+	qdiv0_delete: { id: "inst_1", confirmed: true },
+	qdiv0_update: { id: "inst_1", serverless: true, confirmed: true },
+	qdiv0_scale: { id: "inst_1", replicas: 1, confirmed: true },
+	qdiv0_serving_create: { name: "n", instance_id: "inst_1", confirmed: true },
+	qdiv0_key_create: { confirmed: true },
+	qdiv0_key_revoke: { id: "key_1", confirmed: true },
+};
+
 async function load() {
 	const registeredCommands: string[] = [];
 	const registeredTools = new Map<string, any>();
@@ -34,7 +61,8 @@ async function load() {
 	const calls: string[] = [];
 	const fetchImpl = (async (input: unknown, init?: { method?: string }) => {
 		calls.push(`${init?.method ?? "GET"} ${String(input)}`);
-		return new Response("{}", { status: 200 });
+		const body = String(input).includes("/instances/") ? { replica_set_id: "rs_1" } : {};
+		return new Response(JSON.stringify(body), { status: 200 });
 	}) as typeof fetch;
 	await qdiv0Extension(pi, { createProvider: async () => ({}) as Qdiv0Provider, fetchImpl });
 	return { registeredCommands, registeredTools, calls };
@@ -58,9 +86,10 @@ describe("extension wiring", () => {
 		for (const name of writeTools) {
 			const tool = registeredTools.get(name);
 			assert.ok(tool.parameters.properties.confirmed, `${name} has confirmed`);
-			const params = { id: "inst_1", confirmed: true, name: "n", instance_id: "i", replicas: 1, hf_repo_id: "a/b", repo: "a/b" };
-			const out = await tool.execute("1", params, undefined, undefined, ctx);
-			assert.doesNotMatch(out.content[0].text, /uk_dummy/, name);
+			const out = await tool.execute("1", toolParams[name], undefined, undefined, ctx);
+			const text = out.content[0].text;
+			assert.match(text, /needs an interactive Pi session to confirm; nothing was changed\./, name);
+			assert.doesNotMatch(text, /uk_dummy/, name);
 		}
 		assert.deepEqual(calls.filter((c) => !c.startsWith("GET ")), []);
 	});
