@@ -282,7 +282,7 @@ export async function fetchQdiv0Gpus(
 }
 
 async function resolveUserApiKey(
-	ctx: CreditsContext,
+	ctx: Qdiv0KeyContext,
 	readStoredCredential: StoredCredentialReader,
 ): Promise<string | undefined> {
 	const userKey = process.env[QDIV0_USER_API_KEY_ENV]?.trim();
@@ -324,35 +324,93 @@ function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
-async function runListCommand(
-	ctx: CreditsContext,
-	noun: "deployments" | "GPUs",
-	load: (apiKey: string) => Promise<string>,
-	readStoredCredential: StoredCredentialReader,
-): Promise<void> {
-	const apiKey = await resolveUserApiKey(ctx, readStoredCredential);
-	if (!apiKey) {
-		ctx.ui.notify(missingKeyWarning(), "warning");
-		return;
-	}
-
-	try {
-		ctx.ui.notify(await load(apiKey), "info");
-	} catch (error) {
-		if (error instanceof Qdiv0HttpError && (error.status === 401 || error.status === 403)) {
-			ctx.ui.notify(personalKeyWarning(noun, error.status), "error");
-			return;
-		}
-		ctx.ui.notify(`Could not fetch qdiv0 ${noun}: ${errorMessage(error)}`, "error");
-	}
+/** What a command notifies and an agent tool returns as its text (S8). */
+export interface Qdiv0ListResult {
+	text: string;
+	level: "info" | "warning" | "error";
 }
 
-export interface RegisterDeploymentsCommandsOptions {
+/** The part of the handler context the commands and the tools resolve keys through. */
+export type Qdiv0KeyContext = Pick<CreditsContext, "modelRegistry">;
+
+export interface Qdiv0ListOptions {
 	fetchImpl?: typeof fetch;
 	/** Overrides how the stored credential is read for the personal key. */
 	readStoredCredential?: StoredCredentialReader;
 	/** GPU catalog cache; the process-wide one is used by default (S1–S4). */
 	gpuCache?: Qdiv0GpuCache;
+}
+
+export interface RegisterDeploymentsCommandsOptions extends Qdiv0ListOptions {}
+
+async function listResult(
+	ctx: Qdiv0KeyContext,
+	noun: "deployments" | "GPUs",
+	load: (apiKey: string) => Promise<string>,
+	readStoredCredential: StoredCredentialReader,
+): Promise<Qdiv0ListResult> {
+	const apiKey = await resolveUserApiKey(ctx, readStoredCredential);
+	if (!apiKey) return { text: missingKeyWarning(), level: "warning" };
+
+	try {
+		return { text: await load(apiKey), level: "info" };
+	} catch (error) {
+		if (error instanceof Qdiv0HttpError && (error.status === 401 || error.status === 403)) {
+			return { text: personalKeyWarning(noun, error.status), level: "error" };
+		}
+		return { text: `Could not fetch qdiv0 ${noun}: ${errorMessage(error)}`, level: "error" };
+	}
+}
+
+/** S8: the text `/qdiv0:deployments` notifies, shared with the `qdiv0_deployments` tool. */
+export async function qdiv0DeploymentsResult(
+	ctx: Qdiv0KeyContext,
+	options: Qdiv0ListOptions = {},
+): Promise<Qdiv0ListResult> {
+	return listResult(
+		ctx,
+		"deployments",
+		async (apiKey) =>
+			formatDeploymentsSummary(
+				await fetchQdiv0Deployments({ apiKey, fetch: options.fetchImpl }),
+			),
+		options.readStoredCredential ?? readQdiv0StoredCredential,
+	);
+}
+
+/** S8: the text `/qdiv0:gpus` notifies for `args`, shared with the `qdiv0_gpus` tool. */
+export async function qdiv0GpusResult(
+	args: string,
+	ctx: Qdiv0KeyContext,
+	options: Qdiv0ListOptions = {},
+): Promise<Qdiv0ListResult> {
+	const parsed = parseGpusArgs(args);
+	const invalid = parsed.error;
+	if (invalid) {
+		return { text: `Invalid value for ${invalid.flag}: ${invalid.value}`, level: "warning" };
+	}
+
+	// S1–S4: the cache owns the ten-minute lifetime; the filters only see its catalog.
+	const gpuCache = options.gpuCache ?? qdiv0GpuCache;
+	return listResult(
+		ctx,
+		"GPUs",
+		async (apiKey) => {
+			const catalog = await gpuCache.load({
+				apiKey,
+				baseUrl: QDIV0_BASE_URL,
+				refresh: parsed.refresh,
+				download: () => fetchQdiv0Gpus({ apiKey, fetch: options.fetchImpl }),
+			});
+			return formatGpusSummary(catalog.gpus, {
+				tier: parsed.tier,
+				minVram: parsed.minVram,
+				limit: parsed.limit,
+				age: catalog.age,
+			});
+		},
+		options.readStoredCredential ?? readQdiv0StoredCredential,
+	);
 }
 
 export function registerDeploymentsCommands(
@@ -367,54 +425,19 @@ export function registerDeploymentsCommands(
 	},
 	options: RegisterDeploymentsCommandsOptions = {},
 ): void {
-	const readStoredCredential = options.readStoredCredential ?? readQdiv0StoredCredential;
-	const gpuCache = options.gpuCache ?? qdiv0GpuCache;
-
 	pi.registerCommand("qdiv0:deployments", {
 		description: "List your qdiv0 GPU deployments",
 		handler: async (_args, ctx) => {
-			await runListCommand(
-				ctx,
-				"deployments",
-				async (apiKey) =>
-					formatDeploymentsSummary(
-						await fetchQdiv0Deployments({ apiKey, fetch: options.fetchImpl }),
-					),
-				readStoredCredential,
-			);
+			const result = await qdiv0DeploymentsResult(ctx, options);
+			ctx.ui.notify(result.text, result.level);
 		},
 	});
 
 	pi.registerCommand("qdiv0:gpus", {
 		description: "List the qdiv0 GPU catalog with prices",
 		handler: async (args, ctx) => {
-			const parsed = parseGpusArgs(args);
-			const invalid = parsed.error;
-			if (invalid) {
-				ctx.ui.notify(`Invalid value for ${invalid.flag}: ${invalid.value}`, "warning");
-				return;
-			}
-
-			// S1–S4: the cache owns the ten-minute lifetime; the filters only see its catalog.
-			await runListCommand(
-				ctx,
-				"GPUs",
-				async (apiKey) => {
-					const catalog = await gpuCache.load({
-						apiKey,
-						baseUrl: QDIV0_BASE_URL,
-						refresh: parsed.refresh,
-						download: () => fetchQdiv0Gpus({ apiKey, fetch: options.fetchImpl }),
-					});
-					return formatGpusSummary(catalog.gpus, {
-						tier: parsed.tier,
-						minVram: parsed.minVram,
-						limit: parsed.limit,
-						age: catalog.age,
-					});
-				},
-				readStoredCredential,
-			);
+			const result = await qdiv0GpusResult(args, ctx, options);
+			ctx.ui.notify(result.text, result.level);
 		},
 	});
 }
