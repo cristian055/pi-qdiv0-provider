@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import type { Qdiv0GpuOffer } from "./deployments.ts";
 
-/** The cached catalog is reused for ten minutes after a successful download (S1). */
+/** The cached catalog is reused for ten minutes after a successful download. */
 export const QDIV0_GPU_CACHE_TTL_MS = 600_000;
 
-/** Where the catalog a call returns came from (S3). */
+/** Where the catalog a call returns came from. */
 export type GpuCatalogAge = { kind: "fresh" } | { kind: "cached"; ageMs: number };
 
 export interface Qdiv0GpuCatalog {
@@ -15,16 +15,16 @@ export interface Qdiv0GpuCatalog {
 export interface Qdiv0GpuCacheLoadOptions {
 	apiKey: string;
 	baseUrl: string;
-	/** Ignores the cached copy and downloads again (S2); joins a download already in flight. */
+	/** Ignores the cached copy and downloads again; joins a download already in flight. */
 	refresh?: boolean;
-	/** Downloads the catalog for this call; a rejection is never cached (S6). */
+	/** Downloads the catalog for this call; a rejection is never cached. */
 	download: () => Promise<Qdiv0GpuOffer[]>;
 }
 
 export interface Qdiv0GpuCache {
 	/**
-	 * Serves the cached catalog while it is younger than the TTL and downloads it otherwise (S1),
-	 * never storing a rejection (S6). Overlapping calls for the same key share one download (S5),
+	 * Serves the cached catalog while it is younger than the TTL and downloads it otherwise,
+	 * never storing a rejection. Overlapping calls for the same key share one download,
 	 * and a `refresh` caller joins the download already in flight instead of starting a second
 	 * one. A call without `refresh` prefers a valid cached copy, even while a refresh download
 	 * runs.
@@ -45,7 +45,7 @@ interface CacheEntry {
 }
 
 /**
- * Entry key for the GPU catalog (S1): the base URL plus a SHA-256 hash of the API key, so a
+ * Entry key for the GPU catalog: the base URL plus a SHA-256 hash of the API key, so a
  * different key never reuses another key's catalog and the key itself is never stored.
  */
 export function qdiv0GpuCacheKey(baseUrl: string, apiKey: string): string {
@@ -59,7 +59,7 @@ export function createQdiv0GpuCache(options: CreateQdiv0GpuCacheOptions = {}): Q
 	const entries = new Map<string, CacheEntry>();
 	const inFlight = new Map<string, Promise<Qdiv0GpuOffer[]>>();
 
-	// S5: every caller waiting on the same cache key shares this download, `refresh` included.
+	// Every caller waiting on the same cache key shares this download, `refresh` included.
 	const download = (
 		key: string,
 		loadOptions: Qdiv0GpuCacheLoadOptions,
@@ -87,7 +87,7 @@ export function createQdiv0GpuCache(options: CreateQdiv0GpuCacheOptions = {}): Q
 				if (entry) {
 					const ageMs = now() - entry.downloadedAt;
 					if (ageMs < ttlMs) return { gpus: entry.gpus, age: { kind: "cached", ageMs } };
-					// S6: an expired entry is dropped up front, so a failed download never shows it.
+					// An expired entry is dropped up front, so a failed download never shows it.
 					entries.delete(key);
 				}
 			}
@@ -100,7 +100,7 @@ export function createQdiv0GpuCache(options: CreateQdiv0GpuCacheOptions = {}): Q
 	};
 }
 
-/** S8: the process-wide cache, so the command and the agent tools reuse one catalog. */
+/** The process-wide cache, so the command and the agent tools reuse one catalog. */
 export const qdiv0GpuCache = createQdiv0GpuCache();
 
 /** Forgets the process-wide cache. */

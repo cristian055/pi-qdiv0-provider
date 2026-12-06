@@ -341,7 +341,7 @@ describe("qdiv0 deployments command", () => {
 		assert.match(gpus.description ?? "", /gpu/i);
 	});
 
-	it("lists deployments with the exact S1 line format and FAIL suffix", async () => {
+	it("lists deployments with the exact line format and FAIL suffix", async () => {
 		const { fetchImpl, calls } = makeFetch(() => jsonResponse(deploymentsFixture));
 		const harness = await setup({ storedKey: fakeStoredKey, fetchImpl });
 

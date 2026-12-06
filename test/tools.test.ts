@@ -334,7 +334,7 @@ function extensionPi(options: { withRegisterTool: boolean }): {
 }
 
 describe("qdiv0 agent tools registration", () => {
-	it("registers qdiv0_deployments and qdiv0_gpus through pi.registerTool with the S8 parameters", async () => {
+	it("registers qdiv0_deployments and qdiv0_gpus through pi.registerTool with the parameters the commands accept", async () => {
 		const { pi, tools } = extensionPi({ withRegisterTool: true });
 
 		await qdiv0Extension(pi as never, { createProvider: async () => fakeProvider() });
@@ -697,7 +697,7 @@ describe("qdiv0_gpus tool", () => {
 	});
 });
 
-describe("qdiv0 agent tools secrets (S9)", () => {
+describe("qdiv0 agent tools secrets", () => {
 	it("never exposes the API key or its hash in any tool result or thrown error", async () => {
 		const outcomes: string[] = [];
 
