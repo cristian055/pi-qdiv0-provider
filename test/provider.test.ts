@@ -1266,6 +1266,7 @@ describe("qdiv0 provider", () => {
 					stream: () => ({}) as never,
 					streamSimple: () => ({}) as never,
 				}),
+				readStoredCredential: () => undefined,
 				fetchImpl: (async () => {
 					throw new Error(`upstream rejected ${secret}`);
 				}) as typeof fetch,
