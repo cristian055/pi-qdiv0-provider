@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import qdiv0Extension from "../src/index.ts";
 import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID } from "../src/catalog.ts";
 import type { CreditsContext } from "../src/credits.ts";
@@ -19,6 +20,11 @@ import {
 	registerDeploymentsCommands,
 	type Qdiv0GpuOffer,
 } from "../src/deployments.ts";
+import {
+	createQdiv0GpuCache,
+	resetQdiv0GpuCache,
+	type Qdiv0GpuCache,
+} from "../src/gpu-cache.ts";
 
 const deploymentsUrl = `${QDIV0_BASE_URL}/instances`;
 const gpusUrl = `${QDIV0_BASE_URL}/instance-config/gpus`;
@@ -222,8 +228,9 @@ async function setup(options: {
 async function setupWithStore(options: {
 	storedKey?: string;
 	providerAuth?: { auth: { apiKey?: string }; env?: Record<string, string> };
-	readStoredCredential: StoredCredentialReader;
+	readStoredCredential?: StoredCredentialReader;
 	fetchImpl?: typeof fetch;
+	gpuCache?: Qdiv0GpuCache;
 }): Promise<Harness> {
 	const commands = new Map<string, Captured>();
 	const notifications: Array<{ message: string; type?: string }> = [];
@@ -234,7 +241,12 @@ async function setupWithStore(options: {
 				commands.set(name, captured);
 			},
 		},
-		{ fetchImpl: options.fetchImpl, readStoredCredential: options.readStoredCredential },
+		{
+			fetchImpl: options.fetchImpl,
+			// Default to an empty store so tests never read Pi's real credential file.
+			readStoredCredential: options.readStoredCredential ?? (() => undefined),
+			gpuCache: options.gpuCache,
+		},
 	);
 
 	const ctx = {
@@ -276,12 +288,32 @@ function assertNoSecrets(output: string, secrets: readonly string[]): void {
 	}
 }
 
+function sha256(value: string): string {
+	return createHash("sha256").update(value).digest("hex");
+}
+
+function createClock(start = 1_700_000_000_000): { now: () => number; advance(ms: number): void } {
+	let current = start;
+	return {
+		now: () => current,
+		advance: (ms: number) => {
+			current += ms;
+		},
+	};
+}
+
+function firstLineOf(harness: Harness, index = 0): string {
+	const notification = required(harness.notifications[index], `notification ${index} is missing`);
+	return notification.message.split("\n")[0] ?? "";
+}
+
 const originalApiKey = process.env.QDIV0_API_KEY;
 const originalUserKey = process.env[QDIV0_USER_API_KEY_ENV];
 
 beforeEach(() => {
 	delete process.env.QDIV0_API_KEY;
 	delete process.env[QDIV0_USER_API_KEY_ENV];
+	resetQdiv0GpuCache();
 });
 
 afterEach(() => {
@@ -417,7 +449,7 @@ describe("qdiv0 gpus command", () => {
 		assert.equal(
 			notification.message,
 			[
-				"qdiv0 GPUs: showing 5 of 5 (cheapest first)",
+				"qdiv0 GPUs: showing 5 of 5 (cheapest first) · fresh",
 				"H100 x1 · 80 GB · 0.9000 €/h · h100 · preemptible · spot",
 				"L40S x2 · 48 GB · 1.5000 €/h · l40s · secure · spot",
 				"RTX PRO 6000 x1 · 96 GB · 2.7300 €/h · rt6000 · secure · on_demand",
@@ -439,18 +471,19 @@ describe("qdiv0 gpus command", () => {
 
 		const notification = onlyNotification(harness);
 		assert.equal(notification.type, "info");
-		assert.equal(notification.message, "qdiv0 GPUs: showing 0 of 0 (cheapest first)");
+		assert.equal(notification.message, "qdiv0 GPUs: showing 0 of 0 (cheapest first) · fresh");
 	});
 
 	it("honors --limit and clamps it to 1..50", async () => {
 		const cases = [
-			{ args: "--limit 2", header: "qdiv0 GPUs: showing 2 of 5 (cheapest first)" },
-			{ args: "--limit 0", header: "qdiv0 GPUs: showing 1 of 5 (cheapest first)" },
-			{ args: "--limit -4", header: "qdiv0 GPUs: showing 1 of 5 (cheapest first)" },
-			{ args: "--limit 99", header: "qdiv0 GPUs: showing 5 of 5 (cheapest first)" },
+			{ args: "--limit 2", header: "qdiv0 GPUs: showing 2 of 5 (cheapest first) · fresh" },
+			{ args: "--limit 0", header: "qdiv0 GPUs: showing 1 of 5 (cheapest first) · fresh" },
+			{ args: "--limit -4", header: "qdiv0 GPUs: showing 1 of 5 (cheapest first) · fresh" },
+			{ args: "--limit 99", header: "qdiv0 GPUs: showing 5 of 5 (cheapest first) · fresh" },
 		];
 
 		for (const testCase of cases) {
+			resetQdiv0GpuCache();
 			const { fetchImpl } = makeFetch(() => jsonResponse(gpusFixture));
 			const harness = await setup({ storedKey: fakeStoredKey, fetchImpl });
 
@@ -470,7 +503,7 @@ describe("qdiv0 gpus command", () => {
 		}));
 
 		const header = formatGpusSummary(offers).split("\n")[0];
-		assert.equal(header, "qdiv0 GPUs: showing 15 of 20 (cheapest first)");
+		assert.equal(header, "qdiv0 GPUs: showing 15 of 20 (cheapest first) · fresh");
 	});
 
 	it("clamps --limit to 50 when more offers are available", () => {
@@ -482,7 +515,7 @@ describe("qdiv0 gpus command", () => {
 		}));
 
 		const header = formatGpusSummary(offers, { limit: 99 }).split("\n")[0];
-		assert.equal(header, "qdiv0 GPUs: showing 50 of 60 (cheapest first)");
+		assert.equal(header, "qdiv0 GPUs: showing 50 of 60 (cheapest first) · fresh");
 	});
 
 	it("filters with --tier before sorting and counting the total", async () => {
@@ -495,7 +528,7 @@ describe("qdiv0 gpus command", () => {
 		assert.equal(
 			notification.message,
 			[
-				"qdiv0 GPUs: showing 3 of 3 (cheapest first)",
+				"qdiv0 GPUs: showing 3 of 3 (cheapest first) · fresh",
 				"L40S x2 · 48 GB · 1.5000 €/h · l40s · secure · spot",
 				"RTX PRO 6000 x1 · 96 GB · 2.7300 €/h · rt6000 · secure · on_demand",
 				"A100 x1 · 40 GB · - €/h · a100 · secure · spot",
@@ -513,7 +546,7 @@ describe("qdiv0 gpus command", () => {
 		assert.equal(
 			notification.message,
 			[
-				"qdiv0 GPUs: showing 2 of 2 (cheapest first)",
+				"qdiv0 GPUs: showing 2 of 2 (cheapest first) · fresh",
 				"L40S x2 · 48 GB · 1.5000 €/h · l40s · secure · spot",
 				"RTX PRO 6000 x1 · 96 GB · 2.7300 €/h · rt6000 · secure · on_demand",
 			].join("\n"),
@@ -530,7 +563,7 @@ describe("qdiv0 gpus command", () => {
 		assert.equal(
 			notification.message,
 			[
-				"qdiv0 GPUs: showing 1 of 2 (cheapest first)",
+				"qdiv0 GPUs: showing 1 of 2 (cheapest first) · fresh",
 				"L40S x2 · 48 GB · 1.5000 €/h · l40s · secure · spot",
 			].join("\n"),
 		);
@@ -591,6 +624,13 @@ describe("qdiv0 gpus command", () => {
 		assert.deepEqual(parseGpusArgs("--min-vram nope"), {
 			error: { flag: "--min-vram", value: "nope" },
 		});
+		assert.deepEqual(parseGpusArgs("--refresh"), { refresh: true });
+		assert.deepEqual(parseGpusArgs("--limit 3 --refresh"), { limit: 3, refresh: true });
+		assert.deepEqual(parseGpusArgs("--refresh --tier secure --min-vram 24"), {
+			tier: "secure",
+			minVram: 24,
+			refresh: true,
+		});
 	});
 
 	it("treats a missing vram_gb or gpu_count as 0 for --min-vram", () => {
@@ -606,7 +646,7 @@ describe("qdiv0 gpus command", () => {
 		assert.equal(
 			summary,
 			[
-				"qdiv0 GPUs: showing 1 of 1 (cheapest first)",
+				"qdiv0 GPUs: showing 1 of 1 (cheapest first) · fresh",
 				"small x1 · 1 GB · - €/h · - · - · -",
 			].join("\n"),
 		);
@@ -617,7 +657,7 @@ describe("qdiv0 gpus command", () => {
 		assert.equal(
 			summary,
 			[
-				"qdiv0 GPUs: showing 1 of 1 (cheapest first)",
+				"qdiv0 GPUs: showing 1 of 1 (cheapest first) · fresh",
 				"ghost x- · - GB · - €/h · - · - · -",
 			].join("\n"),
 		);
@@ -1122,5 +1162,209 @@ describe("qdiv0 deployments error safety", () => {
 			console.warn = originalConsole.warn;
 			console.error = originalConsole.error;
 		}
+	});
+});
+
+describe("qdiv0 gpus catalog cache", () => {
+	it("caches the catalog for 10 minutes and reports the age of the cached copy", async () => {
+		const clock = createClock();
+		const gpuCache = createQdiv0GpuCache({ now: clock.now });
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse(gpusFixture));
+		const harness = await setupWithStore({ storedKey: fakeStoredKey, gpuCache, fetchImpl });
+
+		await invoke(harness, "qdiv0:gpus", "--limit 2");
+		clock.advance(30_000);
+		await invoke(harness, "qdiv0:gpus", "--limit 2");
+		clock.advance(9 * 60_000 + 29_000);
+		await invoke(harness, "qdiv0:gpus", "--limit 2");
+
+		assert.equal(calls.length, 1, "calls within 10 minutes must not download again");
+		assert.equal(firstLineOf(harness, 0), "qdiv0 GPUs: showing 2 of 5 (cheapest first) · fresh");
+		assert.equal(firstLineOf(harness, 1), "qdiv0 GPUs: showing 2 of 5 (cheapest first) · cached 0 min ago");
+		assert.equal(firstLineOf(harness, 2), "qdiv0 GPUs: showing 2 of 5 (cheapest first) · cached 9 min ago");
+		assert.equal(harness.notifications[1]?.type, "info");
+	});
+
+	it("downloads the catalog again once the cached copy is 10 minutes old", async () => {
+		const clock = createClock();
+		const gpuCache = createQdiv0GpuCache({ now: clock.now });
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse(gpusFixture));
+		const harness = await setupWithStore({ storedKey: fakeStoredKey, gpuCache, fetchImpl });
+
+		await invoke(harness, "qdiv0:gpus");
+		clock.advance(10 * 60_000);
+		await invoke(harness, "qdiv0:gpus");
+
+		assert.equal(calls.length, 2, "a 10-minute-old catalog must be downloaded again");
+		assert.equal(firstLineOf(harness, 1), "qdiv0 GPUs: showing 5 of 5 (cheapest first) · fresh");
+	});
+
+	it("--refresh ignores the cached copy and replaces it", async () => {
+		const clock = createClock();
+		const gpuCache = createQdiv0GpuCache({ now: clock.now });
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse(gpusFixture));
+		const harness = await setupWithStore({ storedKey: fakeStoredKey, gpuCache, fetchImpl });
+
+		await invoke(harness, "qdiv0:gpus");
+		clock.advance(60_000);
+		await invoke(harness, "qdiv0:gpus", "--refresh");
+		await invoke(harness, "qdiv0:gpus");
+
+		assert.equal(calls.length, 2, "--refresh must download once and the plain call must reuse it");
+		assert.equal(firstLineOf(harness, 1), "qdiv0 GPUs: showing 5 of 5 (cheapest first) · fresh");
+		assert.equal(
+			firstLineOf(harness, 2),
+			"qdiv0 GPUs: showing 5 of 5 (cheapest first) · cached 0 min ago",
+		);
+	});
+
+	it("accepts --refresh in any position and combines it with the filters", async () => {
+		const clock = createClock();
+		const gpuCache = createQdiv0GpuCache({ now: clock.now });
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse(gpusFixture));
+		const harness = await setupWithStore({ storedKey: fakeStoredKey, gpuCache, fetchImpl });
+
+		await invoke(harness, "qdiv0:gpus");
+		await invoke(harness, "qdiv0:gpus", "--refresh --tier secure");
+		await invoke(harness, "qdiv0:gpus", "--tier preemptible --refresh");
+		await invoke(harness, "qdiv0:gpus", "--limit 1 --tier secure --refresh");
+
+		assert.equal(calls.length, 4, "every --refresh must download again");
+		assert.equal(
+			harness.notifications[1]?.message,
+			[
+				"qdiv0 GPUs: showing 3 of 3 (cheapest first) · fresh",
+				"L40S x2 · 48 GB · 1.5000 €/h · l40s · secure · spot",
+				"RTX PRO 6000 x1 · 96 GB · 2.7300 €/h · rt6000 · secure · on_demand",
+				"A100 x1 · 40 GB · - €/h · a100 · secure · spot",
+			].join("\n"),
+		);
+		assert.equal(firstLineOf(harness, 2), "qdiv0 GPUs: showing 1 of 1 (cheapest first) · fresh");
+		assert.equal(firstLineOf(harness, 3), "qdiv0 GPUs: showing 1 of 3 (cheapest first) · fresh");
+	});
+
+	it("applies the filters to the cached catalog without another download", async () => {
+		const clock = createClock();
+		const gpuCache = createQdiv0GpuCache({ now: clock.now });
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse(gpusFixture));
+		const harness = await setupWithStore({ storedKey: fakeStoredKey, gpuCache, fetchImpl });
+
+		await invoke(harness, "qdiv0:gpus", "--tier secure");
+		await invoke(harness, "qdiv0:gpus", "--tier preemptible --limit 1");
+		await invoke(harness, "qdiv0:gpus", "--min-vram 96 --limit 2");
+
+		assert.equal(calls.length, 1, "filters must not download the catalog again");
+		assert.equal(
+			firstLineOf(harness, 1),
+			"qdiv0 GPUs: showing 1 of 1 (cheapest first) · cached 0 min ago",
+		);
+		assert.equal(
+			harness.notifications[2]?.message,
+			[
+				"qdiv0 GPUs: showing 2 of 2 (cheapest first) · cached 0 min ago",
+				"L40S x2 · 48 GB · 1.5000 €/h · l40s · secure · spot",
+				"RTX PRO 6000 x1 · 96 GB · 2.7300 €/h · rt6000 · secure · on_demand",
+			].join("\n"),
+		);
+	});
+
+	it("reports a failed download as today and downloads again on the next call", async () => {
+		const gpuCache = createQdiv0GpuCache();
+		const { fetchImpl, calls } = makeFetch(() =>
+			jsonResponse({ message: "catalog exploded" }, 500),
+		);
+		const harness = await setupWithStore({ storedKey: fakeStoredKey, gpuCache, fetchImpl });
+
+		await invoke(harness, "qdiv0:gpus");
+		await invoke(harness, "qdiv0:gpus");
+
+		assert.equal(calls.length, 2, "a failed download must not be reused on the next call");
+		assert.equal(
+			harness.notifications[0]?.message,
+			"Could not fetch qdiv0 GPUs: qdiv0 GPUs request returned HTTP 500: catalog exploded",
+		);
+		assert.equal(harness.notifications[0]?.type, "error");
+		assert.equal(harness.notifications[1]?.type, "error");
+	});
+
+	it("still warns about invalid values with --refresh and makes no API call", async () => {
+		const gpuCache = createQdiv0GpuCache();
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse(gpusFixture));
+		const harness = await setupWithStore({ storedKey: fakeStoredKey, gpuCache, fetchImpl });
+
+		await invoke(harness, "qdiv0:gpus", "--refresh --limit abc");
+		await invoke(harness, "qdiv0:gpus", "--min-vram nope --refresh");
+
+		assert.equal(calls.length, 0, "invalid arguments must never reach the API");
+		assert.deepEqual(
+			harness.notifications.map((notification) => [notification.message, notification.type]),
+			[
+				["Invalid value for --limit: abc", "warning"],
+				["Invalid value for --min-vram: nope", "warning"],
+			],
+		);
+	});
+
+	it("calls the API on every /qdiv0:deployments invocation", async () => {
+		const clock = createClock();
+		const gpuCache = createQdiv0GpuCache({ now: clock.now });
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse(deploymentsFixture));
+		const harness = await setupWithStore({ storedKey: fakeStoredKey, gpuCache, fetchImpl });
+
+		await invoke(harness, "qdiv0:deployments");
+		clock.advance(30_000);
+		await invoke(harness, "qdiv0:deployments");
+
+		assert.equal(calls.length, 2, "deployments are never cached");
+		assert.equal(harness.notifications[0]?.message, harness.notifications[1]?.message);
+	});
+
+	it("uses the process-wide cache when no cache instance is injected", async () => {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse(gpusFixture));
+		const harness = await setup({ storedKey: fakeStoredKey, fetchImpl });
+
+		await invoke(harness, "qdiv0:gpus");
+		await invoke(harness, "qdiv0:gpus");
+
+		assert.equal(calls.length, 1, "the command must share the process-wide cache");
+		assert.equal(
+			firstLineOf(harness, 1),
+			"qdiv0 GPUs: showing 5 of 5 (cheapest first) · cached 0 min ago",
+		);
+	});
+
+	it("never exposes the key or its hash in cache-backed output", async () => {
+		const clock = createClock();
+		const gpuCache = createQdiv0GpuCache({ now: clock.now });
+		const outputs: string[] = [];
+
+		const success = makeFetch(() => jsonResponse(gpusFixture));
+		const successHarness = await setupWithStore({
+			storedKey: fakeStoredKey,
+			gpuCache,
+			fetchImpl: success.fetchImpl,
+		});
+		outputs.push((await invoke(successHarness, "qdiv0:gpus")).output);
+		clock.advance(60_000);
+		outputs.push((await invoke(successHarness, "qdiv0:gpus", "--refresh")).output);
+
+		const unauthorized = makeFetch(() =>
+			jsonResponse({ message: "invalid access token" }, 401),
+		);
+		const unauthorizedHarness = await setupWithStore({
+			storedKey: fakeUserKey,
+			gpuCache,
+			fetchImpl: unauthorized.fetchImpl,
+		});
+		outputs.push((await invoke(unauthorizedHarness, "qdiv0:gpus")).output);
+		outputs.push((await invoke(unauthorizedHarness, "qdiv0:gpus", "--refresh")).output);
+
+		const combined = outputs.join("\n");
+		assertNoSecrets(combined, [
+			fakeStoredKey,
+			fakeUserKey,
+			sha256(fakeStoredKey),
+			sha256(fakeUserKey),
+		]);
 	});
 });

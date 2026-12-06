@@ -63,8 +63,11 @@ It calls `GET /v1/billing/subscriptions/credits` with your resolved API key (sto
 - `--tier <value>` — keep only offers whose `capacity_tier` equals `<value>`.
 - `--min-vram <number>` — keep only offers whose total VRAM (`vram_gb * gpu_count`) is at least `<number>`.
 - `--limit <integer>` — show at most that many lines (default `15`, clamped to `1`–`50`).
+- `--refresh` — ignore the cached catalog and download it again.
 
-An unparsable `--min-vram` or `--limit` value shows a warning and makes no API call. The GPU catalog response is several MB, so loading it may take ~20–30 s.
+An unparsable `--min-vram` or `--limit` value shows a warning and makes no API call.
+
+The catalog is kept in memory for 10 minutes per key: the first line ends with `· fresh` after a download and with `· cached <n> min ago` when the copy downloaded `<n>` whole minutes ago is reused, and `--refresh` downloads it again and replaces that copy. The filters apply to the cached catalog, nothing is written to disk, and `/qdiv0:deployments` always calls the API. The catalog response is several MB, so a download may take ~20–30 s while a cached answer is immediate.
 
 Both commands resolve the key in this order: `QDIV0_USER_API_KEY`, then the personal key stored by `/login qdiv0`, then the account key (stored, then `QDIV0_API_KEY`). Listing deployments and GPUs requires a personal `uk_` key; account `tk_` keys are rejected with HTTP 401. Create one in the qdiv0 platform under **User settings → API Keys** and add it with `/login qdiv0` or `QDIV0_USER_API_KEY`. The key is only sent in the `Authorization: Bearer` header, and notifications and errors report just the HTTP status and, when the API returns one, its JSON `message` — never the key.
 
