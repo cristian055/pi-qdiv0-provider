@@ -63,12 +63,12 @@ export interface GpusSummaryOptions {
 	tier?: string;
 	minVram?: number;
 	limit?: number;
-	/** Where the catalog came from; absent means it was just downloaded (S3). */
+	/** Where the catalog came from; absent means it was just downloaded. */
 	age?: GpuCatalogAge;
 }
 
 export interface ParsedGpusArgs extends GpusSummaryOptions {
-	/** Ignores the cached catalog and downloads it again (S2). */
+	/** Ignores the cached catalog and downloads it again. */
 	refresh?: boolean;
 	error?: { flag: string; value: string };
 }
@@ -114,7 +114,7 @@ function sortByPrice(gpus: readonly Qdiv0GpuOffer[]): Qdiv0GpuOffer[] {
 	return [...priced, ...unpriced];
 }
 
-/** S3: ` · fresh` after a download, ` · cached <n> min ago` when served from the cache. */
+/** ` · fresh` after a download, ` · cached <n> min ago` when served from the cache. */
 function catalogAgeSuffix(age: GpuCatalogAge | undefined): string {
 	if (age === undefined || age.kind === "fresh") return " · fresh";
 	return ` · cached ${Math.floor(age.ageMs / 60_000)} min ago`;
@@ -324,7 +324,7 @@ function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
-/** What a command notifies and an agent tool returns as its text (S8). */
+/** What a command notifies and an agent tool returns as its text. */
 export interface Qdiv0ListResult {
 	text: string;
 	level: "info" | "warning" | "error";
@@ -337,7 +337,7 @@ export interface Qdiv0ListOptions {
 	fetchImpl?: typeof fetch;
 	/** Overrides how the stored credential is read for the personal key. */
 	readStoredCredential?: StoredCredentialReader;
-	/** GPU catalog cache; the process-wide one is used by default (S1–S4). */
+	/** GPU catalog cache; the process-wide one is used by default. */
 	gpuCache?: Qdiv0GpuCache;
 }
 
@@ -362,7 +362,7 @@ async function listResult(
 	}
 }
 
-/** S8: the text `/qdiv0:deployments` notifies, shared with the `qdiv0_deployments` tool. */
+/** The text `/qdiv0:deployments` notifies, shared with the `qdiv0_deployments` tool. */
 export async function qdiv0DeploymentsResult(
 	ctx: Qdiv0KeyContext,
 	options: Qdiv0ListOptions = {},
@@ -378,7 +378,7 @@ export async function qdiv0DeploymentsResult(
 	);
 }
 
-/** S8: the text `/qdiv0:gpus` notifies for `args`, shared with the `qdiv0_gpus` tool. */
+/** The text `/qdiv0:gpus` notifies for `args`, shared with the `qdiv0_gpus` tool. */
 export async function qdiv0GpusResult(
 	args: string,
 	ctx: Qdiv0KeyContext,
@@ -390,7 +390,7 @@ export async function qdiv0GpusResult(
 		return { text: `Invalid value for ${invalid.flag}: ${invalid.value}`, level: "warning" };
 	}
 
-	// S1–S4: the cache owns the ten-minute lifetime; the filters only see its catalog.
+	// The cache owns the ten-minute lifetime; the filters only see its catalog.
 	const gpuCache = options.gpuCache ?? qdiv0GpuCache;
 	return listResult(
 		ctx,

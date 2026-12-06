@@ -207,8 +207,8 @@ const defaultCodingAgentLoader: CodingAgentLoader = async () =>
  * Resolves `undefined` only when nothing is stored (missing file or no `qdiv0`
  * entry); an unavailable reader, an unreadable file or an entry that is not a
  * qdiv0 api-key credential rejects, so callers can tell "nothing stored" apart
- * from "could not read" (S8). When Pi's reader reports nothing but the probe
- * finds a qdiv0 entry, the entry wins so a stored key is never dropped (S9a).
+ * from "could not read". When Pi's reader reports nothing but the probe
+ * finds a qdiv0 entry, the entry wins so a stored key is never dropped.
  */
 export async function readQdiv0StoredCredential(
 	loadModule: CodingAgentLoader = defaultCodingAgentLoader,
@@ -223,8 +223,8 @@ export async function readQdiv0StoredCredential(
 			throw new Error("getAgentDir is not available on @earendil-works/pi-coding-agent");
 		}
 		// Pi's reader turns IO and parse failures into "nothing stored"; probe the same file so
-		// login never replaces a stored key it could not read (S8), and use the entry it finds so
-		// a key Pi's reader missed is never reported as absent (S9a). The probe already validates
+		// login never replaces a stored key it could not read, and use the entry it finds so
+		// a key Pi's reader missed is never reported as absent. The probe already validates
 		// the entry, throwing for an invalid shape and returning undefined only when absent.
 		return readStoredCredentialFile(join(pi.getAgentDir(), "auth.json"));
 	}
@@ -239,7 +239,7 @@ const UNREADABLE_CREDENTIAL_ERROR =
 	"Could not read the stored qdiv0 credential; nothing was changed.";
 
 /**
- * S8: a stored key must never be dropped because the store could not be read, so
+ * A stored key must never be dropped because the store could not be read, so
  * every failure — an unavailable reader, a rejection, or a value that is not a
  * qdiv0 credential — aborts login with the same message. `undefined` means nothing
  * is stored and login may proceed.
@@ -259,7 +259,7 @@ async function readStoredCredentialForLogin(
 	return credential;
 }
 
-/** S7 status for one key, never including key material. */
+/** The status label for one key, never including key material. */
 function keyStatusLabel(stored: boolean, envName: string): string {
 	if (stored) return "✓ saved";
 	return process.env[envName]?.trim() ? `✓ from ${envName}` : "not set";
@@ -310,8 +310,8 @@ export async function createQdiv0Provider(
 				name: "qdiv0 API key",
 				login: async (interaction) => {
 					interaction.signal.throwIfAborted();
-					// S7 reads first so the labels can say what is already set; S8 aborts here, before
-					// any prompt, when the store cannot be read, so a stored key is never dropped.
+					// The store is read first so the labels can say what is already set, and an
+					// unreadable store aborts here, before any prompt, so a stored key is never dropped.
 					const stored = await readStoredCredentialForLogin(readStoredCredential);
 					interaction.signal.throwIfAborted();
 

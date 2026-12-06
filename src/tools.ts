@@ -74,7 +74,7 @@ export interface Qdiv0ToolDefinition {
 }
 
 /**
- * S8: tool parameters mean exactly what the matching `/qdiv0:gpus` flags mean, so the tool feeds
+ * Tool parameters mean exactly what the matching `/qdiv0:gpus` flags mean, so the tool feeds
  * them to the command's parser instead of restating its rules and messages.
  */
 function gpusArgs(params: GpusToolParams): string {
@@ -94,7 +94,7 @@ function textResult(text: string): Qdiv0ToolResult {
 }
 
 /**
- * S8: the read-only agent tools, registered from `src/index.ts` only when `pi.registerTool` is a
+ * The read-only agent tools, registered from `src/index.ts` only when `pi.registerTool` is a
  * function. Each returns the text its command would notify, warnings and errors included.
  */
 export function registerDeploymentsTools(

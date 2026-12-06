@@ -718,7 +718,7 @@ describe("qdiv0 provider", () => {
 		assert.equal(
 			storeReads,
 			2,
-			"the stored credential is read before prompting, so both attempts read it (S7)",
+			"the stored credential is read before prompting, so both attempts read it",
 		);
 	});
 
@@ -756,7 +756,7 @@ describe("qdiv0 provider", () => {
 		assert.equal(
 			storeReads,
 			2,
-			"the stored credential is read once per attempt, before the choice prompt (S7)",
+			"the stored credential is read once per attempt, before the choice prompt",
 		);
 	});
 
@@ -951,7 +951,7 @@ describe("qdiv0 provider", () => {
 				streamSimple: () => ({}) as never,
 			}),
 			// Injected loader: the outcome does not depend on the package resolving and never
-			// touches the real auth file (S9c).
+			// touches the real auth file.
 			readStoredCredential: () =>
 				readQdiv0StoredCredential(async () => {
 					throw new Error("pi-coding-agent is not available");
