@@ -1,16 +1,23 @@
-import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID } from "./catalog.ts";
+import { QDIV0_BASE_URL } from "./catalog.ts";
 import type { CreditsContext } from "./credits.ts";
 import { qdiv0GpuCache, type GpuCatalogAge, type Qdiv0GpuCache } from "./gpu-cache.ts";
 import {
-	QDIV0_API_KEY_ENV,
+	MISSING_KEY_MESSAGE,
+	Qdiv0HttpError,
+	errorText,
+	personalKeyMessage,
+	qdiv0Request,
+	resolveQdiv0UserKey,
+	type Qdiv0KeyContext,
+} from "./http.ts";
+import {
 	QDIV0_USER_API_KEY_ENV,
 	readQdiv0StoredCredential,
-	selectQdiv0ApiKey,
-	storedPersonalApiKey,
 	type StoredCredentialReader,
 } from "./provider.ts";
 
 export { QDIV0_USER_API_KEY_ENV };
+export type { Qdiv0KeyContext };
 
 const DEPLOYMENTS_PATH = "/instances";
 const GPUS_PATH = "/instance-config/gpus";
@@ -19,7 +26,6 @@ const GPUS_TIMEOUT_MS = 60_000;
 const DEFAULT_LIMIT = 15;
 const MIN_LIMIT = 1;
 const MAX_LIMIT = 50;
-const MAX_ERROR_MESSAGE_CHARS = 200;
 const TIER_FLAG = "--tier";
 const MIN_VRAM_FLAG = "--min-vram";
 const LIMIT_FLAG = "--limit";
@@ -71,16 +77,6 @@ export interface ParsedGpusArgs extends GpusSummaryOptions {
 	/** Ignores the cached catalog and downloads it again. */
 	refresh?: boolean;
 	error?: { flag: string; value: string };
-}
-
-class Qdiv0HttpError extends Error {
-	readonly status: number;
-
-	constructor(status: number, message: string) {
-		super(message);
-		this.name = "Qdiv0HttpError";
-		this.status = status;
-	}
 }
 
 function text(value: unknown): string {
@@ -197,61 +193,26 @@ export function parseGpusArgs(args: string): ParsedGpusArgs {
 	return parsed;
 }
 
-async function errorDetail(response: Response): Promise<string> {
-	try {
-		const payload = (await response.json()) as { message?: unknown };
-		if (payload && typeof payload.message === "string" && payload.message.length > 0) {
-			return `: ${payload.message.slice(0, MAX_ERROR_MESSAGE_CHARS)}`;
-		}
-	} catch {
-		// The body is not JSON, so only the HTTP status is reported.
-	}
-	return "";
-}
-
 async function requestQdiv0List(
 	options: FetchQdiv0ListOptions,
 	path: string,
 	noun: "deployments" | "GPUs",
 	defaultTimeoutMs: number,
 ): Promise<Record<string, unknown>> {
-	const fetchFn = options.fetch ?? globalThis.fetch;
-	const baseUrl = (options.baseUrl ?? QDIV0_BASE_URL).replace(/\/+$/, "");
-	const timeoutMs = options.timeoutMs ?? defaultTimeoutMs;
-	const controller = new AbortController();
-	const timer = setTimeout(() => controller.abort(), timeoutMs);
-	const onOuterAbort = () => controller.abort();
-	options.signal?.addEventListener("abort", onOuterAbort, { once: true });
-
-	try {
-		if (options.signal?.aborted) {
-			controller.abort();
-			throw controller.signal.reason;
-		}
-		const response = await fetchFn(`${baseUrl}${path}`, {
-			method: "GET",
-			headers: {
-				Authorization: `Bearer ${options.apiKey}`,
-				Accept: "application/json",
-			},
-			signal: controller.signal,
-		});
-		if (!response.ok) {
-			const detail = await errorDetail(response);
-			throw new Qdiv0HttpError(
-				response.status,
-				`qdiv0 ${noun} request returned HTTP ${response.status}${detail}`,
-			);
-		}
-		const payload = (await response.json()) as unknown;
-		if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-			throw new Error(`qdiv0 ${noun} request returned an invalid payload`);
-		}
-		return payload as Record<string, unknown>;
-	} finally {
-		clearTimeout(timer);
-		options.signal?.removeEventListener("abort", onOuterAbort);
+	const payload = await qdiv0Request({
+		apiKey: options.apiKey,
+		method: "GET",
+		path,
+		fetch: options.fetch,
+		signal: options.signal,
+		timeoutMs: options.timeoutMs ?? defaultTimeoutMs,
+		baseUrl: options.baseUrl,
+		noun,
+	});
+	if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+		throw new Error(`qdiv0 ${noun} request returned an invalid payload`);
 	}
+	return payload as Record<string, unknown>;
 }
 
 export async function fetchQdiv0Deployments(
@@ -281,57 +242,11 @@ export async function fetchQdiv0Gpus(
 	}));
 }
 
-async function resolveUserApiKey(
-	ctx: Qdiv0KeyContext,
-	readStoredCredential: StoredCredentialReader,
-): Promise<string | undefined> {
-	const userKey = process.env[QDIV0_USER_API_KEY_ENV]?.trim();
-	if (userKey) return userKey;
-
-	const authorization = await ctx.modelRegistry.getProviderAuth?.(QDIV0_PROVIDER_ID);
-	const authorizedPersonalKey = authorization?.env?.[QDIV0_USER_API_KEY_ENV]?.trim();
-	if (authorizedPersonalKey) return authorizedPersonalKey;
-
-	// A credential holding only the personal key is invisible to provider auth (no account key
-	// to resolve), so read the store to keep that credential usable for deployments and GPUs.
-	// A failed read (unavailable reader, unreadable store) must not break the command: it falls
-	// through to the account key exactly as when nothing personal is stored.
-	let storedPersonalKey: string | undefined;
-	try {
-		storedPersonalKey = storedPersonalApiKey(await readStoredCredential());
-	} catch {
-		storedPersonalKey = undefined;
-	}
-	if (storedPersonalKey) return storedPersonalKey;
-
-	const stored = await ctx.modelRegistry.getApiKeyForProvider(QDIV0_PROVIDER_ID);
-	const selected = selectQdiv0ApiKey({
-		credential: stored ? { type: "api_key", key: stored } : undefined,
-		envKey: process.env[QDIV0_API_KEY_ENV],
-	});
-	return selected?.apiKey;
-}
-
-function missingKeyWarning(): string {
-	return `No qdiv0 API key configured. Run \`/login qdiv0\` (add your personal uk_ key) or set ${QDIV0_USER_API_KEY_ENV}.`;
-}
-
-function personalKeyWarning(noun: "deployments" | "GPUs", status: number): string {
-	return `qdiv0 ${noun} require a personal uk_ key. Run \`/login qdiv0\` and add it (create one in User settings → API Keys), or set ${QDIV0_USER_API_KEY_ENV}. (HTTP ${status})`;
-}
-
-function errorMessage(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
-}
-
 /** What a command notifies and an agent tool returns as its text. */
 export interface Qdiv0ListResult {
 	text: string;
 	level: "info" | "warning" | "error";
 }
-
-/** The part of the handler context the commands and the tools resolve keys through. */
-export type Qdiv0KeyContext = Pick<CreditsContext, "modelRegistry">;
 
 export interface Qdiv0ListOptions {
 	fetchImpl?: typeof fetch;
@@ -349,16 +264,16 @@ async function listResult(
 	load: (apiKey: string) => Promise<string>,
 	readStoredCredential: StoredCredentialReader,
 ): Promise<Qdiv0ListResult> {
-	const apiKey = await resolveUserApiKey(ctx, readStoredCredential);
-	if (!apiKey) return { text: missingKeyWarning(), level: "warning" };
+	const apiKey = await resolveQdiv0UserKey(ctx, readStoredCredential);
+	if (!apiKey) return { text: MISSING_KEY_MESSAGE, level: "warning" };
 
 	try {
 		return { text: await load(apiKey), level: "info" };
 	} catch (error) {
 		if (error instanceof Qdiv0HttpError && (error.status === 401 || error.status === 403)) {
-			return { text: personalKeyWarning(noun, error.status), level: "error" };
+			return { text: personalKeyMessage(noun, error.status), level: "error" };
 		}
-		return { text: `Could not fetch qdiv0 ${noun}: ${errorMessage(error)}`, level: "error" };
+		return { text: `Could not fetch qdiv0 ${noun}: ${errorText(error)}`, level: "error" };
 	}
 }
 

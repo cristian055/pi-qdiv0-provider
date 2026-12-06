@@ -1,11 +1,12 @@
 import { after, afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import qdiv0Extension from "../src/index.ts";
 import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID } from "../src/catalog.ts";
+import { Qdiv0HttpError as SharedQdiv0HttpError } from "../src/http.ts";
 import type { CreditsContext } from "../src/credits.ts";
 import type { Qdiv0Provider } from "../src/provider.ts";
 import {
@@ -1385,5 +1386,32 @@ describe("qdiv0 gpus catalog cache", () => {
 			sha256(fakeStoredKey),
 			sha256(fakeUserKey),
 		]);
+	});
+});
+
+describe("qdiv0 deployments shared HTTP helper", () => {
+	it("throws the shared Qdiv0HttpError on 401 and still yields the personal-key warning", async () => {
+		const { fetchImpl } = makeFetch(() => jsonResponse({ error: "unauthorized" }, 401));
+		await assert.rejects(
+			fetchQdiv0Deployments({ apiKey: fakeUserKey, fetch: fetchImpl }),
+			(error: unknown) => {
+				assert.ok(error instanceof SharedQdiv0HttpError);
+				assert.equal(error.status, 401);
+				return true;
+			},
+		);
+
+		const harness = await setup({ storedKey: fakeStoredKey, fetchImpl });
+		await invoke(harness, "qdiv0:deployments");
+		const notification = onlyNotification(harness);
+		assert.equal(notification.type, "error");
+		assert.equal(notification.message, deploymentsAuthError);
+	});
+
+	it("does not keep private copies of the HTTP error or key resolution", () => {
+		const source = readFileSync(new URL("../src/deployments.ts", import.meta.url), "utf8");
+		assert.doesNotMatch(source, /class Qdiv0HttpError/);
+		assert.doesNotMatch(source, /function errorDetail/);
+		assert.doesNotMatch(source, /function resolveUserApiKey/);
 	});
 });

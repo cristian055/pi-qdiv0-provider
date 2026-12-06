@@ -40,9 +40,53 @@ Neither key is ever logged, printed, or sent anywhere except as the `Authorizati
 
 ## Commands
 
-- `/qdiv0:credits` — show your qdiv0 AI-credit balance.
-- `/qdiv0:deployments` — list your qdiv0 GPU deployments.
-- `/qdiv0:gpus` — list the qdiv0 GPU catalog, cheapest first.
+Everything except `/qdiv0:credits`, `/qdiv0:pricing` and chat needs a personal `uk_` key (`tk_` keys get HTTP 401). Every read command accepts `--json`; every read tool accepts `json: true`.
+
+| Command | Agent tool | What it does |
+| --- | --- | --- |
+| `/qdiv0:credits` | - | AI-credit balance. |
+| `/qdiv0:me` | `qdiv0_me` | Current user. |
+| `/qdiv0:accounts` | `qdiv0_accounts` | List accounts. |
+| `/qdiv0:account-use <id>` | - | Select the account sent as `X-Account-Id` (in memory only). |
+| `/qdiv0:models` | `qdiv0_models` | Fixed model catalog. |
+| `/qdiv0:serving` | `qdiv0_serving` | List serving endpoints. |
+| `/qdiv0:serving-create` | `qdiv0_serving_create` | Create a serving endpoint (confirmed). |
+| `/qdiv0:balance` | `qdiv0_balance` | Billing balance. |
+| `/qdiv0:pricing [gpus\|models] [query]` | `qdiv0_pricing` | Public prices, no key needed. |
+| `/qdiv0:deployments` | `qdiv0_deployments` | List deployments. |
+| `/qdiv0:gpus` | `qdiv0_gpus` | GPU catalog, cheapest first. |
+| `/qdiv0:deployment <id>` | `qdiv0_deployment` | Show one deployment. |
+| `/qdiv0:usage <id> [--range 24h\|7d\|30d]` | `qdiv0_usage` | Deployment usage. |
+| `/qdiv0:create <hf-repo>` | `qdiv0_create` | Create a deployment (confirmed, billed per second). |
+| `/qdiv0:start <id> [--wait]` | `qdiv0_start` | Start (confirmed). |
+| `/qdiv0:stop <id> [--wait]` | `qdiv0_stop` | Stop (confirmed). |
+| `/qdiv0:delete <id>` | `qdiv0_delete` | Delete (confirmed, irreversible). |
+| `/qdiv0:update <id>` | `qdiv0_update` | Change settings (confirmed). |
+| `/qdiv0:preview <id>` | `qdiv0_preview` | Preview a deployment (`balanced` runtime preset). |
+| `/qdiv0:scale <id> <replicas>` | `qdiv0_scale` | Scale replicas (confirmed). |
+| `/qdiv0:keys` | `qdiv0_keys` | List API keys. |
+| `/qdiv0:key-create` | `qdiv0_key_create` | Create an API key (confirmed). |
+| `/qdiv0:key-revoke <id>` | `qdiv0_key_revoke` | Revoke an API key (confirmed). |
+| `/qdiv0:wait <id> [--for running\|stopped]` | `qdiv0_wait` | Poll until the state is reached, failed or timed out. |
+
+### Confirmation
+
+Create, start, stop, delete, update, scale, serving-create, key-create and key-revoke cost money or cannot be undone. Each one shows Pi's confirm dialog and does nothing when it is declined, times out, or when Pi has no interactive UI. Write tools also require `confirmed: true`, set only after the user agreed in chat; it never skips the dialog. API-key creation and revocation with a `uk_` Bearer key are not verified live; if they return 401, use the web console.
+
+## Migrating from qdivzero-cli
+
+| CLI | Plugin |
+| --- | --- |
+| `me` | `/qdiv0:me` |
+| `accounts list` / `accounts use` | `/qdiv0:accounts` / `/qdiv0:account-use` |
+| `instances list` / `show` | `/qdiv0:deployments` / `/qdiv0:deployment` |
+| `instances create` / `start` / `stop` / `delete` | `/qdiv0:create` / `start` / `stop` / `delete` |
+| `serving-endpoints list` / `create` | `/qdiv0:serving` / `/qdiv0:serving-create` |
+| `models list` | `/qdiv0:models` |
+| `api-keys list` / `create` / `revoke` | `/qdiv0:keys` / `key-create` / `key-revoke` |
+| `chat` | Pi itself, using the `qdiv0` provider |
+
+Not ported: password or session-cookie login and token refresh (use `/login qdiv0` with a key), the private-beta token header, the CLI's plaintext credential file (keys stay in Pi's credential store), and deletes without confirmation. Also out of scope: schedules, firewalls, vector DBs, volumes, target groups, balancers, billing checkout, passkeys/TOTP and `/v1/huggingface/*` search.
 
 ## Checking your AI-credit balance
 

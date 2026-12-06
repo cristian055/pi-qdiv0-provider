@@ -1,6 +1,17 @@
 import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID } from "./catalog.ts";
 import { registerCreditsCommand, type CreditsContext } from "./credits.ts";
 import { registerDeploymentsCommands } from "./deployments.ts";
+import { qdiv0ActiveAccount, registerAccountsCommands, registerAccountsTools } from "./accounts.ts";
+import { registerApiKeysCommands, registerApiKeysTools } from "./api-keys.ts";
+import { registerBillingCommands, registerBillingTools } from "./billing.ts";
+import { registerInstanceCreateCommands, registerInstanceCreateTools } from "./instance-create.ts";
+import { registerInstanceLifecycleCommands, registerInstanceLifecycleTools } from "./instance-lifecycle.ts";
+import { registerInstanceReadCommands, registerInstanceReadTools } from "./instance-read.ts";
+import { registerInstanceUpdateCommands, registerInstanceUpdateTools } from "./instance-update.ts";
+import { registerModelsCommands, registerModelsTools } from "./models.ts";
+import { registerScaleCommands, registerScaleTools } from "./scale.ts";
+import { registerServingCommands, registerServingTools } from "./serving.ts";
+import { registerWaitCommands, registerWaitTools } from "./wait.ts";
 import { registerDeploymentsTools, type Qdiv0ToolDefinition } from "./tools.ts";
 import {
 	QDIV0_API_KEY_ENV,
@@ -31,14 +42,40 @@ export default async function qdiv0ProviderExtension(
 	pi: ExtensionAPI,
 	deps: ExtensionDeps = {},
 ): Promise<void> {
+	const accountId = () => qdiv0ActiveAccount.get();
 	if (typeof pi.registerCommand === "function") {
 		const commandPi = { registerCommand: pi.registerCommand.bind(pi) };
 		registerCreditsCommand(commandPi, { fetchImpl: deps.fetchImpl });
 		registerDeploymentsCommands(commandPi, { fetchImpl: deps.fetchImpl });
+		const opts = { fetchImpl: deps.fetchImpl, accountId };
+		registerAccountsCommands(commandPi, opts);
+		registerModelsCommands(commandPi, opts);
+		registerServingCommands(commandPi, opts);
+		registerBillingCommands(commandPi, opts);
+		registerInstanceReadCommands(commandPi, opts);
+		registerInstanceCreateCommands(commandPi, opts);
+		registerInstanceLifecycleCommands(commandPi, opts);
+		registerInstanceUpdateCommands(commandPi, opts);
+		registerScaleCommands(commandPi, opts);
+		registerApiKeysCommands(commandPi, opts);
+		registerWaitCommands(commandPi, opts);
 	}
 
 	if (typeof pi.registerTool === "function") {
-		registerDeploymentsTools({ registerTool: pi.registerTool.bind(pi) }, { fetchImpl: deps.fetchImpl });
+		const toolPi = { registerTool: pi.registerTool.bind(pi) };
+		const opts = { fetchImpl: deps.fetchImpl, accountId };
+		registerDeploymentsTools(toolPi, { fetchImpl: deps.fetchImpl });
+		registerAccountsTools(toolPi, opts);
+		registerModelsTools(toolPi, opts);
+		registerServingTools(toolPi, opts);
+		registerBillingTools(toolPi, opts);
+		registerInstanceReadTools(toolPi, opts);
+		registerInstanceCreateTools(toolPi, opts);
+		registerInstanceLifecycleTools(toolPi, opts);
+		registerInstanceUpdateTools(toolPi, opts);
+		registerScaleTools(toolPi, opts);
+		registerApiKeysTools(toolPi, opts);
+		registerWaitTools(toolPi, opts);
 	}
 
 	const buildProvider = deps.createProvider ?? (() => createQdiv0Provider());
