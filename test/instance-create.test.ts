@@ -230,14 +230,143 @@ describe("qdiv0CreateResult", () => {
 		assert.ok(!result.text.includes(fakeUserKey));
 	});
 
-	it("uses a fresh idempotency key per confirmed create", async () => {
+	const keyOf = (c: Call) => (c.init.headers as Record<string, string>)["Idempotency-Key"];
+
+	it("reuses the idempotency key for an identical create within 10 minutes", async () => {
 		const calls: Call[] = [];
 		const { ctx } = makeCtx(true);
-		const opts = { ...options(calls), source: "command" as const };
-		await qdiv0CreateResult("r", ctx, opts);
-		await qdiv0CreateResult("r", ctx, opts);
-		const keys = calls.map((c) => (c.init.headers as Record<string, string>)["Idempotency-Key"]);
-		assert.notEqual(keys[0], keys[1]);
+		let now = 1_000_000;
+		const opts = { ...options(calls, 503, { error: "x" }), source: "command" as const, now: () => now };
+		await qdiv0CreateResult("reuse/a", ctx, opts);
+		now += 9 * 60_000;
+		await qdiv0CreateResult("reuse/a", ctx, opts);
+		assert.equal(keyOf(calls[0]!), keyOf(calls[1]!));
+	});
+
+	describe("key lifecycle after the answer", () => {
+		const run = async (repo: string, statuses: Array<[number, string]>) => {
+			const calls: Call[] = [];
+			const { ctx } = makeCtx(true);
+			const results = [];
+			for (const [status, raw] of statuses) {
+				const opts = {
+					readStoredCredential: () => personalCredential,
+					fetchImpl: (async (input: unknown, init?: RequestInit) => {
+						calls.push({ url: String(input), init: init ?? {} });
+						return new Response(raw, { status, headers: { "content-type": "application/json" } });
+					}) as typeof fetch,
+					source: "command" as const,
+					now: () => 1_000,
+				};
+				results.push(await qdiv0CreateResult(repo, ctx, opts));
+			}
+			return { calls, results };
+		};
+		const ok = JSON.stringify(created);
+
+		it("sends a new key for a second identical create after a 201", async () => {
+			const { calls } = await run("life/created", [[201, ok], [201, ok]]);
+			assert.notEqual(keyOf(calls[0]!), keyOf(calls[1]!));
+		});
+
+		it("sends a new key when retrying after a 402", async () => {
+			const { calls } = await run("life/402", [[402, "{}"], [201, ok]]);
+			assert.notEqual(keyOf(calls[0]!), keyOf(calls[1]!));
+		});
+
+		it("reuses the key when retrying after a 503", async () => {
+			const { calls } = await run("life/503", [[503, "{}"], [201, ok]]);
+			assert.equal(keyOf(calls[0]!), keyOf(calls[1]!));
+		});
+
+		it("warns and keeps the key after an invalid 2xx payload", async () => {
+			const { calls, results } = await run("life/badjson", [[200, "not json"], [201, ok]]);
+			assert.equal(results[0]!.level, "warning");
+			assert.match(results[0]!.text, /may already exist and be billing/);
+			assert.equal(keyOf(calls[0]!), keyOf(calls[1]!));
+		});
+	});
+
+	it("sends a new key for a different body or after 10 minutes", async () => {
+		const calls: Call[] = [];
+		const { ctx } = makeCtx(true);
+		let now = 5_000_000;
+		const opts = { ...options(calls, 503, { error: "x" }), source: "command" as const, now: () => now };
+		await qdiv0CreateResult("fresh/a", ctx, opts);
+		await qdiv0CreateResult("fresh/b", ctx, opts);
+		now += 10 * 60_000 + 1;
+		await qdiv0CreateResult("fresh/a", ctx, opts);
+		assert.equal(new Set(calls.map(keyOf)).size, 3);
+	});
+
+	describe("ambiguous outcomes", () => {
+		const check = (result: { text: string; level: string }) => {
+			assert.equal(result.level, "warning");
+			assert.match(result.text, /may already exist and be billing/);
+			assert.match(result.text, /\/qdiv0:deployments/);
+			assert.ok(!result.text.includes(fakeUserKey));
+			assert.ok(!uuidPattern.test(result.text) && !/[0-9a-f]{8}-[0-9a-f]{4}-/.test(result.text));
+		};
+		for (const status of [500, 503, 408, 429]) {
+			it(`warns on HTTP ${status}`, async () => {
+				const calls: Call[] = [];
+				const { ctx } = makeCtx(true);
+				check(await qdiv0CreateResult("amb/r", ctx, { ...options(calls, status, { error: "x" }), source: "command" }));
+			});
+		}
+
+		it("warns on a network error", async () => {
+			const { ctx } = makeCtx(true);
+			check(
+				await qdiv0CreateResult("amb/r", ctx, {
+					readStoredCredential: () => personalCredential,
+					fetchImpl: (async () => {
+						throw new TypeError("fetch failed");
+					}) as typeof fetch,
+					source: "command",
+				}),
+			);
+		});
+
+		it("warns when aborted after the request was sent", async () => {
+			const { ctx } = makeCtx(true);
+			const controller = new AbortController();
+			check(
+				await qdiv0CreateResult("amb/r", ctx, {
+					readStoredCredential: () => personalCredential,
+					fetchImpl: ((_u: unknown, init?: RequestInit) =>
+						new Promise((_res, rej) => {
+							init!.signal!.addEventListener("abort", () => rej(init!.signal!.reason));
+							controller.abort();
+						})) as typeof fetch,
+					signal: controller.signal,
+					source: "command",
+				}),
+			);
+		});
+
+		it("keeps a plain cancellation when aborted before sending", async () => {
+			const calls: Call[] = [];
+			const { ctx } = makeCtx(true);
+			const controller = new AbortController();
+			const opts = { ...options(calls), signal: controller.signal, source: "command" as const };
+			const ui = ctx.ui;
+			ui.confirm = async () => {
+				controller.abort();
+				return true;
+			};
+			const result = await qdiv0CreateResult("amb/r", ctx, opts);
+			assert.equal(calls.length, 0);
+			assert.ok(!/may already exist/.test(result.text));
+		});
+
+		it("keeps the generic message for other 4xx", async () => {
+			const calls: Call[] = [];
+			const { ctx } = makeCtx(true);
+			const result = await qdiv0CreateResult("amb/r", ctx, { ...options(calls, 422, { error: "bad" }), source: "command" });
+			assert.equal(result.level, "error");
+			assert.match(result.text, /Could not create the deployment/);
+		});
 	});
 
 	it("explains a 402", async () => {

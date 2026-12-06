@@ -1,4 +1,5 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { QDIV0_BASE_URL } from "./catalog.ts";
 import type { CreditsContext } from "./credits.ts";
 import { confirmAction, type ConfirmContext } from "./confirm.ts";
 import {
@@ -17,6 +18,27 @@ const DEFAULT_RUNTIME_PRESET = "balanced";
 const USAGE = "Usage: /qdiv0:create <huggingface-repo-id> [--name <n>] [--gpu <public_gpu_id>[:count]] [--serving-name <n>] [--serverless] [--idle-timeout <seconds>] [--region <r>] [--max-price <eur/h>] [--min-tflops <n>] [--min-gpu-class <c>]";
 const PAYMENT_REQUIRED_MESSAGE =
 	"Not enough balance to create this deployment. Top up your qdiv0 balance and try again.";
+
+const AMBIGUOUS_MESSAGE =
+	"The create request may have reached qdiv0, so a deployment may already exist and be billing. Run /qdiv0:deployments to check before retrying.";
+const IDEMPOTENCY_TTL_MS = 10 * 60_000;
+const idempotencyKeys = new Map<string, { key: string; expiresAt: number }>();
+
+function idempotencyKeyFor(
+	body: unknown,
+	account: string | undefined,
+	now: number,
+): { id: string; key: string } {
+	for (const [id, entry] of idempotencyKeys) if (entry.expiresAt <= now) idempotencyKeys.delete(id);
+	const id = createHash("sha256")
+		.update(JSON.stringify([body, QDIV0_BASE_URL, account ?? ""]))
+		.digest("hex");
+	const existing = idempotencyKeys.get(id);
+	if (existing) return { id, key: existing.key };
+	const key = randomUUID();
+	idempotencyKeys.set(id, { key, expiresAt: now + IDEMPOTENCY_TTL_MS });
+	return { id, key };
+}
 
 export interface GpuPreference {
 	public_gpu_id: string;
@@ -66,6 +88,8 @@ export interface InstanceCreateOptions {
 	source?: "command" | "tool";
 	confirmed?: boolean;
 	signal?: AbortSignal;
+	/** Clock in epoch milliseconds, injectable for tests. */
+	now?: () => number;
 }
 
 export type InstanceCreateContext = Qdiv0KeyContext & ConfirmContext;
@@ -218,26 +242,50 @@ export async function qdiv0CreateResult(
 	});
 	if (!outcome.ok) return { text: outcome.text, level: outcome.level };
 
+	let sent = false;
+	const baseFetch = options.fetchImpl ?? globalThis.fetch;
+	const trackedFetch = ((...args: Parameters<typeof fetch>) => {
+		sent = true;
+		return baseFetch(...args);
+	}) as typeof fetch;
+	let keyId: string | undefined;
 	try {
+		const body = buildCreateBody(parsed);
+		const accountId = options.accountId?.();
+		const idempotency = idempotencyKeyFor(body, accountId, (options.now ?? Date.now)());
+		keyId = idempotency.id;
 		const payload = await qdiv0Request({
 			apiKey,
 			method: "POST",
 			path: "/instances",
-			body: buildCreateBody(parsed),
-			idempotencyKey: randomUUID(),
-			accountId: options.accountId?.(),
-			fetch: options.fetchImpl,
+			body,
+			idempotencyKey: idempotency.key,
+			accountId,
+			fetch: trackedFetch,
 			signal: options.signal,
 			timeoutMs: REQUEST_TIMEOUT_MS,
 			noun: "deployments",
 		});
+		// A valid 2xx is a definite answer: a later identical create is a new request.
+		idempotencyKeys.delete(keyId);
 		return { text: formatCreated(payload), level: "info" };
 	} catch (error) {
 		if (error instanceof Qdiv0HttpError) {
+			// Definite 4xx answers end the attempt; 408 and 429 stay ambiguous and keep the key.
+			if (keyId !== undefined && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429) {
+				idempotencyKeys.delete(keyId);
+			}
 			if (error.status === 402) return { text: PAYMENT_REQUIRED_MESSAGE, level: "error" };
 			if (error.status === 401 || error.status === 403) {
 				return { text: personalKeyMessage("deployments", error.status), level: "error" };
 			}
+			if (error.status >= 500 || error.status === 408 || error.status === 429) {
+				return { text: AMBIGUOUS_MESSAGE, level: "warning" };
+			}
+		} else if (sent) {
+			return { text: AMBIGUOUS_MESSAGE, level: "warning" };
+		} else if (options.signal?.aborted) {
+			return { text: "Creation cancelled.", level: "info" };
 		}
 		return { text: `Could not create the deployment: ${errorText(error)}`, level: "error" };
 	}
