@@ -126,6 +126,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 interface FetchCall {
 	url: string;
 	auth: string | null;
+	account: string | null;
 	signal: AbortSignal | null | undefined;
 }
 
@@ -138,6 +139,7 @@ function makeFetch(respond: (call: FetchCall) => Response | Promise<Response>): 
 		const call: FetchCall = {
 			url: String(input),
 			auth: new Headers(init?.headers).get("authorization"),
+			account: new Headers(init?.headers).get("x-account-id"),
 			signal: init?.signal,
 		};
 		calls.push(call);
@@ -235,6 +237,7 @@ async function setupWithStore(options: {
 	readStoredCredential?: StoredCredentialReader;
 	fetchImpl?: typeof fetch;
 	gpuCache?: Qdiv0GpuCache;
+	accountId?: () => string | undefined;
 }): Promise<Harness> {
 	const commands = new Map<string, Captured>();
 	const notifications: Array<{ message: string; type?: string }> = [];
@@ -250,6 +253,7 @@ async function setupWithStore(options: {
 			// Default to an empty store so tests never read Pi's real credential file.
 			readStoredCredential: options.readStoredCredential ?? (() => undefined),
 			gpuCache: options.gpuCache,
+			accountId: options.accountId,
 		},
 	);
 
@@ -1413,5 +1417,50 @@ describe("qdiv0 deployments shared HTTP helper", () => {
 		assert.doesNotMatch(source, /class Qdiv0HttpError/);
 		assert.doesNotMatch(source, /function errorDetail/);
 		assert.doesNotMatch(source, /function resolveUserApiKey/);
+	});
+});
+
+describe("qdiv0 listings honor the active account", () => {
+	for (const [name, fixture] of [
+		["qdiv0:deployments", deploymentsFixture],
+		["qdiv0:gpus", gpusFixture],
+	] as const) {
+		it(`/${name} sends X-Account-Id when an account is set`, async () => {
+			const { fetchImpl, calls } = makeFetch(() => jsonResponse(fixture));
+			const harness = await setupWithStore({
+				storedKey: fakeStoredKey,
+				fetchImpl,
+				accountId: () => "acct_1",
+			});
+			await invoke(harness, name);
+			assert.equal(required(calls[0], "fetch should have been called").account, "acct_1");
+		});
+
+		it(`/${name} omits X-Account-Id when no account is set`, async () => {
+			const { fetchImpl, calls } = makeFetch(() => jsonResponse(fixture));
+			const harness = await setupWithStore({
+				storedKey: fakeStoredKey,
+				fetchImpl,
+				accountId: () => undefined,
+			});
+			await invoke(harness, name);
+			assert.equal(required(calls[0], "fetch should have been called").account, null);
+		});
+	}
+
+	it("does not serve one account's GPU catalog to another account", async () => {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse(gpusFixture));
+		let account: string | undefined = "acct_a";
+		const harness = await setupWithStore({
+			storedKey: fakeStoredKey,
+			fetchImpl,
+			gpuCache: createQdiv0GpuCache(),
+			accountId: () => account,
+		});
+		await invoke(harness, "qdiv0:gpus");
+		account = "acct_b";
+		await invoke(harness, "qdiv0:gpus");
+		assert.equal(calls.length, 2);
+		assert.equal(calls[1]?.account, "acct_b");
 	});
 });

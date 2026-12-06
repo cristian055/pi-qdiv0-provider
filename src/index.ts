@@ -46,7 +46,7 @@ export default async function qdiv0ProviderExtension(
 	if (typeof pi.registerCommand === "function") {
 		const commandPi = { registerCommand: pi.registerCommand.bind(pi) };
 		registerCreditsCommand(commandPi, { fetchImpl: deps.fetchImpl });
-		registerDeploymentsCommands(commandPi, { fetchImpl: deps.fetchImpl });
+		registerDeploymentsCommands(commandPi, { fetchImpl: deps.fetchImpl, accountId });
 		const opts = { fetchImpl: deps.fetchImpl, accountId };
 		registerAccountsCommands(commandPi, opts);
 		registerModelsCommands(commandPi, opts);
@@ -64,7 +64,7 @@ export default async function qdiv0ProviderExtension(
 	if (typeof pi.registerTool === "function") {
 		const toolPi = { registerTool: pi.registerTool.bind(pi) };
 		const opts = { fetchImpl: deps.fetchImpl, accountId };
-		registerDeploymentsTools(toolPi, { fetchImpl: deps.fetchImpl });
+		registerDeploymentsTools(toolPi, { fetchImpl: deps.fetchImpl, accountId });
 		registerAccountsTools(toolPi, opts);
 		registerModelsTools(toolPi, opts);
 		registerServingTools(toolPi, opts);

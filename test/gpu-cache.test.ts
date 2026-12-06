@@ -63,8 +63,25 @@ describe("qdiv0 GPU cache key", () => {
 		assert.notEqual(cacheKey, qdiv0GpuCacheKey(otherBaseUrl, keyA));
 	});
 
+	it("differs per account and from the no-account key", () => {
+		const none = qdiv0GpuCacheKey(baseUrl, keyA);
+		const a = qdiv0GpuCacheKey(baseUrl, keyA, "acct_a");
+		assert.notEqual(a, none);
+		assert.notEqual(a, qdiv0GpuCacheKey(baseUrl, keyA, "acct_b"));
+	});
+
 	it("ignores trailing slashes on the base URL", () => {
 		assert.equal(qdiv0GpuCacheKey(`${baseUrl}/`, keyA), qdiv0GpuCacheKey(baseUrl, keyA));
+	});
+});
+
+describe("qdiv0 GPU catalog cache accounts", () => {
+	it("does not serve account A's catalog to account B", async () => {
+		const cache = createQdiv0GpuCache();
+		await cache.load(loadOptions({ accountId: "acct_a", download: async () => catalogA }));
+		const b = await cache.load(loadOptions({ accountId: "acct_b", download: async () => catalogB }));
+		assert.deepEqual(b.gpus, catalogB);
+		assert.equal(b.age.kind, "fresh");
 	});
 });
 

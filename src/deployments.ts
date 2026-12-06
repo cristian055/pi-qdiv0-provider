@@ -63,6 +63,8 @@ export interface FetchQdiv0ListOptions {
 	signal?: AbortSignal;
 	timeoutMs?: number;
 	baseUrl?: string;
+	/** Account sent as X-Account-Id; omitted when unset. */
+	accountId?: string;
 }
 
 export interface GpusSummaryOptions {
@@ -207,6 +209,7 @@ async function requestQdiv0List(
 		signal: options.signal,
 		timeoutMs: options.timeoutMs ?? defaultTimeoutMs,
 		baseUrl: options.baseUrl,
+		accountId: options.accountId,
 		noun,
 	});
 	if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
@@ -254,6 +257,8 @@ export interface Qdiv0ListOptions {
 	readStoredCredential?: StoredCredentialReader;
 	/** GPU catalog cache; the process-wide one is used by default. */
 	gpuCache?: Qdiv0GpuCache;
+	/** Active account getter; its id is sent as X-Account-Id. */
+	accountId?: () => string | undefined;
 }
 
 export interface RegisterDeploymentsCommandsOptions extends Qdiv0ListOptions {}
@@ -282,12 +287,13 @@ export async function qdiv0DeploymentsResult(
 	ctx: Qdiv0KeyContext,
 	options: Qdiv0ListOptions = {},
 ): Promise<Qdiv0ListResult> {
+	const accountId = options.accountId?.();
 	return listResult(
 		ctx,
 		"deployments",
 		async (apiKey) =>
 			formatDeploymentsSummary(
-				await fetchQdiv0Deployments({ apiKey, fetch: options.fetchImpl }),
+				await fetchQdiv0Deployments({ apiKey, fetch: options.fetchImpl, accountId }),
 			),
 		options.readStoredCredential ?? readQdiv0StoredCredential,
 	);
@@ -307,6 +313,7 @@ export async function qdiv0GpusResult(
 
 	// The cache owns the ten-minute lifetime; the filters only see its catalog.
 	const gpuCache = options.gpuCache ?? qdiv0GpuCache;
+	const accountId = options.accountId?.();
 	return listResult(
 		ctx,
 		"GPUs",
@@ -314,8 +321,9 @@ export async function qdiv0GpusResult(
 			const catalog = await gpuCache.load({
 				apiKey,
 				baseUrl: QDIV0_BASE_URL,
+				accountId,
 				refresh: parsed.refresh,
-				download: () => fetchQdiv0Gpus({ apiKey, fetch: options.fetchImpl }),
+				download: () => fetchQdiv0Gpus({ apiKey, fetch: options.fetchImpl, accountId }),
 			});
 			return formatGpusSummary(catalog.gpus, {
 				tier: parsed.tier,
