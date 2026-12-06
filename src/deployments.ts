@@ -1,5 +1,6 @@
 import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID } from "./catalog.ts";
 import type { CreditsContext } from "./credits.ts";
+import { qdiv0GpuCache, type GpuCatalogAge, type Qdiv0GpuCache } from "./gpu-cache.ts";
 import {
 	QDIV0_API_KEY_ENV,
 	QDIV0_USER_API_KEY_ENV,
@@ -22,6 +23,7 @@ const MAX_ERROR_MESSAGE_CHARS = 200;
 const TIER_FLAG = "--tier";
 const MIN_VRAM_FLAG = "--min-vram";
 const LIMIT_FLAG = "--limit";
+const REFRESH_FLAG = "--refresh";
 
 export interface Qdiv0Deployment {
 	name?: string;
@@ -61,9 +63,13 @@ export interface GpusSummaryOptions {
 	tier?: string;
 	minVram?: number;
 	limit?: number;
+	/** Where the catalog came from; absent means it was just downloaded (S3). */
+	age?: GpuCatalogAge;
 }
 
 export interface ParsedGpusArgs extends GpusSummaryOptions {
+	/** Ignores the cached catalog and downloads it again (S2). */
+	refresh?: boolean;
 	error?: { flag: string; value: string };
 }
 
@@ -108,6 +114,12 @@ function sortByPrice(gpus: readonly Qdiv0GpuOffer[]): Qdiv0GpuOffer[] {
 	return [...priced, ...unpriced];
 }
 
+/** S3: ` · fresh` after a download, ` · cached <n> min ago` when served from the cache. */
+function catalogAgeSuffix(age: GpuCatalogAge | undefined): string {
+	if (age === undefined || age.kind === "fresh") return " · fresh";
+	return ` · cached ${Math.floor(age.ageMs / 60_000)} min ago`;
+}
+
 export function formatDeploymentsSummary(instances: readonly Qdiv0Deployment[]): string {
 	const lines = [`qdiv0 deployments: ${instances.length}`];
 	for (const instance of instances) {
@@ -132,7 +144,9 @@ export function formatGpusSummary(
 	const sorted = sortByPrice(filtered);
 	const limit = Math.min(MAX_LIMIT, Math.max(MIN_LIMIT, options.limit ?? DEFAULT_LIMIT));
 	const shown = sorted.slice(0, limit);
-	const lines = [`qdiv0 GPUs: showing ${shown.length} of ${sorted.length} (cheapest first)`];
+	const lines = [
+		`qdiv0 GPUs: showing ${shown.length} of ${sorted.length} (cheapest first)${catalogAgeSuffix(options.age)}`,
+	];
 	for (const gpu of shown) {
 		lines.push(
 			`${text(gpu.display_name)} x${displayNumber(gpu.gpu_count)} · ${displayNumber(gpu.vram_gb)} GB · ${formatPrice(gpu.price_per_hour_eur)} €/h · ${text(gpu.provider_codename)} · ${text(gpu.capacity_tier)} · ${text(gpu.market_type)}`,
@@ -147,6 +161,10 @@ export function parseGpusArgs(args: string): ParsedGpusArgs {
 
 	for (let index = 0; index < tokens.length; index += 1) {
 		const flag = tokens[index];
+		if (flag === REFRESH_FLAG) {
+			parsed.refresh = true;
+			continue;
+		}
 		const value = tokens[index + 1];
 		if (value === undefined) continue;
 
@@ -333,6 +351,8 @@ export interface RegisterDeploymentsCommandsOptions {
 	fetchImpl?: typeof fetch;
 	/** Overrides how the stored credential is read for the personal key. */
 	readStoredCredential?: StoredCredentialReader;
+	/** GPU catalog cache; the process-wide one is used by default (S1–S4). */
+	gpuCache?: Qdiv0GpuCache;
 }
 
 export function registerDeploymentsCommands(
@@ -348,6 +368,7 @@ export function registerDeploymentsCommands(
 	options: RegisterDeploymentsCommandsOptions = {},
 ): void {
 	const readStoredCredential = options.readStoredCredential ?? readQdiv0StoredCredential;
+	const gpuCache = options.gpuCache ?? qdiv0GpuCache;
 
 	pi.registerCommand("qdiv0:deployments", {
 		description: "List your qdiv0 GPU deployments",
@@ -374,14 +395,24 @@ export function registerDeploymentsCommands(
 				return;
 			}
 
+			// S1–S4: the cache owns the ten-minute lifetime; the filters only see its catalog.
 			await runListCommand(
 				ctx,
 				"GPUs",
-				async (apiKey) =>
-					formatGpusSummary(
-						await fetchQdiv0Gpus({ apiKey, fetch: options.fetchImpl }),
-						{ tier: parsed.tier, minVram: parsed.minVram, limit: parsed.limit },
-					),
+				async (apiKey) => {
+					const catalog = await gpuCache.load({
+						apiKey,
+						baseUrl: QDIV0_BASE_URL,
+						refresh: parsed.refresh,
+						download: () => fetchQdiv0Gpus({ apiKey, fetch: options.fetchImpl }),
+					});
+					return formatGpusSummary(catalog.gpus, {
+						tier: parsed.tier,
+						minVram: parsed.minVram,
+						limit: parsed.limit,
+						age: catalog.age,
+					});
+				},
 				readStoredCredential,
 			);
 		},
