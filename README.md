@@ -96,6 +96,10 @@ Pi's UI displays model costs with a `$` prefix, but for `qdiv0` these numbers re
 
 A bundled snapshot of usable chat models and credit prices is available synchronously at startup so Pi works offline. When network access is available, `refreshModels` fetches the live `/v1/models` and `/v1/billing/subscriptions/credits` endpoints and falls back to the bundled snapshot if either request fails.
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the checks a pull request must pass (tests and typecheck) and the version bump rule for code changes. Released versions and their changes are listed in [CHANGELOG.md](CHANGELOG.md).
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

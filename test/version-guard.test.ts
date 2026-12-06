@@ -1,0 +1,232 @@
+import { after, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const scriptPath = fileURLToPath(new URL("../scripts/check-version-bump.ts", import.meta.url));
+
+const tempDirs: string[] = [];
+
+function createTempDir(prefix: string): string {
+	const dir = mkdtempSync(join(tmpdir(), prefix));
+	tempDirs.push(dir);
+	return dir;
+}
+
+after(() => {
+	for (const dir of tempDirs) {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+// Every git command runs with an empty global config and fake identities so the
+// tests never depend on the machine that runs them.
+const homeDir = createTempDir("qdiv0-version-guard-home-");
+const globalConfigPath = join(homeDir, ".gitconfig");
+writeFileSync(globalConfigPath, "");
+
+const gitEnv = {
+	...process.env,
+	HOME: homeDir,
+	GIT_CONFIG_GLOBAL: globalConfigPath,
+	GIT_CONFIG_NOSYSTEM: "1",
+	GIT_TERMINAL_PROMPT: "0",
+	GIT_AUTHOR_NAME: "Version Guard Tests",
+	GIT_AUTHOR_EMAIL: "version-guard@example.invalid",
+	GIT_COMMITTER_NAME: "Version Guard Tests",
+	GIT_COMMITTER_EMAIL: "version-guard@example.invalid",
+};
+
+type GuardResult = {
+	code: number | null;
+	stdout: string;
+	stderr: string;
+};
+
+type Repo = {
+	repo: string;
+	write(relativePath: string, content: string): void;
+	commit(message: string): string;
+};
+
+function packageJson(version: string): string {
+	return `${JSON.stringify({ name: "version-guard-fixture", version, private: true }, null, 2)}\n`;
+}
+
+function createRepo(): Repo {
+	const repo = createTempDir("qdiv0-version-guard-repo-");
+	const git = (...args: string[]): string =>
+		execFileSync("git", args, { cwd: repo, env: gitEnv, encoding: "utf8" });
+
+	git("init", "--quiet", "--initial-branch=main");
+
+	return {
+		repo,
+		write(relativePath: string, content: string): void {
+			const absolutePath = join(repo, relativePath);
+			mkdirSync(dirname(absolutePath), { recursive: true });
+			writeFileSync(absolutePath, content);
+		},
+		commit(message: string): string {
+			git("add", "--all");
+			git("-c", "commit.gpgsign=false", "commit", "--quiet", "--message", message);
+			return git("rev-parse", "HEAD").trim();
+		},
+	};
+}
+
+function runGuard(repo: string, args: string[]): GuardResult {
+	const result = spawnSync(process.execPath, [scriptPath, ...args], {
+		cwd: repo,
+		env: gitEnv,
+		encoding: "utf8",
+	});
+	return { code: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+describe("version guard", () => {
+	it("accepts a higher version when src/ changed", () => {
+		const repo = createRepo();
+		repo.write("package.json", packageJson("0.2.0"));
+		repo.write("src/index.ts", "export const value = 1;\n");
+		const base = repo.commit("base");
+		repo.write("src/index.ts", "export const value = 2;\n");
+		repo.write("package.json", packageJson("0.3.0"));
+		repo.commit("bump version");
+
+		const result = runGuard(repo.repo, [base]);
+
+		assert.equal(result.stdout, "Version bumped: 0.2.0 -> 0.3.0\n");
+		assert.equal(result.stderr, "");
+		assert.equal(result.code, 0);
+	});
+
+	it("compares versions numerically", () => {
+		const repo = createRepo();
+		repo.write("package.json", packageJson("0.9.0"));
+		repo.write("src/index.ts", "export const value = 1;\n");
+		const base = repo.commit("base");
+		repo.write("src/index.ts", "export const value = 2;\n");
+		repo.write("package.json", packageJson("0.10.0"));
+		repo.commit("bump version");
+
+		const result = runGuard(repo.repo, [base]);
+
+		assert.equal(result.stdout, "Version bumped: 0.9.0 -> 0.10.0\n");
+		assert.equal(result.stderr, "");
+		assert.equal(result.code, 0);
+	});
+
+	it("rejects the same version when src/ changed", () => {
+		const repo = createRepo();
+		repo.write("package.json", packageJson("0.2.0"));
+		repo.write("src/index.ts", "export const value = 1;\n");
+		const base = repo.commit("base");
+		repo.write("src/index.ts", "export const value = 2;\n");
+		repo.commit("change src without a bump");
+
+		const result = runGuard(repo.repo, [base]);
+
+		assert.equal(result.stdout, "");
+		assert.equal(
+			result.stderr,
+			"src/ changed but package.json version did not increase (base 0.2.0, head 0.2.0). Bump the version and add a CHANGELOG entry; see CONTRIBUTING.md.\n",
+		);
+		assert.equal(result.code, 1);
+	});
+
+	it("rejects a lower version when src/ changed", () => {
+		const repo = createRepo();
+		repo.write("package.json", packageJson("0.3.0"));
+		repo.write("src/index.ts", "export const value = 1;\n");
+		const base = repo.commit("base");
+		repo.write("src/index.ts", "export const value = 2;\n");
+		repo.write("package.json", packageJson("0.2.0"));
+		repo.commit("lower the version");
+
+		const result = runGuard(repo.repo, [base]);
+
+		assert.equal(result.stdout, "");
+		assert.equal(
+			result.stderr,
+			"src/ changed but package.json version did not increase (base 0.3.0, head 0.2.0). Bump the version and add a CHANGELOG entry; see CONTRIBUTING.md.\n",
+		);
+		assert.equal(result.code, 1);
+	});
+
+	it("does not require a bump when nothing under src/ changed", () => {
+		const repo = createRepo();
+		repo.write("package.json", packageJson("0.2.0"));
+		repo.write("src/index.ts", "export const value = 1;\n");
+		repo.write("README.md", "# fixture\n");
+		const base = repo.commit("base");
+		repo.write("README.md", "# fixture with a new paragraph\n");
+		repo.commit("edit the readme");
+
+		const result = runGuard(repo.repo, [base]);
+
+		assert.equal(result.stdout, "No changes under src/; version bump not required.\n");
+		assert.equal(result.stderr, "");
+		assert.equal(result.code, 0);
+	});
+
+	it("does not require a bump for a docs-only change", () => {
+		const repo = createRepo();
+		repo.write("package.json", packageJson("0.2.0"));
+		repo.write("src/index.ts", "export const value = 1;\n");
+		const base = repo.commit("base");
+		repo.write("docs/usage.md", "Usage notes.\n");
+		repo.commit("add docs");
+
+		const result = runGuard(repo.repo, [base]);
+
+		assert.equal(result.stdout, "No changes under src/; version bump not required.\n");
+		assert.equal(result.stderr, "");
+		assert.equal(result.code, 0);
+	});
+
+	it("fails when the head version is unparsable", () => {
+		const repo = createRepo();
+		repo.write("package.json", packageJson("0.2.0"));
+		repo.write("src/index.ts", "export const value = 1;\n");
+		const base = repo.commit("base");
+		repo.write("src/index.ts", "export const value = 2;\n");
+		repo.write("package.json", packageJson("0.3"));
+		repo.commit("write a broken version");
+
+		const result = runGuard(repo.repo, [base]);
+
+		assert.equal(result.stdout, "");
+		assert.match(result.stderr, /^Version guard error:/);
+		assert.equal(result.code, 1);
+	});
+
+	it("fails when the base ref is missing", () => {
+		const repo = createRepo();
+		repo.write("package.json", packageJson("0.2.0"));
+		repo.write("src/index.ts", "export const value = 1;\n");
+		repo.commit("base");
+
+		const result = runGuard(repo.repo, []);
+
+		assert.equal(result.stdout, "");
+		assert.match(result.stderr, /^Version guard error:/);
+		assert.equal(result.code, 1);
+	});
+
+	it("fails when the base ref does not exist", () => {
+		const repo = createRepo();
+		repo.write("package.json", packageJson("0.2.0"));
+		repo.write("src/index.ts", "export const value = 1;\n");
+		repo.commit("base");
+
+		const result = runGuard(repo.repo, ["refs/heads/does-not-exist"]);
+
+		assert.equal(result.stdout, "");
+		assert.match(result.stderr, /^Version guard error:/);
+		assert.equal(result.code, 1);
+	});
+});

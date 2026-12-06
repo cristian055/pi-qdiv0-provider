@@ -1,0 +1,32 @@
+# Changelog
+
+All notable changes to this package are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.2.0] - 2026-12-05
+
+### Added
+
+- `/qdiv0:credits` command showing your AI-credit allowance in the reported unit, plus the available balance, reserved amount, subscription status and current billing-period end when the API reports them.
+- `/qdiv0:deployments` command listing your GPU deployments (name, serving name, state, GPU id and count, hourly price, failure reason) and `/qdiv0:gpus` command listing the GPU catalog cheapest first, with `--tier`, `--min-vram`, `--limit` and `--refresh` filters.
+- Personal `uk_` key support: `/login qdiv0` can store it next to the account `tk_` key and `QDIV0_USER_API_KEY` can supply it, so deployments and GPUs work without an account key.
+- `/login qdiv0` now asks which key to add (`tk_` or `uk_`) and shows whether each one is saved or comes from the environment, keeping the key you do not re-enter.
+- `qdiv0_deployments` and `qdiv0_gpus` read-only agent tools on Pi builds that support `registerTool`, returning the same text as the matching commands.
+- `/qdiv0:gpus` keeps the downloaded catalog in memory for 10 minutes, marks it `fresh` or `cached <n> min ago`, and shares one download between concurrent calls.
+
+### Changed
+
+- Development workflow: GitHub Actions CI on Node 22 and 24, a `npm run typecheck` script, a `CONTRIBUTING.md` with the version-bump rule, and a CI version guard that requires the bump when `src/` changes.
+
+### Fixed
+
+- Image input is now enabled for `unlimited:qwen/qwen4-35b`, `unlimited:qwen/qwen3.6-35b` and `unlimited:qwen/qwen-3.8-27b`, which `/v1/models` does not report as vision-capable.
+- `/qdiv0:credits` requires only `allowance` in the API payload and omits fields the endpoint does not report instead of failing.
+- `/qdiv0:gpus` uses a 60 s request timeout for the ~3.8 MB catalog, so the download no longer aborts; deployments keep 10 s.
+- A deployments or GPUs request whose abort signal is already aborted is not sent, so no Bearer request leaves Pi.
+- A stored qdiv0 key is kept when Pi's credential reader misses the entry, and a corrupt `auth.json` reports a fixed message instead of parser output that could echo file content.
+
+## [0.1.0]
+
+Initial public release: registers the `qdiv0` OpenAI-compatible provider with stored-credential and `QDIV0_API_KEY` auth, live catalog refresh with `unlimited:`/`subscription:` tier filtering, AI-credit cost mapping, reasoning-level mapping and a bundled offline fallback, under the MIT license.
