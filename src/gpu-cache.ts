@@ -15,6 +15,8 @@ export interface Qdiv0GpuCatalog {
 export interface Qdiv0GpuCacheLoadOptions {
 	apiKey: string;
 	baseUrl: string;
+	/** Active account; catalogs are never shared across accounts. */
+	accountId?: string;
 	/** Ignores the cached copy and downloads again; joins a download already in flight. */
 	refresh?: boolean;
 	/** Downloads the catalog for this call; a rejection is never cached. */
@@ -45,12 +47,13 @@ interface CacheEntry {
 }
 
 /**
- * Entry key for the GPU catalog: the base URL plus a SHA-256 hash of the API key, so a
+ * Entry key for the GPU catalog: the base URL plus a SHA-256 hash of the API key and the account id when set, so a
  * different key never reuses another key's catalog and the key itself is never stored.
  */
-export function qdiv0GpuCacheKey(baseUrl: string, apiKey: string): string {
+export function qdiv0GpuCacheKey(baseUrl: string, apiKey: string, accountId?: string): string {
 	const hash = createHash("sha256").update(apiKey).digest("hex");
-	return `${baseUrl.replace(/\/+$/, "")}\n${hash}`;
+	const base = `${baseUrl.replace(/\/+$/, "")}\n${hash}`;
+	return accountId ? `${base}\n${accountId}` : base;
 }
 
 export function createQdiv0GpuCache(options: CreateQdiv0GpuCacheOptions = {}): Qdiv0GpuCache {
@@ -80,7 +83,7 @@ export function createQdiv0GpuCache(options: CreateQdiv0GpuCacheOptions = {}): Q
 
 	return {
 		async load(loadOptions) {
-			const key = qdiv0GpuCacheKey(loadOptions.baseUrl, loadOptions.apiKey);
+			const key = qdiv0GpuCacheKey(loadOptions.baseUrl, loadOptions.apiKey, loadOptions.accountId);
 
 			if (!loadOptions.refresh) {
 				const entry = entries.get(key);

@@ -4,6 +4,20 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-06
+
+### Added
+
+- CLI parity: every `qdivzero-cli` command except chat and password login is now a Pi command and an agent tool. New commands: `/qdiv0:me`, `:accounts`, `:account-use`, `:models`, `:serving`, `:serving-create`, `:deployment`, `:create`, `:start`, `:stop`, `:delete`, `:update`, `:preview`, `:scale`, `:keys`, `:key-create`, `:key-revoke`.
+- Extras the CLI lacks: `/qdiv0:balance`, `/qdiv0:pricing` (public prices, no key), `/qdiv0:usage` and `/qdiv0:wait` (poll until an instance is running or stopped).
+- Matching agent tools (`qdiv0_me`, `qdiv0_create`, `qdiv0_delete`, and so on) on Pi builds that support `registerTool`.
+- Confirmation for every action that costs money or cannot be undone (create, start, stop, delete, update, scale, serving-create, key-create, key-revoke): Pi's confirm dialog is always shown, the action is refused when no interactive UI exists, and write tools additionally require `confirmed: true`, which never skips the dialog.
+- `/qdiv0:account-use` selects the account sent as `X-Account-Id`; the choice lives in memory only.
+
+### Changed
+
+- Deployments and GPUs requests go through a shared HTTP helper with the same behavior and messages.
+
 ## [0.2.0] - 2026-12-05
 
 ### Added

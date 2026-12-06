@@ -1,0 +1,96 @@
+import { after, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import qdiv0Extension from "../src/index.ts";
+import type { Qdiv0Provider } from "../src/provider.ts";
+
+const commands = [
+	"credits", "deployments", "gpus", "me", "accounts", "account-use", "models", "serving", "serving-create",
+	"balance", "pricing", "deployment", "usage", "create", "start", "stop", "delete", "update", "preview",
+	"scale", "keys", "key-create", "key-revoke", "wait",
+];
+const tools = [
+	"qdiv0_deployments", "qdiv0_gpus", "qdiv0_me", "qdiv0_accounts", "qdiv0_models", "qdiv0_serving",
+	"qdiv0_serving_create", "qdiv0_balance", "qdiv0_pricing", "qdiv0_deployment", "qdiv0_usage", "qdiv0_create",
+	"qdiv0_start", "qdiv0_stop", "qdiv0_delete", "qdiv0_update", "qdiv0_preview", "qdiv0_scale", "qdiv0_keys",
+	"qdiv0_key_create", "qdiv0_key_revoke", "qdiv0_wait",
+];
+const writeTools = [
+	"qdiv0_create", "qdiv0_start", "qdiv0_stop", "qdiv0_delete", "qdiv0_update", "qdiv0_scale",
+	"qdiv0_serving_create", "qdiv0_key_create", "qdiv0_key_revoke",
+];
+
+// The extension registers with Pi's default credential reader, which has no injection point, so
+// point Pi's agent directory at an empty temp dir; nothing here can read the machine's real auth.json.
+const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
+const emptyAgentDir = mkdtempSync(join(tmpdir(), "qdiv0-agent-dir-"));
+process.env.PI_CODING_AGENT_DIR = emptyAgentDir;
+
+after(() => {
+	rmSync(emptyAgentDir, { recursive: true, force: true });
+	if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+	else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
+});
+
+const toolParams: Record<string, Record<string, unknown>> = {
+	qdiv0_create: { huggingface_repo_id: "a/b", serverless: true, confirmed: true },
+	qdiv0_start: { id: "inst_1", confirmed: true },
+	qdiv0_stop: { id: "inst_1", confirmed: true },
+	qdiv0_delete: { id: "inst_1", confirmed: true },
+	qdiv0_update: { id: "inst_1", serverless: true, confirmed: true },
+	qdiv0_scale: { id: "inst_1", replicas: 1, confirmed: true },
+	qdiv0_serving_create: { name: "n", instance_id: "inst_1", confirmed: true },
+	qdiv0_key_create: { confirmed: true },
+	qdiv0_key_revoke: { id: "key_1", confirmed: true },
+};
+
+async function load() {
+	const registeredCommands: string[] = [];
+	const registeredTools = new Map<string, any>();
+	const pi: any = {
+		registerProvider() {},
+		registerCommand(name: string) {
+			registeredCommands.push(name);
+		},
+		registerTool(tool: any) {
+			registeredTools.set(tool.name, tool);
+		},
+	};
+	const calls: string[] = [];
+	const fetchImpl = (async (input: unknown, init?: { method?: string }) => {
+		calls.push(`${init?.method ?? "GET"} ${String(input)}`);
+		const body = String(input).includes("/instances/") ? { replica_set_id: "rs_1" } : {};
+		return new Response(JSON.stringify(body), { status: 200 });
+	}) as typeof fetch;
+	await qdiv0Extension(pi, { createProvider: async () => ({}) as Qdiv0Provider, fetchImpl });
+	return { registeredCommands, registeredTools, calls };
+}
+
+describe("extension wiring", () => {
+	it("registers every command and tool exactly once", async () => {
+		const { registeredCommands, registeredTools } = await load();
+		for (const c of commands) assert.ok(registeredCommands.includes(`qdiv0:${c}`), c);
+		assert.equal(new Set(registeredCommands).size, registeredCommands.length);
+		for (const t of tools) assert.ok(registeredTools.has(t), t);
+	});
+
+	it("write tools refuse without an interactive UI even when confirmed", async () => {
+		const { registeredTools, calls } = await load();
+		const ctx = {
+			hasUI: false,
+			ui: { confirm: async () => true },
+			modelRegistry: { getApiKeyForProvider: async () => "uk_dummy_do_not_leak_wiring_111" },
+		};
+		for (const name of writeTools) {
+			const tool = registeredTools.get(name);
+			assert.ok(tool.parameters.properties.confirmed, `${name} has confirmed`);
+			const out = await tool.execute("1", toolParams[name], undefined, undefined, ctx);
+			const text = out.content[0].text;
+			assert.match(text, /needs an interactive Pi session to confirm; nothing was changed\./, name);
+			assert.doesNotMatch(text, /uk_dummy/, name);
+		}
+		assert.deepEqual(calls.filter((c) => !c.startsWith("GET ")), []);
+	});
+});
