@@ -71,6 +71,15 @@ The catalog is kept in memory for 10 minutes per key: the first line ends with `
 
 Both commands resolve the key in this order: `QDIV0_USER_API_KEY`, then the personal key stored by `/login qdiv0`, then the account key (stored, then `QDIV0_API_KEY`). Listing deployments and GPUs requires a personal `uk_` key; account `tk_` keys are rejected with HTTP 401. Create one in the qdiv0 platform under **User settings → API Keys** and add it with `/login qdiv0` or `QDIV0_USER_API_KEY`. The key is only sent in the `Authorization: Bearer` header, and notifications and errors report just the HTTP status and, when the API returns one, its JSON `message` — never the key.
 
+### Agent tools
+
+The same listings are available to the agent as two read-only tools, so it can check your deployments and the GPU catalog without a human running a command. They are registered only on Pi builds that support `pi.registerTool` and they cannot deploy, start, stop or delete anything.
+
+- `qdiv0_deployments` — takes no parameters and returns the same text `/qdiv0:deployments` shows. It calls the API on every call.
+- `qdiv0_gpus` — optional parameters `tier` (string), `minVram` (number), `limit` (integer) and `refresh` (boolean), meaning exactly what `--tier`, `--min-vram`, `--limit` and `--refresh` mean for the command, clamped and validated the same way. It shares the command's in-memory catalog cache, so the returned text may say `· cached <n> min ago` when the catalog it shows is up to 10 minutes old; `refresh: true` downloads it again.
+
+Both tools resolve the key exactly like the commands and return the command's text verbatim, including the missing-key warning, the personal-key 401/403 message, an invalid-value warning and fetch errors. Tool results contain the same information as a notification, so they never include the key or its hash.
+
 ## Tiers & Model Filtering
 
 - **Included:** `unlimited:` and `subscription:` chat models (models with `completion` capability). Note: `qdiv0` `unlimited:` models reject `reasoning_effort` `"medium"` / `"minimal"`, so the plugin maps Pi thinking levels to accepted values (`none`, `low`, `high`).

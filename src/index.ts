@@ -1,6 +1,7 @@
 import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID } from "./catalog.ts";
 import { registerCreditsCommand, type CreditsContext } from "./credits.ts";
 import { registerDeploymentsCommands } from "./deployments.ts";
+import { registerDeploymentsTools, type Qdiv0ToolDefinition } from "./tools.ts";
 import {
 	QDIV0_API_KEY_ENV,
 	createQdiv0Provider,
@@ -18,6 +19,7 @@ export interface ExtensionAPI {
 			handler: (args: string, ctx: CreditsContext) => Promise<void>;
 		},
 	): void;
+	registerTool?(tool: Qdiv0ToolDefinition): void;
 }
 
 export interface ExtensionDeps {
@@ -33,6 +35,10 @@ export default async function qdiv0ProviderExtension(
 		const commandPi = { registerCommand: pi.registerCommand.bind(pi) };
 		registerCreditsCommand(commandPi, { fetchImpl: deps.fetchImpl });
 		registerDeploymentsCommands(commandPi, { fetchImpl: deps.fetchImpl });
+	}
+
+	if (typeof pi.registerTool === "function") {
+		registerDeploymentsTools({ registerTool: pi.registerTool.bind(pi) }, { fetchImpl: deps.fetchImpl });
 	}
 
 	const buildProvider = deps.createProvider ?? (() => createQdiv0Provider());
