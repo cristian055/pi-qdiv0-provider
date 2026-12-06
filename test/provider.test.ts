@@ -1107,12 +1107,14 @@ describe("qdiv0 provider", () => {
 			signal: new AbortController().signal,
 		});
 
+		// Captured before deepEqual narrows `resolved` to the literal shape of the expected value.
+		const resolvedAuth = resolved?.auth;
 		assert.deepEqual(resolved, {
 			auth: { apiKey: accountKey },
 			env: { [QDIV0_USER_API_KEY_ENV]: personalKey },
 			source: "stored",
 		});
-		assert.equal(resolved?.auth.headers, undefined, "auth must not carry the personal key");
+		assert.equal(resolvedAuth?.headers, undefined, "auth must not carry the personal key");
 		assert.ok(
 			!JSON.stringify(resolved?.auth).includes(personalKey),
 			"the personal key must never be part of the inference auth",
