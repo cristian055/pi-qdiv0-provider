@@ -1,6 +1,9 @@
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { after, afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import qdiv0Extension from "../src/index.ts";
 import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID } from "../src/catalog.ts";
 import type { CreditsContext } from "../src/credits.ts";
@@ -309,6 +312,22 @@ function firstLineOf(harness: Harness, index = 0): string {
 
 const originalApiKey = process.env.QDIV0_API_KEY;
 const originalUserKey = process.env[QDIV0_USER_API_KEY_ENV];
+
+// The extension registers its commands and tools with Pi's default credential reader, which has no
+// injection point, so point Pi's agent directory at an empty temp dir. No test in this file can then
+// read whatever the machine running the suite has stored.
+const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
+const emptyAgentDir = mkdtempSync(join(tmpdir(), "qdiv0-agent-dir-"));
+process.env.PI_CODING_AGENT_DIR = emptyAgentDir;
+
+after(() => {
+	rmSync(emptyAgentDir, { recursive: true, force: true });
+	if (originalAgentDir === undefined) {
+		delete process.env.PI_CODING_AGENT_DIR;
+	} else {
+		process.env.PI_CODING_AGENT_DIR = originalAgentDir;
+	}
+});
 
 beforeEach(() => {
 	delete process.env.QDIV0_API_KEY;
