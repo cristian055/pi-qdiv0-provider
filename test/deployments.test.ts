@@ -476,7 +476,7 @@ describe("qdiv0 gpus command", () => {
 				"qdiv0 GPUs: showing 5 of 5 (cheapest first) · fresh",
 				"H100 x1 · 80 GB · 0.9000 €/h · h100 · preemptible · spot",
 				"L40S x2 · 48 GB · 1.5000 €/h · l40s · secure · spot",
-				"RTX PRO 6000 x1 · 96 GB · 2.7300 €/h · rt6000 · secure · on_demand",
+				"RTX PRO 6000 x1 · 96 GB · 2.7300 €/h · rt6000 · secure · on_demand · id=gpu_rtx",
 				"A100 x1 · 40 GB · - €/h · a100 · secure · spot",
 				"T4 x1 · 16 GB · - €/h · - · - · -",
 			].join("\n"),
@@ -542,6 +542,41 @@ describe("qdiv0 gpus command", () => {
 		assert.equal(header, "qdiv0 GPUs: showing 50 of 60 (cheapest first) · fresh");
 	});
 
+	it("appends the offer id to every line that has one and to no other line", () => {
+		const summary = formatGpusSummary([
+			{
+				display_name: "with-id",
+				vram_gb: 48,
+				gpu_count: 1,
+				price_per_hour_eur: 1,
+				provider_codename: "p",
+				capacity_tier: "secure",
+				market_type: "spot",
+				public_gpu_id: "gpu-v2-abc",
+			},
+			{
+				display_name: "without-id",
+				vram_gb: 24,
+				gpu_count: 1,
+				price_per_hour_eur: 2,
+				provider_codename: "p",
+				capacity_tier: "secure",
+				market_type: "spot",
+			},
+			{ display_name: "empty-id", vram_gb: 12, gpu_count: 1, price_per_hour_eur: 3, public_gpu_id: "" },
+		]);
+
+		assert.equal(
+			summary,
+			[
+				"qdiv0 GPUs: showing 3 of 3 (cheapest first) · fresh",
+				"with-id x1 · 48 GB · 1.0000 €/h · p · secure · spot · id=gpu-v2-abc",
+				"without-id x1 · 24 GB · 2.0000 €/h · p · secure · spot",
+				"empty-id x1 · 12 GB · 3.0000 €/h · - · - · -",
+			].join("\n"),
+		);
+	});
+
 	it("filters with --tier before sorting and counting the total", async () => {
 		const { fetchImpl } = makeFetch(() => jsonResponse(gpusFixture));
 		const harness = await setup({ storedKey: fakeStoredKey, fetchImpl });
@@ -554,7 +589,7 @@ describe("qdiv0 gpus command", () => {
 			[
 				"qdiv0 GPUs: showing 3 of 3 (cheapest first) · fresh",
 				"L40S x2 · 48 GB · 1.5000 €/h · l40s · secure · spot",
-				"RTX PRO 6000 x1 · 96 GB · 2.7300 €/h · rt6000 · secure · on_demand",
+				"RTX PRO 6000 x1 · 96 GB · 2.7300 €/h · rt6000 · secure · on_demand · id=gpu_rtx",
 				"A100 x1 · 40 GB · - €/h · a100 · secure · spot",
 			].join("\n"),
 		);
@@ -572,7 +607,7 @@ describe("qdiv0 gpus command", () => {
 			[
 				"qdiv0 GPUs: showing 2 of 2 (cheapest first) · fresh",
 				"L40S x2 · 48 GB · 1.5000 €/h · l40s · secure · spot",
-				"RTX PRO 6000 x1 · 96 GB · 2.7300 €/h · rt6000 · secure · on_demand",
+				"RTX PRO 6000 x1 · 96 GB · 2.7300 €/h · rt6000 · secure · on_demand · id=gpu_rtx",
 			].join("\n"),
 		);
 	});
@@ -703,6 +738,7 @@ describe("qdiv0 gpus command", () => {
 		const t4 = required(gpus[4], "T4 offer should be present");
 		assert.equal(rtx.price_per_hour_eur, 2.73);
 		assert.equal(rtx.country, "eu");
+		assert.equal(rtx.public_gpu_id, "gpu_rtx");
 		assert.equal(l40s.price_per_hour_eur, 1.5);
 		assert.equal(l40s.country, "us");
 		assert.equal(t4.price_per_hour_eur, undefined);
@@ -1259,7 +1295,7 @@ describe("qdiv0 gpus catalog cache", () => {
 			[
 				"qdiv0 GPUs: showing 3 of 3 (cheapest first) · fresh",
 				"L40S x2 · 48 GB · 1.5000 €/h · l40s · secure · spot",
-				"RTX PRO 6000 x1 · 96 GB · 2.7300 €/h · rt6000 · secure · on_demand",
+				"RTX PRO 6000 x1 · 96 GB · 2.7300 €/h · rt6000 · secure · on_demand · id=gpu_rtx",
 				"A100 x1 · 40 GB · - €/h · a100 · secure · spot",
 			].join("\n"),
 		);
@@ -1287,7 +1323,7 @@ describe("qdiv0 gpus catalog cache", () => {
 			[
 				"qdiv0 GPUs: showing 2 of 2 (cheapest first) · cached 0 min ago",
 				"L40S x2 · 48 GB · 1.5000 €/h · l40s · secure · spot",
-				"RTX PRO 6000 x1 · 96 GB · 2.7300 €/h · rt6000 · secure · on_demand",
+				"RTX PRO 6000 x1 · 96 GB · 2.7300 €/h · rt6000 · secure · on_demand · id=gpu_rtx",
 			].join("\n"),
 		);
 	});

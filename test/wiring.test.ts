@@ -35,7 +35,7 @@ after(() => {
 });
 
 const toolParams: Record<string, Record<string, unknown>> = {
-	qdiv0_create: { huggingface_repo_id: "a/b", serverless: true, confirmed: true },
+	qdiv0_create: { huggingface_repo_id: "a/b", gpu: "a100", serverless: true, confirmed: true },
 	qdiv0_start: { id: "inst_1", confirmed: true },
 	qdiv0_stop: { id: "inst_1", confirmed: true },
 	qdiv0_delete: { id: "inst_1", confirmed: true },

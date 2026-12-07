@@ -11,13 +11,24 @@ import {
 	resolveQdiv0UserKey,
 	type Qdiv0KeyContext,
 } from "./http.ts";
+import { patchInstance } from "./instance-update.ts";
 import { readQdiv0StoredCredential, type StoredCredentialReader } from "./provider.ts";
 
 const REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_RUNTIME_PRESET = "balanced";
-const USAGE = "Usage: /qdiv0:create <huggingface-repo-id> [--name <n>] [--gpu <public_gpu_id>[:count]] [--serving-name <n>] [--serverless] [--idle-timeout <seconds>] [--region <r>] [--max-price <eur/h>] [--min-tflops <n>] [--min-gpu-class <c>]";
+const USAGE = [
+	"Usage: /qdiv0:create <huggingface-repo-id> [--gpu <public_gpu_id>[:count] | --max-price <eur/h>] [--name <n>] [--serving-name <n>] [--gguf-file <file>] [--context-size <tokens>] [--serverless] [--idle-timeout <seconds>] [--region <r>] [--min-tflops <n>] [--min-gpu-class <c>]",
+	"Pass --gpu for a specific GPU or --max-price to let qdiv0 pick a compatible one; one of the two is required.",
+	"GGUF repos need --gguf-file <file> (a .gguf filename from the repo).",
+	"serving_name defaults to --name, else the last repo id segment; it is lowercased and characters outside [a-z0-9._/-] become -.",
+].join("\n");
 const PAYMENT_REQUIRED_MESSAGE =
 	"Not enough balance to create this deployment. Top up your qdiv0 balance and try again.";
+const NO_SCHEDULER_MESSAGE =
+	"Choose a GPU with --gpu <public_gpu_id>[:count] (see /qdiv0:gpus) or cap the price with --max-price <eur/h> to let qdiv0 pick one.";
+const GGUF_MODEL_PATH_REQUIRED = "GGUF model_path required";
+const GGUF_HINT =
+	"This is a GGUF repo: add --gguf-file <file> (for example a Q4_K_M .gguf from the repo).";
 
 const AMBIGUOUS_MESSAGE =
 	"The create request may have reached qdiv0, so a deployment may already exist and be billing. Run /qdiv0:deployments to check before retrying.";
@@ -49,6 +60,8 @@ export interface ParsedCreateArgs {
 	repoId?: string;
 	name?: string;
 	servingName?: string;
+	ggufFile?: string;
+	contextSize?: number;
 	gpus?: GpuPreference[];
 	serverless?: boolean;
 	idleTimeoutSeconds?: number;
@@ -62,8 +75,9 @@ export interface ParsedCreateArgs {
 export interface CreateInstanceBody {
 	huggingface_repo_id: string;
 	runtime_preset: string;
+	serving_name: string;
 	name?: string;
-	serving_name?: string;
+	scheduling_mode?: "manual" | "smart";
 	gpu_preferences?: GpuPreference[];
 	serverless_enabled?: boolean;
 	idle_timeout_seconds?: number;
@@ -71,6 +85,8 @@ export interface CreateInstanceBody {
 	smart_max_price_per_hour_eur?: number;
 	smart_min_total_tflops?: number;
 	smart_min_gpu_class?: string;
+	gguf_model_path?: string;
+	runtime_config?: { context_size: number };
 }
 
 export interface Qdiv0CreateResult {
@@ -133,8 +149,8 @@ export function parseCreateArgs(args: string): ParsedCreateArgs {
 			continue;
 		}
 		const value = tokens[index + 1];
-		const isString = ["--name", "--serving-name", "--region", "--min-gpu-class"].includes(flag);
-		const isNumber = ["--idle-timeout", "--max-price", "--min-tflops"].includes(flag);
+		const isString = ["--name", "--serving-name", "--region", "--min-gpu-class", "--gguf-file"].includes(flag);
+		const isNumber = ["--idle-timeout", "--max-price", "--min-tflops", "--context-size"].includes(flag);
 		if (!isString && !isNumber && flag !== "--gpu") {
 			return { ...parsed, error: { flag, value: "", unknown: true } };
 		}
@@ -143,6 +159,7 @@ export function parseCreateArgs(args: string): ParsedCreateArgs {
 
 		if (flag === "--name") parsed.name = value;
 		else if (flag === "--serving-name") parsed.servingName = value;
+		else if (flag === "--gguf-file") parsed.ggufFile = value;
 		else if (flag === "--region") parsed.region = value;
 		else if (flag === "--min-gpu-class") parsed.minGpuClass = value;
 		else if (flag === "--gpu") {
@@ -161,42 +178,89 @@ export function parseCreateArgs(args: string): ParsedCreateArgs {
 			const tflops = parseNumber(value, false, 0);
 			if (tflops === undefined) return fail(flag, value);
 			parsed.minTflops = tflops;
+		} else if (flag === "--context-size") {
+			const tokens = parseNumber(value, true, 1);
+			if (tokens === undefined) return fail(flag, value);
+			parsed.contextSize = tokens;
 		}
 	}
 	return parsed;
 }
 
+/** The serving-name form the qdiv0 console accepts: [a-z0-9._/-], single dashes, no edges. */
+export function normalizeServingName(value: string): string {
+	return value
+		.trim()
+		.toLowerCase()
+		.replace(/[^a-z0-9._/-]/g, "-")
+		.replace(/-{2,}/g, "-")
+		.replace(/^-+|-+$/g, "");
+}
+
+function lastRepoSegment(repoId: string): string {
+	const segments = repoId.split("/").filter((segment) => segment.length > 0);
+	return segments[segments.length - 1] ?? repoId;
+}
+
+/** The serving name sent and shown for a create: explicit, else --name, else the repo id. */
+function resolvedServingName(parsed: ParsedCreateArgs): string {
+	return normalizeServingName(
+		parsed.servingName ?? parsed.name ?? lastRepoSegment(parsed.repoId ?? ""),
+	);
+}
+
+/** A GPU list means manual scheduling; a price cap alone means qdiv0 picks the GPU. */
+function schedulingMode(parsed: ParsedCreateArgs): "manual" | "smart" | undefined {
+	if (parsed.gpus !== undefined && parsed.gpus.length > 0) return "manual";
+	if (parsed.maxPricePerHourEur !== undefined) return "smart";
+	return undefined;
+}
+
 /** Only fields present in the API spec are sent; unset options are omitted. */
 export function buildCreateBody(parsed: ParsedCreateArgs): CreateInstanceBody {
+	const mode = schedulingMode(parsed);
 	const body: CreateInstanceBody = {
 		huggingface_repo_id: parsed.repoId ?? "",
 		runtime_preset: DEFAULT_RUNTIME_PRESET,
+		serving_name: resolvedServingName(parsed),
 	};
 	if (parsed.name !== undefined) body.name = parsed.name;
-	if (parsed.servingName !== undefined) body.serving_name = parsed.servingName;
-	if (parsed.gpus !== undefined && parsed.gpus.length > 0) body.gpu_preferences = parsed.gpus;
+	if (mode === "manual") body.gpu_preferences = parsed.gpus;
+	else if (mode === "smart") body.gpu_preferences = [];
+	if (mode !== undefined) body.scheduling_mode = mode;
 	if (parsed.serverless !== undefined) body.serverless_enabled = parsed.serverless;
 	if (parsed.idleTimeoutSeconds !== undefined) body.idle_timeout_seconds = parsed.idleTimeoutSeconds;
 	if (parsed.region !== undefined) body.smart_region = parsed.region;
 	if (parsed.maxPricePerHourEur !== undefined) body.smart_max_price_per_hour_eur = parsed.maxPricePerHourEur;
 	if (parsed.minTflops !== undefined) body.smart_min_total_tflops = parsed.minTflops;
 	if (parsed.minGpuClass !== undefined) body.smart_min_gpu_class = parsed.minGpuClass;
+	if (parsed.ggufFile !== undefined) body.gguf_model_path = parsed.ggufFile;
+	if (parsed.contextSize !== undefined) body.runtime_config = { context_size: parsed.contextSize };
 	return body;
 }
 
 function describeGpus(parsed: ParsedCreateArgs): string {
-	if (!parsed.gpus || parsed.gpus.length === 0) return "chosen automatically by qdiv0";
-	return parsed.gpus.map((gpu) => `${gpu.public_gpu_id} x${gpu.count}`).join(", ");
+	if (parsed.gpus !== undefined && parsed.gpus.length > 0) {
+		return parsed.gpus.map((gpu) => `${gpu.public_gpu_id} x${gpu.count}`).join(", ");
+	}
+	if (parsed.maxPricePerHourEur !== undefined) {
+		return `chosen by qdiv0 (max ${parsed.maxPricePerHourEur} €/h)`;
+	}
+	return "chosen automatically by qdiv0";
 }
 
 function confirmSummary(parsed: ParsedCreateArgs): string {
+	const manual = parsed.gpus !== undefined && parsed.gpus.length > 0;
 	const lines = [
 		`Model: ${parsed.repoId}`,
-		`GPU: ${describeGpus(parsed)}`,
+		`Serving name: ${resolvedServingName(parsed)}`,
 	];
-	if (parsed.maxPricePerHourEur !== undefined) {
+	if (parsed.ggufFile !== undefined) lines.push(`GGUF file: ${parsed.ggufFile}`);
+	lines.push(`GPU: ${describeGpus(parsed)}`);
+	if (manual && parsed.maxPricePerHourEur !== undefined) {
 		lines.push(`Max price: ${parsed.maxPricePerHourEur} €/h`);
 	}
+	if (parsed.contextSize !== undefined) lines.push(`Context size: ${parsed.contextSize}`);
 	if (parsed.region !== undefined) lines.push(`Region: ${parsed.region}`);
 	if (parsed.serverless === true) lines.push("Serverless: enabled");
 	if (parsed.idleTimeoutSeconds !== undefined) lines.push(`Idle timeout: ${parsed.idleTimeoutSeconds} s`);
@@ -209,7 +273,51 @@ function text(value: unknown): string {
 
 function formatCreated(payload: unknown): string {
 	const instance = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
-	return `Created deployment ${text(instance.id)} · name=${text(instance.name)} · state=${text(instance.state)}`;
+	let line = `Created deployment ${text(instance.id)} · name=${text(instance.name)} · state=${text(instance.state)}`;
+	const vram = instance.estimated_required_vram_gb;
+	if (typeof vram === "number" && Number.isFinite(vram)) line += ` · est_vram=${vram} GB`;
+	return line;
+}
+
+/**
+ * The fields qdiv0 did not apply during create, limited to serverless and the idle timeout.
+ * Undefined when there is nothing to re-apply.
+ */
+function serverlessFollowUpFields(
+	parsed: ParsedCreateArgs,
+	instance: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+	const fields: Record<string, unknown> = {};
+	if (parsed.serverless === true && instance.serverless_enabled !== true) {
+		fields.serverless_enabled = true;
+	}
+	if (
+		parsed.idleTimeoutSeconds !== undefined &&
+		instance.idle_timeout_seconds !== parsed.idleTimeoutSeconds
+	) {
+		fields.idle_timeout_seconds = parsed.idleTimeoutSeconds;
+	}
+	return Object.keys(fields).length > 0 ? fields : undefined;
+}
+
+function serverlessAppliedText(parsed: ParsedCreateArgs): string {
+	const idle = parsed.idleTimeoutSeconds;
+	if (parsed.serverless === true && idle !== undefined) {
+		return `Serverless applied (idle timeout ${idle} s).`;
+	}
+	if (parsed.serverless === true) return "Serverless applied.";
+	return `Idle timeout applied (${idle} s).`;
+}
+
+function serverlessFailureText(parsed: ParsedCreateArgs, id: string): string {
+	const idle = parsed.idleTimeoutSeconds;
+	if (parsed.serverless === true && idle !== undefined) {
+		return `Warning: qdiv0 did not apply serverless; run /qdiv0:update ${id} --serverless true --idle-timeout ${idle}.`;
+	}
+	if (parsed.serverless === true) {
+		return `Warning: qdiv0 did not apply serverless; run /qdiv0:update ${id} --serverless true.`;
+	}
+	return `Warning: qdiv0 did not apply the idle timeout; run /qdiv0:update ${id} --idle-timeout ${idle}.`;
 }
 
 /** The text `/qdiv0:create` notifies, shared with the `qdiv0_create` tool. */
@@ -226,6 +334,12 @@ export async function qdiv0CreateResult(
 	}
 	if (parsed.repoId === undefined || parsed.repoId.length === 0) {
 		return { text: USAGE, level: "warning" };
+	}
+	if (parsed.servingName !== undefined && normalizeServingName(parsed.servingName).length === 0) {
+		return { text: `Invalid value for --serving-name: ${parsed.servingName}`, level: "warning" };
+	}
+	if (schedulingMode(parsed) === undefined) {
+		return { text: NO_SCHEDULER_MESSAGE, level: "warning" };
 	}
 
 	const apiKey = await resolveQdiv0UserKey(ctx, options.readStoredCredential ?? readQdiv0StoredCredential);
@@ -249,12 +363,13 @@ export async function qdiv0CreateResult(
 		return baseFetch(...args);
 	}) as typeof fetch;
 	let keyId: string | undefined;
+	let payload: unknown;
 	try {
 		const body = buildCreateBody(parsed);
 		const accountId = options.accountId?.();
 		const idempotency = idempotencyKeyFor(body, accountId, (options.now ?? Date.now)());
 		keyId = idempotency.id;
-		const payload = await qdiv0Request({
+		payload = await qdiv0Request({
 			apiKey,
 			method: "POST",
 			path: "/instances",
@@ -268,7 +383,6 @@ export async function qdiv0CreateResult(
 		});
 		// A valid 2xx is a definite answer: a later identical create is a new request.
 		idempotencyKeys.delete(keyId);
-		return { text: formatCreated(payload), level: "info" };
 	} catch (error) {
 		if (error instanceof Qdiv0HttpError) {
 			// Definite 4xx answers end the attempt; 408 and 429 stay ambiguous and keep the key.
@@ -282,12 +396,34 @@ export async function qdiv0CreateResult(
 			if (error.status >= 500 || error.status === 408 || error.status === 429) {
 				return { text: AMBIGUOUS_MESSAGE, level: "warning" };
 			}
+			const detail = errorText(error);
+			if (error.status === 400 && detail.includes(GGUF_MODEL_PATH_REQUIRED)) {
+				return { text: `Could not create the deployment: ${detail}\n${GGUF_HINT}`, level: "error" };
+			}
 		} else if (sent) {
 			return { text: AMBIGUOUS_MESSAGE, level: "warning" };
 		} else if (options.signal?.aborted) {
 			return { text: "Creation cancelled.", level: "info" };
 		}
 		return { text: `Could not create the deployment: ${errorText(error)}`, level: "error" };
+	}
+
+	const instance = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
+	const created = formatCreated(payload);
+	const id = typeof instance.id === "string" && instance.id.length > 0 ? instance.id : undefined;
+	const followUp = id === undefined ? undefined : serverlessFollowUpFields(parsed, instance);
+	if (id === undefined || followUp === undefined) return { text: created, level: "info" };
+	try {
+		await patchInstance(id, followUp, {
+			apiKey,
+			accountId: options.accountId?.(),
+			fetch: baseFetch,
+			signal: options.signal,
+		});
+		return { text: `${created}\n${serverlessAppliedText(parsed)}`, level: "info" };
+	} catch {
+		// The deployment exists: a failed follow-up never hides it or turns it ambiguous.
+		return { text: `${created}\n${serverlessFailureText(parsed, id)}`, level: "warning" };
 	}
 }
 
@@ -344,15 +480,33 @@ const CREATE_PARAMETERS: ToolParameters = {
 	properties: {
 		huggingface_repo_id: { type: "string", description: "Hugging Face model repo id, for example Qwen/Qwen3-8B." },
 		name: { type: "string", description: "Deployment name." },
-		serving_name: { type: "string", description: "Model id used on the chat gateway." },
+		serving_name: {
+			type: "string",
+			description:
+				"Model id used on the chat gateway. Defaults to name, else the repo id's last segment; it is lowercased and characters outside [a-z0-9._/-] become -.",
+		},
 		gpu: {
 			type: "string",
-			description: "GPU preference as <public_gpu_id>[:count], for example a100:2. See qdiv0_gpus.",
+			description:
+				"GPU preference as <public_gpu_id>[:count], for example gpu-v2-abc:2 (see qdiv0_gpus). Required unless max_price_per_hour_eur is set.",
+		},
+		gguf_file: {
+			type: "string",
+			description:
+				"GGUF filename from the repo, for example Qwen3.6-27B-abliterated-v2-Q4_K_M.gguf. Required for GGUF repos.",
 		},
 		serverless: { type: "boolean", description: "Enable serverless mode." },
 		idle_timeout_seconds: { type: "integer", description: "Idle timeout in seconds." },
+		context_size: {
+			type: "integer",
+			description: "Model context size in tokens (positive integer), sent as runtime_config.context_size.",
+		},
 		region: { type: "string", description: "Preferred region." },
-		max_price_per_hour_eur: { type: "number", description: "Maximum price in EUR per hour." },
+		max_price_per_hour_eur: {
+			type: "number",
+			description:
+				"Maximum price in EUR per hour. Without gpu, qdiv0 picks a compatible GPU under it. Required unless gpu is set.",
+		},
 		min_tflops: { type: "number", description: "Minimum total TFLOPS." },
 		min_gpu_class: { type: "string", description: "Minimum GPU class." },
 		confirmed: {
@@ -377,6 +531,7 @@ function paramsToParsed(params: Record<string, unknown>): ParsedCreateArgs {
 	});
 	parsed.name = str(params.name);
 	parsed.servingName = str(params.serving_name);
+	parsed.ggufFile = str(params.gguf_file);
 	parsed.region = str(params.region);
 	parsed.minGpuClass = str(params.min_gpu_class);
 	if (params.serverless === true) parsed.serverless = true;
@@ -385,14 +540,15 @@ function paramsToParsed(params: Record<string, unknown>): ParsedCreateArgs {
 		if (!gpu) return invalid("--gpu", params.gpu);
 		parsed.gpus = [gpu];
 	}
-	const numbers: Array<[string, string, boolean, (n: number) => void]> = [
-		["idle_timeout_seconds", "--idle-timeout", true, (n) => (parsed.idleTimeoutSeconds = n)],
-		["max_price_per_hour_eur", "--max-price", false, (n) => (parsed.maxPricePerHourEur = n)],
-		["min_tflops", "--min-tflops", false, (n) => (parsed.minTflops = n)],
+	const numbers: Array<[string, string, boolean, number, (n: number) => void]> = [
+		["idle_timeout_seconds", "--idle-timeout", true, 0, (n) => (parsed.idleTimeoutSeconds = n)],
+		["max_price_per_hour_eur", "--max-price", false, 0, (n) => (parsed.maxPricePerHourEur = n)],
+		["min_tflops", "--min-tflops", false, 0, (n) => (parsed.minTflops = n)],
+		["context_size", "--context-size", true, 1, (n) => (parsed.contextSize = n)],
 	];
-	for (const [key, flag, integer, assign] of numbers) {
+	for (const [key, flag, integer, min, assign] of numbers) {
 		if (params[key] === undefined) continue;
-		const number = typeof params[key] === "number" ? parseNumber(String(params[key]), integer, 0) : undefined;
+		const number = typeof params[key] === "number" ? parseNumber(String(params[key]), integer, min) : undefined;
 		if (number === undefined) return invalid(flag, params[key]);
 		assign(number);
 	}
@@ -407,7 +563,7 @@ export function registerInstanceCreateTools(
 		name: "qdiv0_create",
 		label: "qdiv0 Create",
 		description:
-			"Create a qdiv0 GPU deployment from a Hugging Face model. Costs money (billed per second while active). Requires confirmed=true after the user agreed, and the user must also accept a confirmation in the Pi UI; refuses without an interactive UI.",
+			"Create a qdiv0 GPU deployment from a Hugging Face model. Costs money (billed per second while active). Pass gpu or max_price_per_hour_eur (one is required), gguf_file for a GGUF repo and context_size to cap the runtime context. Requires confirmed=true after the user agreed, and the user must also accept a confirmation in the Pi UI; refuses without an interactive UI.",
 		parameters: CREATE_PARAMETERS,
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const result = await qdiv0CreateResult(paramsToParsed(params), ctx, {

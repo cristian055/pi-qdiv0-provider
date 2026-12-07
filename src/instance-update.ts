@@ -14,6 +14,8 @@ import type { StoredCredentialReader } from "./provider.ts";
 
 const REQUEST_TIMEOUT_MS = 10_000;
 const MAX_COMPATIBLE_GPUS = 5;
+const GGUF_MODEL_PATH_REQUIRED = "GGUF model_path required";
+const GGUF_HINT = "This is a GGUF repo: add --gguf-file <file>.";
 
 export interface InstanceUpdateOptions {
 	fetchImpl?: typeof fetch;
@@ -58,12 +60,14 @@ const FLAGS: Record<string, FlagSpec> = {
 	"--spot": { field: "smart_allow_spot", kind: "boolean", preview: true },
 	"--name": { field: "name", kind: "string", preview: false },
 	"--serving-name": { field: "serving_name", kind: "string", preview: false },
+	"--gguf-file": { field: "gguf_model_path", kind: "string", preview: true },
 	"--gpu": { field: "gpu_preferences", kind: "gpu", preview: false },
 };
 
 const UPDATE_USAGE =
-	"Usage: /qdiv0:update <id> [--serverless true|false] [--idle-timeout <seconds>] [--max-price <eur/h>] [--region <region>] [--spot true|false] [--name <name>] [--serving-name <name>] [--gpu <gpu-id>[:count]]...";
-const PREVIEW_USAGE = "Usage: /qdiv0:preview <id> [--max-price <eur/h>] [--region <region>] [--spot true|false]";
+	"Usage: /qdiv0:update <id> [--serverless true|false] [--idle-timeout <seconds>] [--max-price <eur/h>] [--region <region>] [--spot true|false] [--gguf-file <file>] [--name <name>] [--serving-name <name>] [--gpu <gpu-id>[:count]]...";
+const PREVIEW_USAGE =
+	"Usage: /qdiv0:preview <id> [--max-price <eur/h>] [--region <region>] [--spot true|false] [--gguf-file <file>]";
 
 function parseGpu(value: string): { public_gpu_id: string; count: number } | undefined {
 	const separator = value.lastIndexOf(":");
@@ -145,7 +149,39 @@ function failure(error: unknown, id: string, label: string): InstanceUpdateResul
 	if (error instanceof Qdiv0HttpError && (error.status === 401 || error.status === 403)) {
 		return { text: personalKeyMessage("deployments", error.status), level: "error" };
 	}
-	return { text: `Could not ${label}: ${errorText(error)}`, level: "error" };
+	const detail = errorText(error);
+	const hint =
+		error instanceof Qdiv0HttpError &&
+		error.status === 400 &&
+		detail.includes(GGUF_MODEL_PATH_REQUIRED);
+	return { text: `Could not ${label}: ${detail}${hint ? `\n${GGUF_HINT}` : ""}`, level: "error" };
+}
+
+export interface InstancePatchOptions {
+	apiKey: string;
+	accountId?: string;
+	fetch?: typeof fetch;
+	signal?: AbortSignal;
+}
+
+/** The update request `/qdiv0:update` sends, shared with the create follow-up. No confirmation. */
+export async function patchInstance(
+	id: string,
+	fields: Record<string, unknown>,
+	patch: InstancePatchOptions,
+): Promise<void> {
+	await qdiv0Request({
+		apiKey: patch.apiKey,
+		method: "PATCH",
+		path: `/instances/${pathSegment(id)}`,
+		body: fields,
+		accountId: patch.accountId,
+		fetch: patch.fetch,
+		signal: patch.signal,
+		timeoutMs: REQUEST_TIMEOUT_MS,
+		baseUrl: QDIV0_BASE_URL,
+		noun: "deployment",
+	});
 }
 
 /** The text `/qdiv0:update` notifies, shared with the `qdiv0_update` tool. */
@@ -184,17 +220,11 @@ export async function qdiv0UpdateResult(
 	if (!outcome.ok) return { text: outcome.text, level: outcome.level };
 
 	try {
-		await qdiv0Request({
+		await patchInstance(id, parsed.fields, {
 			apiKey,
-			method: "PATCH",
-			path: `/instances/${pathSegment(id)}`,
-			body: parsed.fields,
 			accountId: options.accountId?.(),
 			fetch: options.fetchImpl,
 			signal,
-			timeoutMs: REQUEST_TIMEOUT_MS,
-			baseUrl: QDIV0_BASE_URL,
-			noun: "deployment",
 		});
 		return {
 			text: `Updated deployment ${id}: ${entries.map(([field]) => field).join(", ")}.`,
@@ -326,6 +356,10 @@ const PREVIEW_PROPERTIES: Record<string, ToolProperty> = {
 	max_price: { type: "number", description: "Maximum price per hour in EUR (smart scheduling)." },
 	region: { type: "string", description: "Preferred region (smart scheduling)." },
 	spot: { type: "boolean", description: "Allow spot capacity." },
+	gguf_file: {
+		type: "string",
+		description: "GGUF filename from the repo, for example Model-Q4_K_M.gguf. Required for a GGUF repo.",
+	},
 };
 
 const PREVIEW_PARAMETERS: ToolParameters = {
@@ -374,6 +408,7 @@ function toolArgs(params: Record<string, unknown>, includeUpdateFields: boolean)
 	add("--max-price", params.max_price);
 	add("--region", params.region);
 	add("--spot", params.spot);
+	add("--gguf-file", params.gguf_file);
 	if (includeUpdateFields) {
 		add("--serverless", params.serverless);
 		add("--idle-timeout", params.idle_timeout_seconds);
@@ -392,7 +427,7 @@ export function registerInstanceUpdateTools(
 		name: "qdiv0_update",
 		label: "qdiv0 Update",
 		description:
-			"Change settings of a qdiv0 GPU deployment (serverless, idle timeout, price limit, region, GPU). May change the hourly bill. Requires confirmed=true after the user agreed, and the user must approve a dialog.",
+			"Change settings of a qdiv0 GPU deployment (serverless, idle timeout, price limit, region, GPU, GGUF file). May change the hourly bill. Requires confirmed=true after the user agreed, and the user must approve a dialog.",
 		parameters: UPDATE_PARAMETERS,
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const args = toolArgs(params, true);
@@ -412,7 +447,7 @@ export function registerInstanceUpdateTools(
 		name: "qdiv0_preview",
 		label: "qdiv0 Preview",
 		description:
-			"Dry-run a qdiv0 deployment update: recommended GPU, price and warnings. No cost, nothing is changed.",
+			"Dry-run a qdiv0 deployment update: recommended GPU, price and warnings. Pass gguf_file for a GGUF repo. No cost, nothing is changed.",
 		parameters: PREVIEW_PARAMETERS,
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const args = toolArgs(params, false);
