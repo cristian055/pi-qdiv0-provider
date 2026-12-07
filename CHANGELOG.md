@@ -4,6 +4,25 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-07
+
+### Added
+
+- `/qdiv0:create --gguf-file <file>` (tool `gguf_file`) sends `gguf_model_path`, which qdiv0 requires for GGUF repos; a `GGUF model_path required` answer now adds a hint. `/qdiv0:update` and `/qdiv0:preview` accept the same flag.
+- `/qdiv0:create --context-size <tokens>` (tool `context_size`) sends `runtime_config.context_size`; the created line shows `est_vram=<n> GB` when qdiv0 reports it.
+- `/qdiv0:gpus` and `qdiv0_gpus` end every offer line with ` · id=<public_gpu_id>`, the value `--gpu` needs.
+- The create confirmation shows the serving name, GGUF file and context size.
+
+### Changed
+
+- `/qdiv0:create` needs `--gpu` (manual scheduling) or `--max-price` (qdiv0 picks a compatible GPU under the cap, smart scheduling); with neither it warns before any confirmation or API call.
+- `serving_name` is always sent: it defaults to `--name`, or to the repo id's last segment, and is normalised to lowercase `[a-z0-9._/-]`.
+
+### Fixed
+
+- `/qdiv0:create` failed against the live API with `serving_name required` and `gpu_preferences required`, and could not create GGUF deployments at all.
+- Serverless and the idle timeout requested at create time are now applied: qdiv0 ignored them on create, so the plugin sends the same follow-up update `/qdiv0:update` uses and reports the outcome.
+
 ## [0.4.0] - 2026-12-07
 
 ### Added
