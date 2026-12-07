@@ -4,6 +4,12 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-07
+
+### Added
+
+- Fusion support: `unlimited:fusion` (`Fusion`) now appears in the live catalog and in the offline snapshot with a 262144-token context and a `0`/`0` credit entry, and image input is enabled for it even though `/v1/models` does not report the `vision` capability. Consultations it makes to paid specialist models are billed in AI credits at the specialist's rate, which Pi cannot predict in advance.
+
 ## [0.3.0] - 2026-12-06
 
 ### Added

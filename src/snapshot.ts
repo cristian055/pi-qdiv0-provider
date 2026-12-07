@@ -42,6 +42,14 @@ export const SNAPSHOT_MODELS: readonly Qdiv0ModelEntry[] = [
 		capabilities: ["completion", "tools"],
 	},
 	{
+		id: "unlimited:fusion",
+		object: "model",
+		created: 0,
+		owned_by: "valendra",
+		context_length: 262144,
+		capabilities: ["completion", "tools"],
+	},
+	{
 		id: "subscription:z.ai/glm-5.3-flash",
 		object: "model",
 		created: 0,
@@ -150,6 +158,10 @@ export const SNAPSHOT_CREDITS: ReadonlyMap<string, Qdiv0CreditEntry> = new Map<s
 	[
 		"unlimited:qwen/qwen4-35b",
 		{ model: "unlimited:qwen/qwen4-35b", name: "Qwen4 35B-A3B", input_per_million: 0, output_per_million: 0 },
+	],
+	[
+		"unlimited:fusion",
+		{ model: "unlimited:fusion", name: "Fusion", input_per_million: 0, output_per_million: 0 },
 	],
 	[
 		"subscription:z.ai/glm-5.3-flash",

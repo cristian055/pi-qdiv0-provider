@@ -179,6 +179,32 @@ describe("qdiv0 catalog", () => {
 		assert.deepEqual(unknown.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
 	});
 
+	it("maps unlimited:fusion with its live fields: Fusion name, image input, zero cost, 262144 context and the unlimited thinking map", () => {
+		const fusion = mapToPiModel(
+			{
+				id: "unlimited:fusion",
+				object: "model",
+				created: 0,
+				owned_by: "valendra",
+				context_length: 262144,
+				capabilities: ["completion", "tools"],
+			},
+			{ model: "unlimited:fusion", name: "Fusion", input_per_million: 0, output_per_million: 0 },
+		);
+		assert.equal(fusion.name, "Fusion");
+		assert.deepEqual(fusion.input, ["text", "image"]);
+		assert.deepEqual(fusion.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+		assert.equal(fusion.contextWindow, 262144);
+		assert.deepEqual(fusion.thinkingLevelMap, {
+			off: "none",
+			minimal: "low",
+			low: "low",
+			medium: "high",
+			high: "high",
+			xhigh: "high",
+		});
+	});
+
 	it("falls back to offline snapshot when /v1/models fails", async () => {
 		const mockFetch: typeof fetch = async () => {
 			throw new Error("network down");
@@ -192,11 +218,17 @@ describe("qdiv0 catalog", () => {
 			"unlimited:qwen/qwen4-35b",
 			"unlimited:qwen/qwen3.6-35b",
 			"unlimited:qwen/qwen-3.8-27b",
+			"unlimited:fusion",
 		]) {
 			const model = result.models.find((m) => m.id === id);
 			assert.ok(model, `${id} missing from snapshot`);
 			assert.deepEqual(model?.input, ["text", "image"], `${id} should accept images from snapshot`);
 		}
+
+		const fusion = result.models.find((m) => m.id === "unlimited:fusion");
+		assert.equal(fusion?.name, "Fusion");
+		assert.deepEqual(fusion?.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+		assert.equal(fusion?.contextWindow, 262144);
 	});
 
 	it("forwards AbortSignal to fetch", async () => {
