@@ -15,12 +15,14 @@ export const DEFAULT_MAX_TOKENS = 16384;
 /**
  * qdiv0 ids that accept image input even though `/v1/models` does not report the
  * `vision` capability for them (verified against the captured catalog fixture and
- * live probes). Capability-derived `vision` still applies to every other model.
+ * live probes, including an image round-trip for `unlimited:fusion`).
+ * Capability-derived `vision` still applies to every other model.
  */
 const VISION_OVERRIDE_IDS = new Set<string>([
 	"unlimited:qwen/qwen4-35b",
 	"unlimited:qwen/qwen3.6-35b",
 	"unlimited:qwen/qwen-3.8-27b",
+	"unlimited:fusion",
 ]);
 
 export interface Qdiv0PiModel {

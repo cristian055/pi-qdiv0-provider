@@ -182,6 +182,12 @@ describe("qdiv0 provider", () => {
 			assert.equal(model.api, "openai-completions");
 			assert.equal(model.baseUrl, QDIV0_BASE_URL);
 		}
+
+		const fusion = snapshot.find((m) => m.id === "unlimited:fusion");
+		assert.ok(fusion, "unlimited:fusion should be in the bundled snapshot");
+		assert.equal(fusion.name, "Fusion");
+		assert.deepEqual(fusion.input, ["text", "image"]);
+		assert.equal(fusion.contextWindow, 262144);
 	});
 
 	it("resolves auth in order: stored credential first, then QDIV0_API_KEY via ctx.env, else undefined", async () => {

@@ -129,6 +129,10 @@ Both tools resolve the key exactly like the commands and return the command's te
 - **Included:** `unlimited:` and `subscription:` chat models (models with `completion` capability). Note: `qdiv0` `unlimited:` models reject `reasoning_effort` `"medium"` / `"minimal"`, so the plugin maps Pi thinking levels to accepted values (`none`, `low`, `high`).
 - **Excluded:** `public:` models and non-chat models (e.g., embeddings, audio transcription, decision models).
 
+### Fusion
+
+`unlimited:fusion` (shown as `Fusion`, 262144-token context, based on Qwen4 35B-A3B) is included in Unlimited Basic and Pro under fair use, and the plugin enables image input for it even though `/v1/models` does not report the `vision` capability. Pi shows it with cost `0`, but that only covers Fusion itself: every consultation it makes to a paid `subscription:` specialist model is billed in AI credits at that model's rate, and Pi cannot know in advance whether a request will trigger one. You can ask Fusion to use only included models if you want to stay inside the subscription. While it consults a specialist the stream stays open but pauses, so a pause longer than Pi's HTTP idle timeout aborts the response: the default is `300000` ms (5 minutes) and `httpIdleTimeoutMs` in Pi's `settings.json` (`~/.pi/agent/settings.json`, project settings override it) raises or disables it — for example `{ "httpIdleTimeoutMs": 900000 }` for 15 minutes, or `"disabled"` (or `0`) to turn it off; `retry.provider.timeoutMs` defaults to the same value. See "Network and retries" in Pi's `docs/settings.md`.
+
 ## Costs (AI Credits)
 
 Pi's UI displays model costs with a `$` prefix, but for `qdiv0` these numbers represent **AI credits** per million tokens (from `GET /v1/billing/subscriptions/credits`), not US dollars.
