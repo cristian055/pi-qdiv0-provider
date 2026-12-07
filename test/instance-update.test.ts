@@ -158,6 +158,42 @@ describe("qdiv0UpdateResult", () => {
 		});
 	});
 
+	it("sends --gguf-file as gguf_model_path", async () => {
+		const calls: Call[] = [];
+		const result = await qdiv0UpdateResult(
+			`${instanceId} --gguf-file Model-Q4_K_M.gguf`,
+			makeCtx(),
+			options({ fetchImpl: fakeFetch(200, {}, calls) }),
+		);
+		assert.equal(result.level, "info");
+		assert.deepEqual(JSON.parse(String(calls[0]!.init.body)), {
+			gguf_model_path: "Model-Q4_K_M.gguf",
+		});
+	});
+
+	it("adds the GGUF hint on a 400 that requires a GGUF model_path", async () => {
+		const result = await qdiv0UpdateResult(
+			`${instanceId} --max-price 2`,
+			makeCtx(),
+			options({
+				fetchImpl: fakeFetch(400, { message: "invalid argument: GGUF model_path required" }),
+			}),
+		);
+		assert.equal(result.level, "error");
+		assert.ok(result.text.startsWith("Could not update the deployment: "));
+		assert.ok(result.text.endsWith(ggufHint));
+	});
+
+	it("does not add the GGUF hint on another 400", async () => {
+		const result = await qdiv0UpdateResult(
+			`${instanceId} --max-price 2`,
+			makeCtx(),
+			options({ fetchImpl: fakeFetch(400, { message: "invalid payload" }) }),
+		);
+		assert.equal(result.level, "error");
+		assert.ok(!result.text.includes(ggufHint));
+	});
+
 	it("makes no request without an interactive UI", async () => {
 		const calls: Call[] = [];
 		const result = await qdiv0UpdateResult(
@@ -258,6 +294,8 @@ const previewFixture = {
 	warnings: ["w1", "w2"],
 };
 
+const ggufHint = "This is a GGUF repo: add --gguf-file <file>.";
+
 describe("qdiv0PreviewResult", () => {
 	it("posts only the provided fields, needs no confirm and prints the summary", async () => {
 		const calls: Call[] = [];
@@ -289,6 +327,42 @@ describe("qdiv0PreviewResult", () => {
 		const calls: Call[] = [];
 		await qdiv0PreviewResult(instanceId, makeCtx(false), options({ fetchImpl: fakeFetch(200, {}, calls) }));
 		assert.deepEqual(JSON.parse(String(calls[0]!.init.body)), {});
+	});
+
+	it("sends --gguf-file as gguf_model_path", async () => {
+		const calls: Call[] = [];
+		const result = await qdiv0PreviewResult(
+			`${instanceId} --gguf-file Model-Q4_K_M.gguf`,
+			makeCtx(false),
+			options({ fetchImpl: fakeFetch(200, previewFixture, calls) }),
+		);
+		assert.equal(result.level, "info");
+		assert.deepEqual(JSON.parse(String(calls[0]!.init.body)), {
+			gguf_model_path: "Model-Q4_K_M.gguf",
+		});
+	});
+
+	it("adds the GGUF hint on a 400 that requires a GGUF model_path", async () => {
+		const result = await qdiv0PreviewResult(
+			instanceId,
+			makeCtx(false),
+			options({
+				fetchImpl: fakeFetch(400, { message: "invalid argument: GGUF model_path required" }),
+			}),
+		);
+		assert.equal(result.level, "error");
+		assert.ok(result.text.startsWith("Could not preview the update: "));
+		assert.ok(result.text.endsWith(ggufHint));
+	});
+
+	it("does not add the GGUF hint on another 400", async () => {
+		const result = await qdiv0PreviewResult(
+			instanceId,
+			makeCtx(false),
+			options({ fetchImpl: fakeFetch(400, { message: "invalid payload" }) }),
+		);
+		assert.equal(result.level, "error");
+		assert.ok(!result.text.includes(ggufHint));
 	});
 
 	it("reports a 404 as deployment not found", async () => {
@@ -331,6 +405,8 @@ describe("registration", () => {
 		);
 		assert.deepEqual([...tools.keys()].sort(), ["qdiv0_preview", "qdiv0_update"]);
 		assert.ok("confirmed" in tools.get("qdiv0_update")!.parameters.properties);
+		assert.ok("gguf_file" in tools.get("qdiv0_update")!.parameters.properties);
+		assert.ok("gguf_file" in tools.get("qdiv0_preview")!.parameters.properties);
 		const ctx = makeCtx();
 		const refused = await tools.get("qdiv0_update")!.execute(
 			"1",
@@ -358,5 +434,16 @@ describe("registration", () => {
 		assert.equal(calls[1]!.url, previewUrl);
 		assert.deepEqual(JSON.parse(String(calls[1]!.init.body)), { smart_allow_spot: false });
 		assert.ok(preview.content[0].text.length > 0);
+		const ggufPreview = await tools.get("qdiv0_preview")!.execute(
+			"4",
+			{ id: instanceId, gguf_file: "Model-Q4_K_M.gguf" },
+			undefined,
+			undefined,
+			ctx,
+		);
+		assert.deepEqual(JSON.parse(String(calls[2]!.init.body)), {
+			gguf_model_path: "Model-Q4_K_M.gguf",
+		});
+		assert.ok(ggufPreview.content[0].text.length > 0);
 	});
 });

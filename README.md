@@ -57,12 +57,12 @@ Everything except `/qdiv0:credits`, `/qdiv0:pricing` and chat needs a personal `
 | `/qdiv0:gpus` | `qdiv0_gpus` | GPU catalog, cheapest first. |
 | `/qdiv0:deployment <id>` | `qdiv0_deployment` | Show one deployment. |
 | `/qdiv0:usage <id> [--range 24h\|7d\|30d]` | `qdiv0_usage` | Deployment usage. |
-| `/qdiv0:create <hf-repo>` | `qdiv0_create` | Create a deployment (confirmed, billed per second). |
+| `/qdiv0:create <hf-repo>` | `qdiv0_create` | Create a deployment from a HF repo; needs `--gpu` or `--max-price` (confirmed, billed per second). |
 | `/qdiv0:start <id> [--wait]` | `qdiv0_start` | Start (confirmed). |
 | `/qdiv0:stop <id> [--wait]` | `qdiv0_stop` | Stop (confirmed). |
 | `/qdiv0:delete <id>` | `qdiv0_delete` | Delete (confirmed, irreversible). |
-| `/qdiv0:update <id>` | `qdiv0_update` | Change settings (confirmed). |
-| `/qdiv0:preview <id>` | `qdiv0_preview` | Preview a deployment (`balanced` runtime preset). |
+| `/qdiv0:update <id>` | `qdiv0_update` | Change settings; `--gguf-file` for a GGUF repo (confirmed). |
+| `/qdiv0:preview <id>` | `qdiv0_preview` | Dry-run an update (`balanced` runtime preset, `--gguf-file` for a GGUF repo). |
 | `/qdiv0:scale <id> <replicas>` | `qdiv0_scale` | Scale replicas (confirmed). |
 | `/qdiv0:keys` | `qdiv0_keys` | List API keys. |
 | `/qdiv0:key-create` | `qdiv0_key_create` | Create an API key (confirmed). |
@@ -102,7 +102,7 @@ It calls `GET /v1/billing/subscriptions/credits` with your resolved API key (sto
 
 `/qdiv0:deployments` calls `GET /v1/instances` and lists what you have running: one line per deployment with its name, serving name, state, GPU id and count, and hourly price, plus the failure reason when the API reports one. It takes no arguments.
 
-`/qdiv0:gpus` calls `GET /v1/instance-config/gpus` and lists the GPU catalog cheapest first, one line per offer with its display name, GPU count, VRAM, hourly price, provider codename, capacity tier, and market type. Offers without a numeric price are listed last. Optional arguments, in any order:
+`/qdiv0:gpus` calls `GET /v1/instance-config/gpus` and lists the GPU catalog cheapest first, one line per offer with its display name, GPU count, VRAM, hourly price, provider codename, capacity tier, and market type, ending with `· id=<public_gpu_id>` when the offer has one. That id is what `/qdiv0:create --gpu` takes. Offers without a numeric price are listed last. Optional arguments, in any order:
 
 - `--tier <value>` — keep only offers whose `capacity_tier` equals `<value>`.
 - `--min-vram <number>` — keep only offers whose total VRAM (`vram_gb * gpu_count`) is at least `<number>`.
@@ -123,6 +123,27 @@ The same listings are available to the agent as two read-only tools, so it can c
 - `qdiv0_gpus` — optional parameters `tier` (string), `minVram` (number), `limit` (integer) and `refresh` (boolean), meaning exactly what `--tier`, `--min-vram`, `--limit` and `--refresh` mean for the command, clamped and validated the same way. It shares the command's in-memory catalog cache, so the returned text may say `· cached <n> min ago` when the catalog it shows is up to 10 minutes old; `refresh: true` downloads it again.
 
 Both tools resolve the key exactly like the commands and return the command's text verbatim, including the missing-key warning, the personal-key 401/403 message, an invalid-value warning and fetch errors. Tool results contain the same information as a notification, so they never include the key or its hash.
+
+## Creating a deployment
+
+`/qdiv0:create <huggingface-repo-id>` (tool `qdiv0_create`) creates a GPU deployment from a Hugging Face model. It shows Pi's confirmation with the resolved settings and never skips it; the deployment is billed per second while it is active, so stop or delete it when you are done.
+
+One of these two is required:
+
+- `--gpu <public_gpu_id>[:count]` — deploy on that GPU, using the ids `/qdiv0:gpus` shows after `· id=`. Repeat the flag for several offers. This requests manual scheduling.
+- `--max-price <eur/h>` — without `--gpu`, this requests smart scheduling: qdiv0 picks a compatible GPU under your price cap.
+
+With neither, nothing is created and the command warns: `Choose a GPU with --gpu <public_gpu_id>[:count] (see /qdiv0:gpus) or cap the price with --max-price <eur/h> to let qdiv0 pick one.` The confirmation summary names the mode (`GPU: <list>` for manual, `GPU: chosen by qdiv0 (max <price> €/h)` for smart).
+
+GGUF repos also need `--gguf-file <file>`, the `.gguf` filename from the repo (for example `Qwen3.6-27B-abliterated-v2-Q4_K_M.gguf`); it is sent as the top-level `gguf_model_path`. Without it qdiv0 answers a 400 that mentions `GGUF model_path required`, and the command adds the hint to pass `--gguf-file`. The same flag (tool parameter `gguf_file`) works with `/qdiv0:update` and `/qdiv0:preview`, which add `This is a GGUF repo: add --gguf-file <file>.` to a 400 that requires it.
+
+`--context-size <tokens>` (tool `context_size`) sets the runtime context size as a positive integer and is sent as `runtime_config: { context_size: <tokens> }`; without it no `runtime_config` is sent. When the create response reports `estimated_required_vram_gb`, the created line ends with ` · est_vram=<n> GB`.
+
+The serving name, the model id on the chat gateway, is always sent. It defaults to `--name`, or without `--name` to the last segment of the repo id. The value is trimmed, lowercased, every character outside `[a-z0-9._/-]` becomes `-`, repeated `-` collapse, and leading or trailing `-` are dropped. An explicit `--serving-name` that is empty after that is rejected with `Invalid value for --serving-name: <value>` before any request. The confirmation summary shows `Model: <repo>`, `Serving name: <normalised>`, `GGUF file: <file>` when set, the GPU choice, `Context size: <tokens>` when set, and the region, serverless and idle-timeout values that were requested.
+
+If `--serverless` or `--idle-timeout` was requested and the create response does not show the requested `serverless_enabled` / `idle_timeout_seconds`, the plugin re-applies just those fields with the same `PATCH /v1/instances/<id>` request `/qdiv0:update` sends, without a second confirmation: you already confirmed them as part of the create. Success appends `Serverless applied (idle timeout <n> s).`; a failure appends `Warning: qdiv0 did not apply serverless; run /qdiv0:update <id> --serverless true --idle-timeout <n>.` and the created deployment id stays visible. Nothing is re-sent when neither was requested or the response already matches.
+
+Other options: `--name <n>`, `--serving-name <n>`, `--serverless`, `--idle-timeout <seconds>`, `--region <r>`, `--min-tflops <n>` and `--min-gpu-class <c>`. The tool takes `huggingface_repo_id` (required), `name`, `serving_name`, `gpu`, `gguf_file`, `context_size`, `max_price_per_hour_eur`, `serverless`, `idle_timeout_seconds`, `region`, `min_tflops` and `min_gpu_class`, meaning the same as the matching flags, plus `confirmed: true` after the user agreed.
 
 ## Tiers & Model Filtering
 

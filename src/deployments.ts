@@ -49,6 +49,7 @@ export interface Qdiv0GpuOffer {
 	provider_codename?: string;
 	capacity_tier?: string;
 	market_type?: string;
+	public_gpu_id?: string;
 	country?: string;
 }
 
@@ -146,9 +147,11 @@ export function formatGpusSummary(
 		`qdiv0 GPUs: showing ${shown.length} of ${sorted.length} (cheapest first)${catalogAgeSuffix(options.age)}`,
 	];
 	for (const gpu of shown) {
-		lines.push(
-			`${text(gpu.display_name)} x${displayNumber(gpu.gpu_count)} · ${displayNumber(gpu.vram_gb)} GB · ${formatPrice(gpu.price_per_hour_eur)} €/h · ${text(gpu.provider_codename)} · ${text(gpu.capacity_tier)} · ${text(gpu.market_type)}`,
-		);
+		let line = `${text(gpu.display_name)} x${displayNumber(gpu.gpu_count)} · ${displayNumber(gpu.vram_gb)} GB · ${formatPrice(gpu.price_per_hour_eur)} €/h · ${text(gpu.provider_codename)} · ${text(gpu.capacity_tier)} · ${text(gpu.market_type)}`;
+		if (typeof gpu.public_gpu_id === "string" && gpu.public_gpu_id.length > 0) {
+			line += ` · id=${gpu.public_gpu_id}`;
+		}
+		lines.push(line);
 	}
 	return lines.join("\n");
 }
