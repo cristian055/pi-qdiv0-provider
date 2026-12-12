@@ -1,0 +1,555 @@
+import { readFile, stat } from "node:fs/promises";
+import { basename, resolve } from "node:path";
+import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID, SNAPSHOT_CREDITS } from "./catalog.ts";
+import { errorText, type Qdiv0KeyContext } from "./http.ts";
+import { QDIV0_API_KEY_ENV, selectQdiv0ApiKey } from "./provider.ts";
+import type { Qdiv0ToolProperty, Qdiv0ToolResult } from "./tools.ts";
+
+export const DEFAULT_DOCUMENT_MODEL = "unlimited:qwen/qwen4-35b" as const;
+export const DEFAULT_DOCUMENT_PROMPT =
+	"Accurately extract and summarize the document's main content, structure, and key data or tables.";
+export const MAX_DOCUMENT_FILES = 10;
+export const MAX_DOCUMENT_TOTAL_BYTES = 50 * 1024 * 1024;
+export const DEFAULT_DOCUMENT_TIMEOUT_MS = 120_000;
+
+const RESPONSES_PATH = "/responses";
+const MAX_ERROR_DETAIL_CHARS = 200;
+const REDACTED = "[redacted]";
+
+const DOCUMENT_TOOL_DESCRIPTION =
+	"Read and analyze local documents (PDF, DOCX, PPTX, XLSX, CSV, and other supported document formats) via QDivZero's server-side extraction and inference. Accepts 1 to 10 files (max 50 MiB total decoded size) and defaults to unlimited:qwen/qwen4-35b (0 AI credits).";
+
+const DOCUMENT_PROMPT_SNIPPET =
+	"Read and analyze local documents (PDF, DOCX, PPTX, XLSX, CSV) via qdiv0";
+
+const DOCUMENT_PROMPT_GUIDELINES = [
+	"Use qdiv0_read_document when the user asks to read, inspect, extract, or summarize local PDF, DOCX, PPTX, XLSX, or CSV documents.",
+	"Pass 1 to 10 local file paths (max 50 MiB total) to qdiv0_read_document; it defaults to unlimited:qwen/qwen4-35b (0 AI credits).",
+];
+
+/** Pi validates tool parameters as JSON Schema; typebox is not a dependency of this package. */
+interface DocumentToolParameters {
+	type: "object";
+	properties: Record<string, Qdiv0ToolProperty>;
+	required: string[];
+	additionalProperties: false;
+}
+
+const DOCUMENT_PARAMETERS: DocumentToolParameters = {
+	type: "object",
+	properties: {
+		paths: {
+			type: "array",
+			items: { type: "string" },
+			minItems: 1,
+			maxItems: MAX_DOCUMENT_FILES,
+			description:
+				"One to ten local file paths to read (PDF, DOCX, PPTX, XLSX, CSV, etc.). Relative paths resolve against the current working directory. Total decoded size across all files must not exceed 50 MiB.",
+		},
+		prompt: {
+			type: "string",
+			description:
+				"Instruction or question about the document(s). Defaults to an accurate extraction and summary of the main content, structure, and key data or tables.",
+		},
+		model: {
+			type: "string",
+			description:
+				'qdiv0 model id to use for document analysis. Defaults to "unlimited:qwen/qwen4-35b" (0 AI credits).',
+		},
+	},
+	required: ["paths"],
+	additionalProperties: false,
+};
+
+export interface DocumentStatLike {
+	isDirectory(): boolean;
+	isFile(): boolean;
+	size: number;
+}
+
+export interface DocumentFsOps {
+	stat(path: string): Promise<DocumentStatLike>;
+	readFile(path: string): Promise<Buffer>;
+}
+
+const defaultFsOps: DocumentFsOps = {
+	stat: (filePath) => stat(filePath),
+	readFile: (filePath) => readFile(filePath),
+};
+
+export interface DocumentToolContext extends Qdiv0KeyContext {
+	cwd?: string;
+}
+
+export interface Qdiv0UsageRecord {
+	kind: string;
+	provider: string;
+	model: string;
+	usage: {
+		input: number;
+		output: number;
+		cacheRead: number;
+		cacheWrite: number;
+		reasoning?: number;
+		totalTokens: number;
+		cost: {
+			input: number;
+			output: number;
+			cacheRead: number;
+			cacheWrite: number;
+			total: number;
+		};
+	};
+	note?: string;
+}
+
+export interface DocumentToolDefinition {
+	name: string;
+	label: string;
+	description: string;
+	promptSnippet?: string;
+	promptGuidelines?: string[];
+	parameters: DocumentToolParameters;
+	execute(
+		toolCallId: string,
+		params: Record<string, unknown>,
+		signal: AbortSignal | undefined,
+		onUpdate: unknown,
+		ctx: DocumentToolContext,
+	): Promise<Qdiv0ToolResult>;
+}
+
+export interface DocumentToolOptions {
+	fetchImpl?: typeof fetch;
+	baseUrl?: string;
+	timeoutMs?: number;
+	signal?: AbortSignal;
+	fsOps?: DocumentFsOps;
+	appendUsage?: (record: Qdiv0UsageRecord) => void;
+}
+
+export interface DocumentReadResult {
+	ok: boolean;
+	text: string;
+}
+
+function scrubSecret(text: string, secret: string): string {
+	return secret.length > 0 ? text.split(secret).join(REDACTED) : text;
+}
+
+function formatMiB(bytes: number): string {
+	return (bytes / (1024 * 1024)).toFixed(2);
+}
+
+function errorCode(error: unknown): string | undefined {
+	if (error && typeof error === "object" && "code" in error) {
+		const code = (error as { code?: unknown }).code;
+		if (typeof code === "string") return code;
+	}
+	return undefined;
+}
+
+function formatFsError(rawPath: string, error: unknown): string {
+	const code = errorCode(error);
+	if (code === "ENOENT") return `File not found: ${rawPath}`;
+	if (code === "EACCES" || code === "EPERM") return `File is not readable: ${rawPath}`;
+	if (code === "EISDIR") return `Path is a directory, not a file: ${rawPath}`;
+	return `Could not read file ${rawPath}: ${errorText(error)}`;
+}
+
+interface ValidatedArgs {
+	paths: string[];
+	prompt: string;
+	model: string;
+}
+
+function validateArgs(params: Record<string, unknown>): ValidatedArgs | { error: string } {
+	const rawPaths = params.paths;
+	if (!Array.isArray(rawPaths) || rawPaths.length === 0) {
+		return {
+			error: `Invalid paths: provide a non-empty array of 1 to ${MAX_DOCUMENT_FILES} local file paths.`,
+		};
+	}
+	if (rawPaths.length > MAX_DOCUMENT_FILES) {
+		return {
+			error: `Too many files: received ${rawPaths.length}, maximum is ${MAX_DOCUMENT_FILES} files per request.`,
+		};
+	}
+
+	const paths: string[] = [];
+	for (let i = 0; i < rawPaths.length; i++) {
+		const entry = rawPaths[i];
+		if (typeof entry !== "string") {
+			return { error: `Invalid path at index ${i}: expected a non-empty string.` };
+		}
+		const trimmed = entry.trim();
+		const normalized = trimmed.startsWith("@") ? trimmed.slice(1).trim() : trimmed;
+		if (normalized.length === 0) {
+			return { error: `Invalid path at index ${i}: path must not be empty.` };
+		}
+		paths.push(normalized);
+	}
+
+	let prompt = DEFAULT_DOCUMENT_PROMPT;
+	if (params.prompt !== undefined) {
+		if (typeof params.prompt !== "string") {
+			return { error: "Invalid prompt: expected a string." };
+		}
+		const trimmedPrompt = params.prompt.trim();
+		if (trimmedPrompt.length > 0) prompt = trimmedPrompt;
+	}
+
+	let model: string = DEFAULT_DOCUMENT_MODEL;
+	if (params.model !== undefined) {
+		if (typeof params.model !== "string" || params.model.trim().length === 0) {
+			return { error: "Invalid model: expected a non-empty string." };
+		}
+		model = params.model.trim();
+	}
+
+	return { paths, prompt, model };
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+	return value !== null && typeof value === "object" && !Array.isArray(value)
+		? (value as Record<string, unknown>)
+		: undefined;
+}
+
+function finiteNumber(value: unknown): number | undefined {
+	return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function extractResponseText(payload: Record<string, unknown>): string {
+	if (typeof payload.output_text === "string" && payload.output_text.trim().length > 0) {
+		return payload.output_text;
+	}
+
+	const output = payload.output;
+	if (!Array.isArray(output)) return "";
+
+	const parts: string[] = [];
+	for (const item of output) {
+		const record = asRecord(item);
+		if (!record || record.type !== "message" || !Array.isArray(record.content)) continue;
+		for (const part of record.content) {
+			const contentPart = asRecord(part);
+			if (
+				contentPart &&
+				contentPart.type === "output_text" &&
+				typeof contentPart.text === "string" &&
+				contentPart.text.length > 0
+			) {
+				parts.push(contentPart.text);
+			}
+		}
+	}
+	return parts.join("\n");
+}
+
+function buildUsageRecord(
+	payload: Record<string, unknown>,
+	requestedModel: string,
+): Qdiv0UsageRecord | undefined {
+	const rawUsage = asRecord(payload.usage);
+	if (!rawUsage) return undefined;
+
+	const input = finiteNumber(rawUsage.input_tokens) ?? finiteNumber(rawUsage.prompt_tokens);
+	const output = finiteNumber(rawUsage.output_tokens) ?? finiteNumber(rawUsage.completion_tokens);
+	const total = finiteNumber(rawUsage.total_tokens);
+	if (input === undefined && output === undefined && total === undefined) return undefined;
+
+	const inputTokens = input ?? 0;
+	const outputTokens = output ?? 0;
+	const inputDetails = asRecord(rawUsage.input_tokens_details);
+	const outputDetails = asRecord(rawUsage.output_tokens_details);
+	const cacheRead = finiteNumber(inputDetails?.cached_tokens) ?? 0;
+	const cacheWrite = 0;
+	const reasoning = finiteNumber(outputDetails?.reasoning_tokens);
+	const totalTokens = total ?? inputTokens + outputTokens;
+
+	const responseModel =
+		typeof payload.model === "string" && payload.model.trim().length > 0
+			? payload.model.trim()
+			: requestedModel;
+	const creditInfo = responseModel.startsWith("unlimited:")
+		? undefined
+		: SNAPSHOT_CREDITS.get(responseModel);
+
+	const inputCost = creditInfo ? (inputTokens * creditInfo.input_per_million) / 1_000_000 : 0;
+	const outputCost = creditInfo ? (outputTokens * creditInfo.output_per_million) / 1_000_000 : 0;
+	const cacheReadCost =
+		creditInfo && typeof creditInfo.cached_input_per_million === "number"
+			? (cacheRead * creditInfo.cached_input_per_million) / 1_000_000
+			: 0;
+
+	return {
+		kind: "tool",
+		provider: QDIV0_PROVIDER_ID,
+		model: responseModel,
+		usage: {
+			input: inputTokens,
+			output: outputTokens,
+			cacheRead,
+			cacheWrite,
+			...(reasoning === undefined ? {} : { reasoning }),
+			totalTokens,
+			cost: {
+				input: inputCost,
+				output: outputCost,
+				cacheRead: cacheReadCost,
+				cacheWrite: 0,
+				total: inputCost + outputCost + cacheReadCost,
+			},
+		},
+		note: "qdiv0_read_document",
+	};
+}
+
+async function extractHttpErrorDetail(response: Response, apiKey: string): Promise<string> {
+	try {
+		const payload = asRecord(await response.json());
+		const nestedError = asRecord(payload?.error);
+		for (const candidate of [nestedError?.message, payload?.message, payload?.error]) {
+			if (typeof candidate === "string" && candidate.trim().length > 0) {
+				const clean = scrubSecret(candidate.trim().slice(0, MAX_ERROR_DETAIL_CHARS), apiKey);
+				return `: ${clean}`;
+			}
+		}
+	} catch {
+		// Non-JSON error body: fall back to status code alone.
+	}
+	return "";
+}
+
+function formatHttpError(status: number, detail: string): string {
+	if (status === 401 || status === 403) {
+		return `qdiv0 document request was rejected (HTTP ${status})${detail}. Check your qdiv0 API key with \`/login qdiv0\` or ${QDIV0_API_KEY_ENV}.`;
+	}
+	if (status === 413) {
+		return `qdiv0 document request was too large (HTTP 413)${detail}. Try fewer or smaller files.`;
+	}
+	if (status === 429) {
+		return `qdiv0 document request was rate-limited (HTTP 429)${detail}. Try again shortly.`;
+	}
+	if (status >= 500) {
+		return `qdiv0 document service error (HTTP ${status})${detail}.`;
+	}
+	return `qdiv0 document request returned HTTP ${status}${detail}.`;
+}
+
+/**
+ * Validates paths, enforces the 10-file / 50 MiB limits, base64-encodes the files, and calls
+ * `POST /v1/responses` with `store: false`. Never leaks the resolved API key.
+ */
+export async function qdiv0ReadDocumentResult(
+	params: Record<string, unknown>,
+	ctx: DocumentToolContext,
+	options: DocumentToolOptions = {},
+): Promise<DocumentReadResult> {
+	const validated = validateArgs(params);
+	if ("error" in validated) return { ok: false, text: validated.error };
+
+	const fsOps = options.fsOps ?? defaultFsOps;
+	const baseDir =
+		typeof ctx.cwd === "string" && ctx.cwd.trim().length > 0 ? ctx.cwd : process.cwd();
+
+	const resolvedFiles: Array<{ rawPath: string; resolvedPath: string; filename: string }> = [];
+	let totalStatBytes = 0;
+
+	for (const rawPath of validated.paths) {
+		const resolvedPath = resolve(baseDir, rawPath);
+		let info: DocumentStatLike;
+		try {
+			info = await fsOps.stat(resolvedPath);
+		} catch (error) {
+			return { ok: false, text: formatFsError(rawPath, error) };
+		}
+		if (info.isDirectory()) {
+			return { ok: false, text: `Path is a directory, not a file: ${rawPath}` };
+		}
+		if (!info.isFile()) {
+			return { ok: false, text: `Path is not a regular file: ${rawPath}` };
+		}
+		if (!Number.isFinite(info.size) || info.size <= 0) {
+			return { ok: false, text: `File is empty (0 bytes): ${rawPath}` };
+		}
+		totalStatBytes += info.size;
+		if (totalStatBytes > MAX_DOCUMENT_TOTAL_BYTES) {
+			const countLabel = validated.paths.length === 1 ? "file" : "files";
+			return {
+				ok: false,
+				text: `Total document size exceeds the 50 MiB limit (${formatMiB(totalStatBytes)} MiB across ${validated.paths.length} ${countLabel}).`,
+			};
+		}
+		resolvedFiles.push({
+			rawPath,
+			resolvedPath,
+			filename: basename(resolvedPath) || rawPath,
+		});
+	}
+
+	const stored = await ctx.modelRegistry.getApiKeyForProvider(QDIV0_PROVIDER_ID);
+	const selected = selectQdiv0ApiKey({
+		credential: stored ? { type: "api_key", key: stored } : undefined,
+		envKey: process.env[QDIV0_API_KEY_ENV],
+	});
+	if (!selected) {
+		return {
+			ok: false,
+			text: `No qdiv0 API key configured. Run \`/login qdiv0\` or set ${QDIV0_API_KEY_ENV}.`,
+		};
+	}
+
+	if (options.signal?.aborted) {
+		return { ok: false, text: "qdiv0 document request was cancelled." };
+	}
+
+	const encodedFiles: Array<{ filename: string; base64: string }> = [];
+	let totalReadBytes = 0;
+	for (const file of resolvedFiles) {
+		let data: Buffer;
+		try {
+			data = await fsOps.readFile(file.resolvedPath);
+		} catch (error) {
+			return { ok: false, text: formatFsError(file.rawPath, error) };
+		}
+		if (data.byteLength === 0) {
+			return { ok: false, text: `File is empty (0 bytes): ${file.rawPath}` };
+		}
+		totalReadBytes += data.byteLength;
+		if (totalReadBytes > MAX_DOCUMENT_TOTAL_BYTES) {
+			const countLabel = resolvedFiles.length === 1 ? "file" : "files";
+			return {
+				ok: false,
+				text: `Total document size exceeds the 50 MiB limit (${formatMiB(totalReadBytes)} MiB across ${resolvedFiles.length} ${countLabel}).`,
+			};
+		}
+		encodedFiles.push({ filename: file.filename, base64: data.toString("base64") });
+	}
+
+	const fetchFn = options.fetchImpl ?? globalThis.fetch;
+	const baseUrl = (options.baseUrl ?? QDIV0_BASE_URL).replace(/\/+$/, "");
+	const timeoutMs = options.timeoutMs ?? DEFAULT_DOCUMENT_TIMEOUT_MS;
+	const controller = new AbortController();
+	let timedOut = false;
+	const timer = setTimeout(() => {
+		timedOut = true;
+		controller.abort();
+	}, timeoutMs);
+	const onOuterAbort = () => controller.abort();
+	options.signal?.addEventListener("abort", onOuterAbort, { once: true });
+
+	try {
+		const requestBody = {
+			model: validated.model,
+			store: false,
+			input: [
+				{
+					role: "user",
+					content: [
+						...encodedFiles.map((file) => ({
+							type: "input_file",
+							filename: file.filename,
+							file_data: file.base64,
+						})),
+						{
+							type: "input_text",
+							text: validated.prompt,
+						},
+					],
+				},
+			],
+		};
+
+		const response = await fetchFn(`${baseUrl}${RESPONSES_PATH}`, {
+			method: "POST",
+			headers: {
+				Accept: "application/json",
+				"Content-Type": "application/json",
+				Authorization: `Bearer ${selected.apiKey}`,
+			},
+			body: JSON.stringify(requestBody),
+			signal: controller.signal,
+		});
+
+		if (!response.ok) {
+			const detail = await extractHttpErrorDetail(response, selected.apiKey);
+			return { ok: false, text: formatHttpError(response.status, detail) };
+		}
+
+		const raw = await response.text();
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(raw);
+		} catch {
+			return { ok: false, text: "qdiv0 document request returned an invalid payload." };
+		}
+		const payload = asRecord(parsed);
+		if (!payload) {
+			return { ok: false, text: "qdiv0 document request returned an invalid payload." };
+		}
+
+		if (typeof options.appendUsage === "function") {
+			const usageRecord = buildUsageRecord(payload, validated.model);
+			if (usageRecord) {
+				try {
+					options.appendUsage(usageRecord);
+				} catch {
+					// Usage reporting is optional and must not fail the document read.
+				}
+			}
+		}
+
+		const outputText = extractResponseText(payload);
+		if (outputText.trim().length === 0) {
+			return { ok: false, text: "qdiv0 document request returned an empty response." };
+		}
+
+		return { ok: true, text: scrubSecret(outputText, selected.apiKey) };
+	} catch (error) {
+		if (options.signal?.aborted) {
+			return { ok: false, text: "qdiv0 document request was cancelled." };
+		}
+		if (timedOut) {
+			const seconds = Math.max(1, Math.round(timeoutMs / 1000));
+			return { ok: false, text: `qdiv0 document request timed out after ${seconds}s.` };
+		}
+		return {
+			ok: false,
+			text: `Could not read document with qdiv0: ${scrubSecret(errorText(error), selected.apiKey)}`,
+		};
+	} finally {
+		clearTimeout(timer);
+		options.signal?.removeEventListener("abort", onOuterAbort);
+	}
+}
+
+export function registerDocumentTools(
+	pi: {
+		registerTool(tool: DocumentToolDefinition): void;
+		appendUsage?(record: Qdiv0UsageRecord): void;
+	},
+	options: DocumentToolOptions = {},
+): void {
+	const appendUsage =
+		options.appendUsage ??
+		(typeof pi.appendUsage === "function" ? pi.appendUsage.bind(pi) : undefined);
+
+	pi.registerTool({
+		name: "qdiv0_read_document",
+		label: "qdiv0 read document",
+		description: DOCUMENT_TOOL_DESCRIPTION,
+		promptSnippet: DOCUMENT_PROMPT_SNIPPET,
+		promptGuidelines: DOCUMENT_PROMPT_GUIDELINES,
+		parameters: DOCUMENT_PARAMETERS,
+		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+			const result = await qdiv0ReadDocumentResult(params, ctx, {
+				...options,
+				signal,
+				appendUsage,
+			});
+			return { content: [{ type: "text", text: result.text }], details: undefined };
+		},
+	});
+}

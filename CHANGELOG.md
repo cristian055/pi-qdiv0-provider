@@ -4,6 +4,13 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-12
+
+### Added
+
+- `qdiv0_read_document` agent tool for reading and analyzing local documents (PDF, DOCX, PPTX, XLSX, CSV, and other supported formats) via `POST /v1/responses` with `store: false`, defaulting to `unlimited:qwen/qwen4-35b` (0 AI credits).
+- Client-side validation for 1–10 files, 50 MiB total decoded size limit, empty/missing/directory/unreadable file checks, and Pi 1.10.0 `promptSnippet` / `promptGuidelines` metadata plus defensive `pi.appendUsage` reporting.
+
 ## [0.6.0] - 2026-12-12
 
 ### Added

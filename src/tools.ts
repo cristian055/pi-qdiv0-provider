@@ -12,9 +12,17 @@ const GPUS_DESCRIPTION =
 	"List the qdiv0 GPU catalog with prices, cheapest first (read-only). The catalog may be served from a cache kept for up to 10 minutes; pass refresh: true to download it again.";
 
 /** Pi validates tool parameters as JSON Schema; typebox is not a dependency of this package. */
+export interface Qdiv0ToolProperty {
+	type: string;
+	description: string;
+	items?: { type: string };
+	minItems?: number;
+	maxItems?: number;
+}
+
 interface ToolParameters {
 	type: "object";
-	properties: Record<string, { type: string; description: string }>;
+	properties: Record<string, Qdiv0ToolProperty>;
 	additionalProperties: false;
 }
 
@@ -63,6 +71,8 @@ export interface Qdiv0ToolDefinition {
 	name: string;
 	label: string;
 	description: string;
+	promptSnippet?: string;
+	promptGuidelines?: string[];
 	parameters: ToolParameters;
 	execute(
 		toolCallId: string,

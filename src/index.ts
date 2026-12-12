@@ -1,6 +1,7 @@
 import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID } from "./catalog.ts";
 import { registerCreditsCommand, type CreditsContext } from "./credits.ts";
 import { registerDeploymentsCommands } from "./deployments.ts";
+import { registerDocumentTools, type Qdiv0UsageRecord } from "./documents.ts";
 import { qdiv0ActiveAccount, registerAccountsCommands, registerAccountsTools } from "./accounts.ts";
 import { registerApiKeysCommands, registerApiKeysTools } from "./api-keys.ts";
 import { registerBillingCommands, registerBillingTools } from "./billing.ts";
@@ -31,6 +32,7 @@ export interface ExtensionAPI {
 		},
 	): void;
 	registerTool?(tool: Qdiv0ToolDefinition): void;
+	appendUsage?(record: Qdiv0UsageRecord): void;
 }
 
 export interface ExtensionDeps {
@@ -62,9 +64,13 @@ export default async function qdiv0ProviderExtension(
 	}
 
 	if (typeof pi.registerTool === "function") {
-		const toolPi = { registerTool: pi.registerTool.bind(pi) };
+		const toolPi = {
+			registerTool: pi.registerTool.bind(pi),
+			appendUsage: typeof pi.appendUsage === "function" ? pi.appendUsage.bind(pi) : undefined,
+		};
 		const opts = { fetchImpl: deps.fetchImpl, accountId };
 		registerDeploymentsTools(toolPi, { fetchImpl: deps.fetchImpl, accountId });
+		registerDocumentTools(toolPi, { fetchImpl: deps.fetchImpl });
 		registerAccountsTools(toolPi, opts);
 		registerModelsTools(toolPi, opts);
 		registerServingTools(toolPi, opts);
