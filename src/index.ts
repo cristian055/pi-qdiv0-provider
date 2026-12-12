@@ -13,6 +13,7 @@ import { registerModelsCommands, registerModelsTools } from "./models.ts";
 import { registerScaleCommands, registerScaleTools } from "./scale.ts";
 import { registerServingCommands, registerServingTools } from "./serving.ts";
 import { registerWaitCommands, registerWaitTools } from "./wait.ts";
+import { registerWebSearchTools } from "./web-search.ts";
 import { registerDeploymentsTools, type Qdiv0ToolDefinition } from "./tools.ts";
 import {
 	QDIV0_API_KEY_ENV,
@@ -82,6 +83,7 @@ export default async function qdiv0ProviderExtension(
 		registerScaleTools(toolPi, opts);
 		registerApiKeysTools(toolPi, opts);
 		registerWaitTools(toolPi, opts);
+		registerWebSearchTools(toolPi, { fetchImpl: deps.fetchImpl });
 	}
 
 	const buildProvider = deps.createProvider ?? (() => createQdiv0Provider());

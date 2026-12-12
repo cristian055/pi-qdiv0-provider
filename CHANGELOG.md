@@ -10,6 +10,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - `qdiv0_read_document` agent tool for reading and analyzing local documents (PDF, DOCX, PPTX, XLSX, CSV, and other supported formats) via `POST /v1/responses` with `store: false`, defaulting to `unlimited:qwen/qwen4-35b` (0 AI credits).
 - Client-side validation for 1–10 files, 50 MiB total decoded size limit, empty/missing/directory/unreadable file checks, and Pi 1.10.0 `promptSnippet` / `promptGuidelines` metadata plus defensive `pi.appendUsage` reporting.
+- `qdiv0_web_search` agent tool backed by `POST /v1/responses` (`tools: [{ type: "web_search" }]`, `store: false`), defaulting to the 0-credit `unlimited:qwen/qwen4-35b` model with optional `model` override.
+- Pi 1.10.0 tool metadata on `qdiv0_web_search` (`executionMode: "sequential"`), key resolution matching chat and `/qdiv0:credits` (works with both `tk_` and `uk_` keys), and clean handling of timeouts, aborts, HTTP 429 `Retry-After`, auth/server errors, and secret redaction.
 
 ## [0.6.0] - 2026-12-12
 

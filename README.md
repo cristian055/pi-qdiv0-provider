@@ -40,7 +40,8 @@ Neither key is ever logged, printed, or sent anywhere except as the `Authorizati
 
 ## Commands
 
-Everything except `/qdiv0:credits`, `/qdiv0:pricing`, `qdiv0_read_document` and chat needs a personal `uk_` key (`tk_` keys get HTTP 401). Every read command accepts `--json`; every read tool (except `qdiv0_read_document`) accepts `json: true`.
+Everything except `/qdiv0:credits`, `/qdiv0:pricing`, `qdiv0_read_document`, `qdiv0_web_search` and chat needs a personal `uk_` key (`tk_` keys get HTTP 401). Every read command accepts `--json`; every read tool (except `qdiv0_read_document` and `qdiv0_web_search`) accepts `json: true`.
+Everything except `/qdiv0:credits`, `/qdiv0:pricing`, `qdiv0_web_search` and chat needs a personal `uk_` key (`tk_` keys get HTTP 401). Every read command accepts `--json`; every read tool accepts `json: true`.
 
 | Command | Agent tool | What it does |
 | --- | --- | --- |
@@ -69,6 +70,7 @@ Everything except `/qdiv0:credits`, `/qdiv0:pricing`, `qdiv0_read_document` and 
 | `/qdiv0:key-create` | `qdiv0_key_create` | Create an API key (confirmed). |
 | `/qdiv0:key-revoke <id>` | `qdiv0_key_revoke` | Revoke an API key (confirmed). |
 | `/qdiv0:wait <id> [--for running\|stopped]` | `qdiv0_wait` | Poll until the state is reached, failed or timed out. |
+| - | `qdiv0_web_search` | Search the web via `/v1/responses` (default 0-credit model `unlimited:qwen/qwen4-35b`, sequential). |
 
 ### Confirmation
 
@@ -134,6 +136,14 @@ On Pi builds that support `pi.registerTool`, the plugin registers `qdiv0_read_do
 - `model` (optional) — qdiv0 model id; defaults to `unlimited:qwen/qwen4-35b` (0 AI credits).
 
 Authentication uses the same key resolution order as chat and `/qdiv0:credits` (stored Pi credential for `qdiv0` first, then `QDIV0_API_KEY`) and works with both account (`tk_`) and personal (`uk_`) keys. When Pi exposes `pi.appendUsage` and the response includes token usage, the tool reports it defensively without failing older Pi builds.
+## Web search (`qdiv0_web_search`)
+
+`qdiv0_web_search` searches the web through `POST /v1/responses` with `tools: [{ type: "web_search" }]` and `store: false` (zero-logs compatible), returning a sourced summary with URLs. It runs with Pi's `executionMode: "sequential"` so concurrent search bursts do not degrade the backend.
+
+- `query` (required, non-empty string) — search query or web research question.
+- `model` (optional string) — qdiv0 model id to run the search with; defaults to `unlimited:qwen/qwen4-35b` (0 AI credits).
+
+It resolves the API key in the same order as chat and `/qdiv0:credits` (stored Pi credential for `qdiv0` first, then `QDIV0_API_KEY`) and works with both `tk_` account keys and `uk_` personal keys. The API key is never logged or returned in results or error messages.
 
 ## Creating a deployment
 
