@@ -73,6 +73,7 @@ export interface Qdiv0ToolDefinition {
 	description: string;
 	promptSnippet?: string;
 	promptGuidelines?: string[];
+	executionMode?: "parallel" | "sequential";
 	parameters: ToolParameters;
 	execute(
 		toolCallId: string,
