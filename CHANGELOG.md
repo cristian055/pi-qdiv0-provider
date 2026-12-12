@@ -4,6 +4,17 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-12
+
+### Added
+
+- `subscription:openai/gpt-6.2-sol`, `subscription:openai/gpt-6.2-astra` and `subscription:thinkingmachines/inkling-2-small` in the bundled offline snapshot, with their AI-credit prices.
+- Pi 1.10.0 `label` and `rank` metadata on every mapped model: `unlimited:` models are labeled `unlimited` with rank `0` and `subscription:` models are labeled `subscription` with rank `1`, so `/model`, `/scoped-models`, `--list-models` and a fuzzy `--model` match put the 0-credit models first among similar matches.
+
+### Changed
+
+- The bundled snapshot follows the live `/v1/models` catalog: `unlimited:qwen/qwen-3.8-27b` and `unlimited:qwen/qwen4-35b` now have a 262144-token context (`qwen3.6-35b` keeps 256000), and all four `unlimited:` entries report the `vision` capability. The explicit image-input override stays as a fallback for catalogs that omit it.
+
 ## [0.5.0] - 2026-12-07
 
 ### Added

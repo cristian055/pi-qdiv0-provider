@@ -5,6 +5,8 @@ import {
 	DEFAULT_MAX_TOKENS,
 	QDIV0_BASE_URL,
 	QDIV0_PROVIDER_ID,
+	SNAPSHOT_CREDITS,
+	deriveModelName,
 	loadCatalog,
 	mapToPiModel,
 } from "../src/catalog.ts";
@@ -262,5 +264,89 @@ describe("qdiv0 catalog", () => {
 			capabilities: ["completion"],
 		});
 		assert.equal(subscription.thinkingLevelMap, undefined);
+	});
+
+	it("sets tier label and rank: unlimited: models rank 0 ahead of subscription: rank 1", () => {
+		for (const id of [
+			"unlimited:qwen/qwen-3.8-27b",
+			"unlimited:qwen/qwen3.6-35b",
+			"unlimited:qwen/qwen4-35b",
+			"unlimited:fusion",
+		]) {
+			const model = mapToPiModel({ id, context_length: 262144, capabilities: ["completion", "tools", "vision"] });
+			assert.equal(model.label, "unlimited", `${id} label`);
+			assert.equal(model.rank, 0, `${id} rank`);
+		}
+
+		for (const id of [
+			"subscription:z.ai/glm-5.3-flash",
+			"subscription:openai/gpt-6.2-sol",
+			"subscription:openai/gpt-6.2-astra",
+			"subscription:thinkingmachines/inkling-2-small",
+		]) {
+			const model = mapToPiModel({ id, context_length: 1050000, capabilities: ["completion", "tools", "vision"] });
+			assert.equal(model.label, "subscription", `${id} label`);
+			assert.equal(model.rank, 1, `${id} rank`);
+		}
+
+		assert.equal(deriveModelName("unlimited:fusion"), "fusion", "a model without a vendor prefix keeps its bare name");
+	});
+
+	it("includes the new live models in the offline snapshot with exact prices and context windows", () => {
+		const sol = mapToPiModel(
+			{ id: "subscription:openai/gpt-6.2-sol", context_length: 1050000, capabilities: ["completion", "tools", "vision"] },
+			SNAPSHOT_CREDITS.get("subscription:openai/gpt-6.2-sol"),
+		);
+		assert.equal(sol.name, "GPT-6.2 Sol");
+		assert.equal(sol.contextWindow, 1050000);
+		assert.deepEqual(sol.cost, { input: 1840, output: 9200, cacheRead: 92, cacheWrite: 0 });
+
+		const astra = mapToPiModel(
+			{ id: "subscription:openai/gpt-6.2-astra", context_length: 1050000, capabilities: ["completion", "tools", "vision"] },
+			SNAPSHOT_CREDITS.get("subscription:openai/gpt-6.2-astra"),
+		);
+		assert.equal(astra.name, "GPT-6.2 Astra");
+		assert.equal(astra.contextWindow, 1050000);
+		assert.deepEqual(astra.cost, { input: 7360, output: 36800, cacheRead: 368, cacheWrite: 0 });
+
+		const inkling = mapToPiModel(
+			{ id: "subscription:thinkingmachines/inkling-2-small", context_length: 1048576, capabilities: ["completion", "tools", "vision"] },
+			SNAPSHOT_CREDITS.get("subscription:thinkingmachines/inkling-2-small"),
+		);
+		assert.equal(inkling.name, "Inkling 2 Small");
+		assert.equal(inkling.contextWindow, 1048576);
+		assert.deepEqual(inkling.cost, { input: 276, output: 920, cacheRead: 92, cacheWrite: 0 });
+	});
+
+	it("maps the bundled snapshot with the new models, updated qwen context windows, and tier ordering", async () => {
+		const mockFetch: typeof fetch = async () => {
+			throw new Error("network down");
+		};
+
+		const result = await loadCatalog({ apiKey: "test-key-redacted", fetch: mockFetch });
+		assert.equal(result.source, "snapshot");
+
+		const ids = result.models.map((m) => m.id);
+		for (const id of [
+			"subscription:openai/gpt-6.2-sol",
+			"subscription:openai/gpt-6.2-astra",
+			"subscription:thinkingmachines/inkling-2-small",
+		]) {
+			assert.ok(ids.includes(id), `${id} missing from snapshot catalog`);
+		}
+		assert.equal(new Set(ids).size, ids.length, "snapshot catalog must not list a model twice");
+
+		const contextWindowOf = (id: string) => result.models.find((m) => m.id === id)?.contextWindow;
+		assert.equal(contextWindowOf("unlimited:qwen/qwen-3.8-27b"), 262144);
+		assert.equal(contextWindowOf("unlimited:qwen/qwen4-35b"), 262144);
+		assert.equal(contextWindowOf("unlimited:qwen/qwen3.6-35b"), 256000);
+
+		const unlimitedRanks = result.models.filter((m) => m.id.startsWith("unlimited:")).map((m) => m.rank);
+		const subscriptionRanks = result.models.filter((m) => m.id.startsWith("subscription:")).map((m) => m.rank);
+		assert.ok(unlimitedRanks.length > 0 && subscriptionRanks.length > 0);
+		assert.ok(
+			Math.max(...unlimitedRanks) < Math.min(...subscriptionRanks),
+			"every unlimited: model must rank ahead of every subscription: model",
+		);
 	});
 });
