@@ -40,11 +40,12 @@ Neither key is ever logged, printed, or sent anywhere except as the `Authorizati
 
 ## Commands
 
-Everything except `/qdiv0:credits`, `/qdiv0:pricing` and chat needs a personal `uk_` key (`tk_` keys get HTTP 401). Every read command accepts `--json`; every read tool accepts `json: true`.
+Everything except `/qdiv0:credits`, `/qdiv0:pricing`, `qdiv0_read_document` and chat needs a personal `uk_` key (`tk_` keys get HTTP 401). Every read command accepts `--json`; every read tool (except `qdiv0_read_document`) accepts `json: true`.
 
 | Command | Agent tool | What it does |
 | --- | --- | --- |
 | `/qdiv0:credits` | - | AI-credit balance. |
+| - | `qdiv0_read_document` | Read and analyze local documents (PDF, DOCX, PPTX, XLSX, CSV) via `/v1/responses`. |
 | `/qdiv0:me` | `qdiv0_me` | Current user. |
 | `/qdiv0:accounts` | `qdiv0_accounts` | List accounts. |
 | `/qdiv0:account-use <id>` | - | Select the account sent as `X-Account-Id` (in memory only). |
@@ -123,6 +124,16 @@ The same listings are available to the agent as two read-only tools, so it can c
 - `qdiv0_gpus` — optional parameters `tier` (string), `minVram` (number), `limit` (integer) and `refresh` (boolean), meaning exactly what `--tier`, `--min-vram`, `--limit` and `--refresh` mean for the command, clamped and validated the same way. It shares the command's in-memory catalog cache, so the returned text may say `· cached <n> min ago` when the catalog it shows is up to 10 minutes old; `refresh: true` downloads it again.
 
 Both tools resolve the key exactly like the commands and return the command's text verbatim, including the missing-key warning, the personal-key 401/403 message, an invalid-value warning and fetch errors. Tool results contain the same information as a notification, so they never include the key or its hash.
+
+## Reading documents (`qdiv0_read_document`)
+
+On Pi builds that support `pi.registerTool`, the plugin registers `qdiv0_read_document` to read and analyze local documents (PDF, DOCX, PPTX, XLSX, CSV, and other supported document formats) through QDivZero's server-side extraction (`POST /v1/responses` with `store: false`):
+
+- `paths` (required) — 1 to 10 local file paths (relative paths resolve against the current working directory; leading `@` prefixes are normalized). Total decoded size across all files in one call is capped client-side at 50 MiB, and missing, empty, unreadable, or directory paths are rejected before any request is sent.
+- `prompt` (optional) — instruction or question about the document(s); defaults to an accurate extraction and summary of the main content, structure, and key data or tables.
+- `model` (optional) — qdiv0 model id; defaults to `unlimited:qwen/qwen4-35b` (0 AI credits).
+
+Authentication uses the same key resolution order as chat and `/qdiv0:credits` (stored Pi credential for `qdiv0` first, then `QDIV0_API_KEY`) and works with both account (`tk_`) and personal (`uk_`) keys. When Pi exposes `pi.appendUsage` and the response includes token usage, the tool reports it defensively without failing older Pi builds.
 
 ## Creating a deployment
 
