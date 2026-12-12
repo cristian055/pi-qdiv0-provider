@@ -150,9 +150,17 @@ Other options: `--name <n>`, `--serving-name <n>`, `--serverless`, `--idle-timeo
 - **Included:** `unlimited:` and `subscription:` chat models (models with `completion` capability). Note: `qdiv0` `unlimited:` models reject `reasoning_effort` `"medium"` / `"minimal"`, so the plugin maps Pi thinking levels to accepted values (`none`, `low`, `high`).
 - **Excluded:** `public:` models and non-chat models (e.g., embeddings, audio transcription, decision models).
 
+### Model labels & ranking (Pi 1.10.0+)
+
+Every mapped model carries the Pi 1.10.0 `label` and `rank` metadata:
+
+- `unlimited:` models are labeled `unlimited` with `rank: 0`; `subscription:` models are labeled `subscription` with `rank: 1`.
+- `/model`, `/scoped-models`, and `--list-models` show the tier label next to the model ID, and model search matches it.
+- A lower `rank` sorts first among similar matches, so `--list-models` lists `unlimited:` (0-credit) models ahead of `subscription:` models, and a fuzzy `--model` pattern that matches several of them picks the `unlimited:` one first.
+
 ### Fusion
 
-`unlimited:fusion` (shown as `Fusion`, 262144-token context, based on Qwen4 35B-A3B) is included in Unlimited Basic and Pro under fair use, and the plugin enables image input for it even though `/v1/models` does not report the `vision` capability. Pi shows it with cost `0`, but that only covers Fusion itself: every consultation it makes to a paid `subscription:` specialist model is billed in AI credits at that model's rate, and Pi cannot know in advance whether a request will trigger one. You can ask Fusion to use only included models if you want to stay inside the subscription. While it consults a specialist the stream stays open but pauses, so a pause longer than Pi's HTTP idle timeout aborts the response: the default is `300000` ms (5 minutes) and `httpIdleTimeoutMs` in Pi's `settings.json` (`~/.pi/agent/settings.json`, project settings override it) raises or disables it — for example `{ "httpIdleTimeoutMs": 900000 }` for 15 minutes, or `"disabled"` (or `0`) to turn it off; `retry.provider.timeoutMs` defaults to the same value. See "Network and retries" in Pi's `docs/settings.md`.
+`unlimited:fusion` (shown as `Fusion`, 262144-token context, based on Qwen4 35B-A3B) is included in Unlimited Basic and Pro under fair use, and the plugin enables image input for it: the bundled snapshot records the `vision` capability that live `/v1/models` reports, and an explicit override keeps image input on if a catalog omits it again. Pi shows it with cost `0`, but that only covers Fusion itself: every consultation it makes to a paid `subscription:` specialist model is billed in AI credits at that model's rate, and Pi cannot know in advance whether a request will trigger one. You can ask Fusion to use only included models if you want to stay inside the subscription. While it consults a specialist the stream stays open but pauses, so a pause longer than Pi's HTTP idle timeout aborts the response: the default is `300000` ms (5 minutes) and `httpIdleTimeoutMs` in Pi's `settings.json` (`~/.pi/agent/settings.json`, project settings override it) raises or disables it — for example `{ "httpIdleTimeoutMs": 900000 }` for 15 minutes, or `"disabled"` (or `0`) to turn it off; `retry.provider.timeoutMs` defaults to the same value. See "Network and retries" in Pi's `docs/settings.md`.
 
 ## Costs (AI Credits)
 
@@ -164,6 +172,8 @@ Pi's UI displays model costs with a `$` prefix, but for `qdiv0` these numbers re
 ## Offline Fallback
 
 A bundled snapshot of usable chat models and credit prices is available synchronously at startup so Pi works offline. When network access is available, `refreshModels` fetches the live `/v1/models` and `/v1/billing/subscriptions/credits` endpoints and falls back to the bundled snapshot if either request fails.
+
+The snapshot mirrors the captured live catalog: `unlimited:qwen/qwen-3.8-27b`, `unlimited:qwen/qwen3.6-35b`, `unlimited:qwen/qwen4-35b`, `unlimited:fusion`, plus the `subscription:` chat models including `gpt-6.1-sol`/`terra`/`astra`/`luna`, `gpt-6.2-sol`/`astra`, `kimi-k3`/`k3.1-pro`, GLM 5.3 / 5.3 Flash, DeepSeek V4/V4.1 variants, `ergo-1.0`, and `inkling-2-small`. All four `unlimited:` entries report the `vision` capability, matching live `/v1/models`; `qwen-3.8-27b`, `qwen4-35b`, and `fusion` carry `context_length: 262144`, while `qwen3.6-35b` has `context_length: 256000`.
 
 ## Contributing
 

@@ -190,6 +190,48 @@ describe("qdiv0 provider", () => {
 		assert.equal(fusion.contextWindow, 262144);
 	});
 
+	it("carries Pi 1.10.0 tier label and rank on native and legacy registration models", async () => {
+		const fakeApi = {
+			stream: () => ({}) as never,
+			streamSimple: () => ({}) as never,
+		};
+
+		// Native provider path
+		const provider = await createQdiv0Provider({ resolveApi: async () => fakeApi });
+		const nativeModels = provider.getModels();
+		const nativeFind = (id: string) => {
+			const hit = nativeModels.find((m) => m.id === id);
+			if (!hit) throw new Error(`${id} missing from native provider models`);
+			return hit;
+		};
+		const nativeUnlimited = nativeFind("unlimited:fusion");
+		assert.equal(nativeUnlimited.label, "unlimited");
+		assert.equal(nativeUnlimited.rank, 0);
+		const nativeSubscription = nativeFind("subscription:openai/gpt-6.2-sol");
+		assert.equal(nativeSubscription.label, "subscription");
+		assert.equal(nativeSubscription.rank, 1);
+
+		// Legacy ProviderConfig fallback path shares the same model metadata
+		const registered: unknown[] = [];
+		const origWarn = console.warn;
+		console.warn = () => {};
+		try {
+			await qdiv0Extension({ registerProvider: (...args: unknown[]) => registered.push(args) } as never, {
+				createProvider: async () => {
+					throw new Error("pi-ai not available");
+				},
+			});
+		} finally {
+			console.warn = origWarn;
+		}
+		assert.equal(registered.length, 1);
+		const [, legacyConfig] = registered[0] as [string, { models: { id: string; label: string; rank: number }[] }];
+		const legacyFusion = legacyConfig.models.find((m) => m.id === "unlimited:fusion");
+		if (!legacyFusion) throw new Error("unlimited:fusion missing from legacy config models");
+		assert.equal(legacyFusion.label, "unlimited");
+		assert.equal(legacyFusion.rank, 0);
+	});
+
 	it("resolves auth in order: stored credential first, then QDIV0_API_KEY via ctx.env, else undefined", async () => {
 		const storedKey = "qdiv0-stored-secret-999";
 		const envKey = "qdiv0-env-secret-888";

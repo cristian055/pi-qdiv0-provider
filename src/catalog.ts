@@ -5,6 +5,7 @@ import {
 	type Qdiv0ModelEntry,
 } from "./snapshot.ts";
 
+export { SNAPSHOT_CREDITS };
 export type { Qdiv0CreditEntry, Qdiv0ModelEntry };
 
 export const QDIV0_PROVIDER_ID = "qdiv0" as const;
@@ -13,10 +14,13 @@ export const DEFAULT_CONTEXT_WINDOW = 131072;
 export const DEFAULT_MAX_TOKENS = 16384;
 
 /**
- * qdiv0 ids that accept image input even though `/v1/models` does not report the
+ * qdiv0 ids that accept image input even if `/v1/models` does not report the
  * `vision` capability for them (verified against the captured catalog fixture and
  * live probes, including an image round-trip for `unlimited:fusion`).
- * Capability-derived `vision` still applies to every other model.
+ * Live `/v1/models` now reports `vision` on the `unlimited:` entries and the
+ * bundled snapshot mirrors that, so this list is a defensive fallback for catalogs
+ * that omit the capability again. Capability-derived `vision` still applies to
+ * every other model.
  */
 const VISION_OVERRIDE_IDS = new Set<string>([
 	"unlimited:qwen/qwen4-35b",
@@ -39,6 +43,14 @@ export interface Qdiv0PiModel {
 		cacheWrite: number;
 	};
 	reasoning: boolean;
+	/** Short note shown next to the model in `/model`, `/scoped-models`, and search (Pi 1.10.0). */
+	label: string;
+	/**
+	 * Place among similar matches in model lists and fuzzy lookups (Pi 1.10.0).
+	 * Lower sorts first, one scale across all providers: `unlimited:` (0-credit)
+	 * models rank 0 so they win, `subscription:` models rank 1.
+	 */
+	rank: number;
 	thinkingLevelMap?: Record<"off" | "minimal" | "low" | "medium" | "high" | "xhigh", "none" | "low" | "high">;
 	contextWindow: number;
 	maxTokens: number;
@@ -100,6 +112,8 @@ export function mapToPiModel(
 	return {
 		id: entry.id,
 		name: resolvedCredit?.name ?? deriveModelName(entry.id),
+		label: isUnlimited ? "unlimited" : "subscription",
+		rank: isUnlimited ? 0 : 1,
 		api: "openai-completions",
 		provider: QDIV0_PROVIDER_ID,
 		baseUrl: QDIV0_BASE_URL,
