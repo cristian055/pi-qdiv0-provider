@@ -4,6 +4,12 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-13
+
+### Added
+
+- Mid-session system notes are sent as marked user messages (`[System note]`) instead of system messages, so the qdiv0 prompt cache survives the turn that adds a note. The leading system prompt is untouched, the transcript order is preserved, and tool changes stay on their content-free system message. Applied to every qdiv0 model, because the gateway itself moves mid-conversation system messages to the start for at least some models (the Qwen family, per the gateway owner, 2026-12-13), and a user message never depends on where the gateway places a system message.
+
 ## [0.7.0] - 2026-12-12
 
 ### Added
