@@ -190,6 +190,10 @@ Pi's UI displays model costs with a `$` prefix, but for `qdiv0` these numbers re
 - `unlimited:` models have cost `0`.
 - `subscription:` models map `input_per_million`, `output_per_million`, and `cached_input_per_million` (defaulting to `0` when absent).
 
+### Prompt cache and mid-session system notes
+
+qdiv0 caches prompt prefixes automatically and bills cached input at the `cached_input_per_million` rate. When Pi adds a `system` message mid-session (a prompt amendment or a tool change), the plugin rewrites it before it reaches pi-ai: every system message after the first non-system message becomes its own user message marked `[System note]`, at the same position, while the leading system prompt (safety rules, tools) stays untouched. An in-place or merged system message is treated as part of the head by the measured qdiv0 models, so both shapes rewrite the request prefix that the cache keys on and the note turn loses the whole conversation cache; sending the note as a user message keeps that prefix stable (measured on 2026-12-13: glm-5.3-flash and deepseek-v4.1-flash kept full cache hits on the note turn through the plugin's real request path). The rewrite is deliberately universal: the gateway itself moves mid-conversation system messages to the start for at least some models (the Qwen family, per the gateway owner, 2026-12-13) for chat-template compatibility, so a user message is used because it never depends on where the gateway places a system message. qdiv0 now returns `usage.prompt_tokens_details.cached_tokens`, which pi-ai maps to cache reads without extra plugin code.
+
 ## Offline Fallback
 
 A bundled snapshot of usable chat models and credit prices is available synchronously at startup so Pi works offline. When network access is available, `refreshModels` fetches the live `/v1/models` and `/v1/billing/subscriptions/credits` endpoints and falls back to the bundled snapshot if either request fails.
