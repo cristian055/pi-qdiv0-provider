@@ -10,7 +10,15 @@ Pi package that registers the `qdiv0` OpenAI-compatible provider (`https://api.q
 
 ## Installation
 
-Install directly from GitHub:
+Install from npm:
+
+```bash
+pi install npm:pi-qdiv0-provider
+```
+
+Run `pi update --extensions` to pull updates.
+
+Alternatively, install directly from GitHub:
 
 ```bash
 pi install git:github.com/cristian055/pi-qdiv0-provider
