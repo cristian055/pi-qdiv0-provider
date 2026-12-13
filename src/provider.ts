@@ -10,6 +10,11 @@ import {
 	type Qdiv0PiModel,
 } from "./catalog.ts";
 import { SNAPSHOT_CREDITS, SNAPSHOT_MODELS } from "./snapshot.ts";
+import {
+	rewriteMidSessionSystemMessages,
+	rewritesMidSessionSystemMessages,
+	type ContextLike,
+} from "./system-notes.ts";
 
 export const QDIV0_API_KEY_ENV = "QDIV0_API_KEY" as const;
 export const QDIV0_USER_API_KEY_ENV = "QDIV0_USER_API_KEY" as const;
@@ -416,8 +421,21 @@ export async function createQdiv0Provider(
 				},
 			});
 		},
-		stream: (model, context, streamOptions) => api.stream(model, context, streamOptions),
+		stream: (model, context, streamOptions) =>
+			api.stream(
+						model,
+						rewritesMidSessionSystemMessages((model as { id?: string }).id ?? "")
+								? rewriteMidSessionSystemMessages(context as ContextLike & Record<string, unknown>)
+								: context,
+						streamOptions,
+			),
 		streamSimple: (model, context, streamOptions) =>
-			api.streamSimple(model, context, streamOptions),
+			api.streamSimple(
+						model,
+						rewritesMidSessionSystemMessages((model as { id?: string }).id ?? "")
+								? rewriteMidSessionSystemMessages(context as ContextLike & Record<string, unknown>)
+								: context,
+						streamOptions,
+			),
 	};
 }
