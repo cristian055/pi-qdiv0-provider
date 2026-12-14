@@ -12,6 +12,7 @@ import {
 	readQdiv0StoredCredential,
 	readStoredCredentialFile,
 	resolveQdiv0ApiKey,
+	resolveOpenAICompletionsApiFrom,
 	type CodingAgentLoader,
 	type StoredCredentialReader,
 } from "../src/provider.ts";
@@ -1370,7 +1371,7 @@ describe("qdiv0 provider", () => {
 				},
 			);
 
-			for (const line of logs) {
+		for (const line of logs) {
 				assert.ok(!line.includes(secret), "secret must not appear in console output");
 				assert.ok(
 					!line.includes(personalSecret),
@@ -1384,5 +1385,241 @@ describe("qdiv0 provider", () => {
 			console.warn = origWarn;
 			console.error = origError;
 		}
+	});
+
+	// --- T1: deterministic request payload (sanitizer wiring) ---
+
+	it("stream hands the api an onPayload hook that sanitizes every payload it sends", async () => {
+		const captured: Array<Record<string, unknown>> = [];
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: (_model: unknown, _context: unknown, options?: unknown) => {
+					captured.push(options as Record<string, unknown>);
+					return {} as never;
+				},
+				streamSimple: () => ({}) as never,
+			}),
+		});
+
+		provider.stream({ id: "unlimited:fusion" }, { messages: [] }, { maxTokens: 99 });
+		assert.equal(captured.length, 1);
+		assert.equal(typeof captured[0]!.onPayload, "function", "the api must receive an onPayload hook");
+		assert.equal(captured[0]!.maxTokens, 99, "other options must pass through untouched");
+
+		const sanitized = (await (captured[0]!.onPayload as (p: unknown) => Promise<unknown>)({
+			store: true,
+			stream_options: { include_usage: true },
+			tools: [],
+			messages: [
+				{ role: "assistant", content: "answer", reasoning_details: [{ text: "why" }] },
+			],
+		})) as Record<string, unknown>;
+		assert.equal(Object.hasOwn(sanitized, "store"), false);
+		assert.equal(Object.hasOwn(sanitized, "tools"), false);
+		assert.deepEqual(sanitized.stream_options, { include_usage: true });
+		assert.equal(Object.hasOwn((sanitized.messages as Array<Record<string, unknown>>)[0]!, "reasoning_details"), false);
+	});
+
+	it("streamSimple hands the api the same sanitizing onPayload hook", async () => {
+		const captured: Array<Record<string, unknown>> = [];
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => ({}) as never,
+				streamSimple: (_model: unknown, _context: unknown, options?: unknown) => {
+					captured.push(options as Record<string, unknown>);
+					return {} as never;
+				},
+			}),
+		});
+
+		provider.streamSimple({ id: "unlimited:fusion" }, { messages: [] });
+		assert.equal(captured.length, 1);
+		assert.equal(typeof captured[0]!.onPayload, "function");
+
+		const sanitized = (await (captured[0]!.onPayload as (p: unknown) => Promise<unknown>)({
+			store: true,
+			messages: [],
+		})) as Record<string, unknown>;
+		assert.equal(Object.hasOwn(sanitized, "store"), false);
+	});
+
+	it("chains a caller-supplied onPayload after sanitization", async () => {
+		const seen: Array<unknown> = [];
+		const captured: Array<Record<string, unknown>> = [];
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: (_model: unknown, _context: unknown, options?: unknown) => {
+					captured.push(options as Record<string, unknown>);
+					return {} as never;
+				},
+				streamSimple: () => ({}) as never,
+			}),
+		});
+
+		provider.stream({ id: "unlimited:fusion" }, { messages: [] }, {
+			onPayload: (payload: unknown) => {
+				seen.push(payload);
+				return undefined;
+			},
+		});
+
+		const result = (await (captured[0]!.onPayload as (p: unknown) => Promise<unknown>)({
+			store: true,
+			messages: [],
+		})) as Record<string, unknown>;
+		assert.equal(seen.length, 1, "the caller hook runs after sanitization");
+		assert.equal(Object.hasOwn(seen[0] as Record<string, unknown>, "store"), false, "the caller hook sees the sanitized payload");
+		assert.equal(Object.hasOwn(result, "store"), false, "the sanitized payload is returned when the caller returns nothing");
+	});
+
+	it("passing no options still produces a working sanitizing onPayload hook", async () => {
+		const captured: Array<Record<string, unknown>> = [];
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: (_model: unknown, _context: unknown, options?: unknown) => {
+					captured.push((options ?? {}) as Record<string, unknown>);
+					return {} as never;
+				},
+				streamSimple: () => ({}) as never,
+			}),
+		});
+
+		provider.stream({ id: "unlimited:fusion" }, { messages: [] });
+		const sanitized = (await (captured[0]!.onPayload as (p: unknown) => Promise<unknown>)({
+			ghost: undefined,
+			messages: [],
+		})) as Record<string, unknown>;
+		assert.equal(Object.hasOwn(sanitized, "ghost"), false, "undefined-valued keys are deleted");
+	});
+
+	// --- T2 Part C: the cache-read count reaches Pi ---
+
+	it("surfaces streamed prompt_tokens_details.cached_tokens as usage.cacheRead and asks for usage", async () => {
+		const requestBodies: Array<Record<string, unknown>> = [];
+		const chunks = [
+			{
+				id: "chatcmpl-cache",
+				object: "chat.completion.chunk",
+				created: 1,
+				model: "unlimited:fusion",
+				choices: [{ index: 0, delta: { role: "assistant", content: "hi" }, finish_reason: null }],
+			},
+			{
+				id: "chatcmpl-cache",
+				object: "chat.completion.chunk",
+				created: 1,
+				model: "unlimited:fusion",
+				choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+			},
+			{
+				id: "chatcmpl-cache",
+				object: "chat.completion.chunk",
+				created: 1,
+				model: "unlimited:fusion",
+				choices: [],
+				usage: {
+					prompt_tokens: 1000,
+					completion_tokens: 5,
+					total_tokens: 1005,
+					prompt_tokens_details: { cached_tokens: 900 },
+				},
+			},
+		];
+		const sse = `${chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("")}data: [DONE]\n\n`;
+		const fetchImpl = (async (_input: string | URL | Request, init?: RequestInit) => {
+			requestBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+			return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } });
+		}) as typeof fetch;
+
+		// Real pi-ai openai-completions api: only the network is faked. Imported by subpath because
+		// the installed pi-ai has no openAICompletionsApi export on its root.
+		const completions = await import("@earendil-works/pi-ai/api/openai-completions");
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: completions.stream as (m: unknown, c: unknown, o?: unknown) => unknown,
+				streamSimple: completions.streamSimple as (m: unknown, c: unknown, o?: unknown) => unknown,
+			}),
+		});
+		const model = getSnapshotModels()[0]!;
+		const events = provider.stream(
+			model,
+			{ messages: [{ role: "user", content: "hello", timestamp: 1 }] },
+			{ apiKey: "tk_test", fetch: fetchImpl },
+		) as { result(): Promise<{ stopReason: string; errorMessage?: string; usage: Record<string, number> }> };
+		const message = await events.result();
+
+		assert.equal(message.stopReason, "stop", message.errorMessage);
+		assert.equal(requestBodies.length, 1);
+		assert.deepEqual(
+			requestBodies[0]!.stream_options,
+			{ include_usage: true },
+			"the outgoing request must ask for streamed usage",
+		);
+		assert.equal(message.usage.cacheRead, 900, "cached_tokens must reach Pi as cacheRead");
+		assert.equal(message.usage.input, 100, "cached tokens are not double-counted as input");
+		assert.equal(message.usage.output, 5);
+	});
+});
+
+describe("resolveOpenAICompletionsApiFrom", () => {
+	const stream = () => "s";
+	const streamSimple = () => "ss";
+
+	it("uses the root openAICompletionsApi factory when present", async () => {
+		const rootPair = { stream, streamSimple };
+		let subpathLoaded = false;
+		const api = await resolveOpenAICompletionsApiFrom({
+			loadRoot: async () => ({ openAICompletionsApi: () => rootPair }),
+			loadSubpath: async () => {
+				subpathLoaded = true;
+				return {};
+			},
+		});
+		assert.equal(api, rootPair);
+		assert.equal(subpathLoaded, false);
+	});
+
+	it("falls back to the subpath stream/streamSimple pair when the root export is absent", async () => {
+		const api = await resolveOpenAICompletionsApiFrom({
+			loadRoot: async () => ({}),
+			loadSubpath: async () => ({ stream, streamSimple, convertMessages: () => [] }),
+		});
+		assert.equal(api.stream, stream);
+		assert.equal(api.streamSimple, streamSimple);
+		assert.deepEqual(Object.keys(api).sort(), ["stream", "streamSimple"]);
+	});
+
+	it("falls back to the subpath when loading the root module fails", async () => {
+		const api = await resolveOpenAICompletionsApiFrom({
+			loadRoot: async () => {
+				throw new Error("boom");
+			},
+			loadSubpath: async () => ({ stream, streamSimple }),
+		});
+		assert.equal(api.stream, stream);
+	});
+
+	it("throws the documented error when neither path provides both functions", async () => {
+		await assert.rejects(
+			resolveOpenAICompletionsApiFrom({
+				loadRoot: async () => ({}),
+				loadSubpath: async () => ({ stream }),
+			}),
+			{ message: "openAICompletionsApi is not available on @earendil-works/pi-ai" },
+		);
+		await assert.rejects(
+			resolveOpenAICompletionsApiFrom({
+				loadRoot: async () => ({}),
+				loadSubpath: async () => {
+					throw new Error("ERR_PACKAGE_PATH_NOT_EXPORTED");
+				},
+			}),
+			{ message: "openAICompletionsApi is not available on @earendil-works/pi-ai" },
+		);
+	});
+
+	it("createQdiv0Provider() with no options resolves the real installed pi-ai", async () => {
+		const provider = await createQdiv0Provider();
+		assert.ok(provider);
 	});
 });

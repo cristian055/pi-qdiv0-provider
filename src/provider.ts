@@ -10,6 +10,7 @@ import {
 	type Qdiv0PiModel,
 } from "./catalog.ts";
 import { SNAPSHOT_CREDITS, SNAPSHOT_MODELS } from "./snapshot.ts";
+import { sanitizeQdiv0Payload } from "./sanitizer.ts";
 import {
 	rewriteMidSessionSystemMessages,
 	rewritesMidSessionSystemMessages,
@@ -288,13 +289,53 @@ export function resolveQdiv0ApiKey(options: {
 	);
 }
 
-async function defaultResolveOpenAICompletionsApi(): Promise<OpenAICompletionsStreams> {
-	const piAi = (await import("@earendil-works/pi-ai")) as Record<string, unknown>;
-	const factory = piAi.openAICompletionsApi;
+/** Module loaders for the two places pi-ai has exposed the OpenAI-completions api. */
+export interface OpenAICompletionsModuleLoaders {
+	/** Loads the package root; older pi-ai exported an `openAICompletionsApi` factory here. */
+	loadRoot(): Promise<Record<string, unknown>>;
+	/** Loads `@earendil-works/pi-ai/api/openai-completions` (pi-ai 1.8+), which exports `stream` and `streamSimple`. */
+	loadSubpath(): Promise<Record<string, unknown>>;
+}
+
+async function tryLoad(
+	load: () => Promise<Record<string, unknown>>,
+): Promise<Record<string, unknown> | undefined> {
+	try {
+		return await load();
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * Resolves the OpenAI-completions stream pair: the root `openAICompletionsApi`
+ * factory first, then the subpath module's `stream`/`streamSimple`. Throws only
+ * when neither path yields both functions.
+ */
+export async function resolveOpenAICompletionsApiFrom(
+	loaders: OpenAICompletionsModuleLoaders,
+): Promise<OpenAICompletionsStreams> {
+	const root = await tryLoad(loaders.loadRoot);
+	const factory = root?.openAICompletionsApi;
 	if (typeof factory === "function") {
 		return (factory as () => OpenAICompletionsStreams)();
 	}
+	const sub = await tryLoad(loaders.loadSubpath);
+	if (typeof sub?.stream === "function" && typeof sub.streamSimple === "function") {
+		return {
+			stream: sub.stream as OpenAICompletionsStreams["stream"],
+			streamSimple: sub.streamSimple as OpenAICompletionsStreams["streamSimple"],
+		};
+	}
 	throw new Error("openAICompletionsApi is not available on @earendil-works/pi-ai");
+}
+
+function defaultResolveOpenAICompletionsApi(): Promise<OpenAICompletionsStreams> {
+	return resolveOpenAICompletionsApiFrom({
+		loadRoot: async () => (await import("@earendil-works/pi-ai")) as Record<string, unknown>,
+		loadSubpath: async () =>
+			(await import("@earendil-works/pi-ai/api/openai-completions")) as Record<string, unknown>,
+	});
 }
 
 export async function createQdiv0Provider(
@@ -305,6 +346,31 @@ export async function createQdiv0Provider(
 	const readStoredCredential = options.readStoredCredential ?? readQdiv0StoredCredential;
 
 	let currentModels: Qdiv0PiModel[] = getSnapshotModels();
+
+	const withSanitizer = (options: unknown): Record<string, unknown> => {
+		// pi-ai's StreamOptions.onPayload hook lets a provider inspect or replace the
+		// request body just before it is sent (awaited in openai-completions.js, so
+		// both stream and streamSimple reach it). A caller-supplied onPayload is
+		// preserved and chained AFTER sanitization, so the final payload is always
+		// byte-stable.
+		const userOnPayload =
+			typeof options === "object" && options !== null && "onPayload" in options
+				? (options as { onPayload?: unknown }).onPayload
+				: undefined;
+		const merged: Record<string, unknown> = { ...((options ?? {}) as Record<string, unknown>) };
+		merged.onPayload = async (payload: unknown, model: unknown): Promise<unknown> => {
+			const sanitized = sanitizeQdiv0Payload(payload);
+			if (typeof userOnPayload === "function") {
+				const userResult = await (userOnPayload as (p: unknown, m: unknown) => unknown)(
+					sanitized,
+					model,
+				);
+				return userResult ?? sanitized;
+			}
+			return sanitized;
+		};
+		return merged;
+	};
 
 	return {
 		id: QDIV0_PROVIDER_ID,
@@ -427,7 +493,7 @@ export async function createQdiv0Provider(
 						rewritesMidSessionSystemMessages((model as { id?: string }).id ?? "")
 								? rewriteMidSessionSystemMessages(context as ContextLike & Record<string, unknown>)
 								: context,
-						streamOptions,
+						withSanitizer(streamOptions),
 			),
 		streamSimple: (model, context, streamOptions) =>
 			api.streamSimple(
@@ -435,7 +501,7 @@ export async function createQdiv0Provider(
 						rewritesMidSessionSystemMessages((model as { id?: string }).id ?? "")
 								? rewriteMidSessionSystemMessages(context as ContextLike & Record<string, unknown>)
 								: context,
-						streamOptions,
+						withSanitizer(streamOptions),
 			),
 	};
 }

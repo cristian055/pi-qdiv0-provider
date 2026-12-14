@@ -4,6 +4,31 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- The `tools` list is sent sorted by tool name, so the same tools always reach the gateway in the same order. Before, the order followed extension loading and MCP connection timing, and a restart or `/resume` could miss the whole cached prefix.
+
+### Documentation
+
+- The README explains when Pi actually warms the qdiv0 cache (0.05-credit threshold, no idle warming for models whose cached price is 20% of input), why `PI_CACHE_RETENTION=long` disables warming for qdiv0 models, and that the free `unlimited:` models do not cache.
+
+## [0.10.0] - 2026-12-13
+
+### Added
+
+- Models with a cached-input price declare a 30-minute prompt cache lifetime, so Pi keeps the qdiv0 prompt cache warm between turns. The 1-hour tier stays undeclared until the gateway's long retention is confirmed.
+
+### Changed
+
+- The request body is now identical every time the same conversation is sent: fields that could differ between sends (`store`, `reasoning_details`, unknown content parts, an empty `tools` list) are removed, and empty tool-call ids get a fixed id built from their position. The gateway prefix cache can now hit on every replay.
+- The model name comes from the bundled snapshot, so a catalog refresh no longer renames the model inside the system prompt and drops the cache mid-session.
+
+### Fixed
+
+- The provider failed to start against current pi-ai versions (1.8.0 and 1.10.0), which do not export the completions api from the package root. It now also finds the api where those versions export it.
+
 ## [0.9.0] - 2026-12-13
 
 ### Added

@@ -14,6 +14,13 @@ export const DEFAULT_CONTEXT_WINDOW = 131072;
 export const DEFAULT_MAX_TOKENS = 16384;
 
 /**
+ * Measured lifetime of the qdiv0 prefix cache: 30 minutes (observed 30-60, planned
+ * for the lower bound). Pi reads `promptCache.short` (seconds) to schedule its warm
+ * replay at 90% of this TTL, so declaring it keeps the cached prefix alive.
+ */
+export const QDIV0_PROMPT_CACHE_SECONDS = 1800;
+
+/**
  * qdiv0 ids that accept image input even if `/v1/models` does not report the
  * `vision` capability for them (verified against the captured catalog fixture and
  * live probes, including an image round-trip for `unlimited:fusion`).
@@ -51,6 +58,11 @@ export interface Qdiv0PiModel {
 	 * models rank 0 so they win, `subscription:` models rank 1.
 	 */
 	rank: number;
+	/**
+	 * Prompt-cache lifetime in seconds, declared only when the model has a cached-input
+	 * price. Only the short tier is set (decision D2): long retention is unconfirmed.
+	 */
+	promptCache?: { short: number };
 	thinkingLevelMap?: Record<"off" | "minimal" | "low" | "medium" | "high" | "xhigh", "none" | "low" | "high">;
 	contextWindow: number;
 	maxTokens: number;
@@ -111,7 +123,9 @@ export function mapToPiModel(
 
 	return {
 		id: entry.id,
-		name: resolvedCredit?.name ?? deriveModelName(entry.id),
+		// The name is serialized in the system prompt head; deriving it from live credit
+		// data would let a catalog refresh rewrite the head and invalidate the prefix cache.
+		name: SNAPSHOT_CREDITS.get(entry.id)?.name ?? deriveModelName(entry.id),
 		label: isUnlimited ? "unlimited" : "subscription",
 		rank: isUnlimited ? 0 : 1,
 		api: "openai-completions",
@@ -119,6 +133,7 @@ export function mapToPiModel(
 		baseUrl: QDIV0_BASE_URL,
 		input,
 		cost,
+		...(cost.cacheRead > 0 ? { promptCache: { short: QDIV0_PROMPT_CACHE_SECONDS } } : {}),
 		reasoning: true,
 		...(isUnlimited
 			? {
