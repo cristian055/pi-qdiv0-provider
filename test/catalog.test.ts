@@ -4,6 +4,7 @@ import {
 	DEFAULT_CONTEXT_WINDOW,
 	DEFAULT_MAX_TOKENS,
 	QDIV0_BASE_URL,
+	QDIV0_PROMPT_CACHE_SECONDS,
 	QDIV0_PROVIDER_ID,
 	SNAPSHOT_CREDITS,
 	deriveModelName,
@@ -316,6 +317,87 @@ describe("qdiv0 catalog", () => {
 		assert.equal(inkling.name, "Inkling 2 Small");
 		assert.equal(inkling.contextWindow, 1048576);
 		assert.deepEqual(inkling.cost, { input: 276, output: 920, cacheRead: 92, cacheWrite: 0 });
+	});
+
+	it("declares a 30-minute short prompt cache only on models with a cached-input price, never the long tier", () => {
+		assert.equal(QDIV0_PROMPT_CACHE_SECONDS, 1800);
+
+		const cached = mapToPiModel(
+			{ id: "subscription:z.ai/glm-5.3-flash", capabilities: ["completion"] },
+			{ model: "subscription:z.ai/glm-5.3-flash", name: "GLM 5.3 Flash", cached_input_per_million: 22, input_per_million: 110, output_per_million: 440 },
+		);
+		assert.deepEqual(cached.promptCache, { short: 1800 });
+
+		const noCache = mapToPiModel(
+			{ id: "subscription:example/no-cache", capabilities: ["completion"] },
+			{ model: "subscription:example/no-cache", name: "No Cache", input_per_million: 10, output_per_million: 20 },
+		);
+		assert.equal("promptCache" in noCache, false);
+
+		const unlimited = mapToPiModel({ id: "unlimited:qwen/qwen-3.8-27b", capabilities: ["completion"] });
+		assert.equal("promptCache" in unlimited, false);
+	});
+
+	it("declares promptCache on both the offline snapshot and the live catalog refresh", async () => {
+		const offline = await loadCatalog({
+			apiKey: "test-key-redacted",
+			fetch: async () => {
+				throw new Error("network down");
+			},
+		});
+		assert.equal(offline.source, "snapshot");
+		for (const model of offline.models) {
+			if (model.cost.cacheRead > 0) assert.deepEqual(model.promptCache, { short: 1800 }, `${model.id} (snapshot)`);
+			else assert.equal(model.promptCache, undefined, `${model.id} (snapshot)`);
+		}
+		assert.ok(offline.models.some((m) => m.promptCache?.short === 1800));
+
+		const live = await loadCatalog({
+			apiKey: "test-key-redacted",
+			fetch: async (input) => {
+				const url = String(input);
+				if (url.endsWith("/models")) {
+					return jsonResponse({
+						data: [
+							{ id: "subscription:z.ai/glm-5.3-flash", capabilities: ["completion"] },
+							{ id: "subscription:example/no-cache", capabilities: ["completion"] },
+							{ id: "unlimited:fusion", capabilities: ["completion"] },
+						],
+					});
+				}
+				return jsonResponse({
+					models: [
+						{ model: "subscription:z.ai/glm-5.3-flash", name: "GLM 5.3 Flash", cached_input_per_million: 22, input_per_million: 110, output_per_million: 440 },
+						{ model: "subscription:example/no-cache", name: "No Cache", input_per_million: 10, output_per_million: 20 },
+					],
+				});
+			},
+		});
+		assert.equal(live.source, "live");
+		const byId = (id: string) => live.models.find((m) => m.id === id);
+		assert.deepEqual(byId("subscription:z.ai/glm-5.3-flash")?.promptCache, { short: 1800 });
+		assert.equal(byId("subscription:example/no-cache")?.promptCache, undefined);
+		assert.equal(byId("unlimited:fusion")?.promptCache, undefined);
+	});
+
+	it("keeps the model name stable when live credit data changes, and mapping is idempotent", () => {
+		const row = { id: "subscription:z.ai/glm-5.3-flash", context_length: 1000000, capabilities: ["completion"] };
+		const credit = { model: row.id, name: "GLM 5.3 Flash", cached_input_per_million: 22, input_per_million: 110, output_per_million: 440 };
+		const a = mapToPiModel(row, credit);
+		const b = mapToPiModel(row, { model: row.id, name: "GLM 5.3 Flash (promo)", cached_input_per_million: 11, input_per_million: 55, output_per_million: 220 });
+		const c = mapToPiModel(row);
+		assert.equal(a.name, "GLM 5.3 Flash");
+		assert.equal(b.name, a.name);
+		assert.equal(c.name, a.name);
+
+		const unknownRow = { id: "subscription:vendor/new-model", capabilities: ["completion"] };
+		const u1 = mapToPiModel(unknownRow, { model: unknownRow.id, name: "Live Only Name", input_per_million: 1, output_per_million: 2 });
+		const u2 = mapToPiModel(unknownRow);
+		assert.equal(u1.name, "new-model");
+		assert.equal(u2.name, u1.name);
+
+		assert.deepEqual(mapToPiModel(row, credit), mapToPiModel(row, credit));
+		assert.deepEqual(mapToPiModel(row), mapToPiModel(row));
 	});
 
 	it("maps the bundled snapshot with the new models, updated qwen context windows, and tier ordering", async () => {
