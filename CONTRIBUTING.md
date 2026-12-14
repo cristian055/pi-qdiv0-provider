@@ -17,6 +17,8 @@ npm run typecheck
 
 Both must pass before review.
 
+Test files are protected paths for agents. Before an agent edits one, the unit needs a decision record; see [Path-protection records](docs/README.md#path-protection-records).
+
 ## Version bump rule
 
 "Code" means every file under `src/`.
