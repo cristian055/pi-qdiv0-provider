@@ -10,24 +10,34 @@ export const DEFAULT_DOCUMENT_PROMPT =
 	"Accurately extract and summarize the document's main content, structure, and key data or tables.";
 export const MAX_DOCUMENT_FILES = 10;
 export const MAX_DOCUMENT_TOTAL_BYTES = 50 * 1024 * 1024;
+/** Base of the automatic timeout for a single small file; also its lower clamp bound. */
 export const DEFAULT_DOCUMENT_TIMEOUT_MS = 120_000;
 export const MIN_DOCUMENT_TIMEOUT_MS = 1_000;
 export const MAX_DOCUMENT_TIMEOUT_MS = 1_800_000;
 export const QDIV0_DOCUMENT_TIMEOUT_ENV = "QDIV0_DOCUMENT_TIMEOUT_MS";
+/**
+ * Automatic-timeout terms measured on the issue #18 workbooks: one ~20-sheet XLSX took 143 s
+ * alone, so a single heavy workbook already exceeds the 120 s base, and the two such workbooks
+ * (0.75 MiB combined) succeeded under 300 s. Charging 30 s per additional file and 300 s per MiB
+ * of decoded input gives that pair 120 + 30 + 225 = 375 s.
+ */
+const DOCUMENT_TIMEOUT_PER_EXTRA_FILE_MS = 30_000;
+const DOCUMENT_TIMEOUT_PER_MIB_MS = 300_000;
 
 const RESPONSES_PATH = "/responses";
 const MAX_ERROR_DETAIL_CHARS = 200;
 const REDACTED = "[redacted]";
 
 const DOCUMENT_TOOL_DESCRIPTION =
-	"Read and analyze local documents (PDF, DOCX, PPTX, XLSX, CSV, and other supported document formats) via QDivZero's server-side extraction and inference. Accepts 1 to 10 files (max 50 MiB total decoded size) and defaults to unlimited:qwen/qwen4-35b (0 AI credits); the whole request must finish inside the timeout (default 120 s, configurable via timeoutMs or QDIV0_DOCUMENT_TIMEOUT_MS).";
+	"Read and analyze local documents (PDF, DOCX, PPTX, XLSX, CSV, and other supported document formats) via QDivZero's server-side extraction and inference. Accepts 1 to 10 files (max 50 MiB total decoded size) and defaults to unlimited:qwen/qwen4-35b (0 AI credits); the whole request must finish inside the timeout, which is automatic by default (120 s base, +30 s per additional file, +300 s per MiB of input, capped at 30 min) and configurable via timeoutMs or QDIV0_DOCUMENT_TIMEOUT_MS. Several small files can be sent together, but heavy multi-sheet workbooks (for example a large XLSX with many sheets) can take minutes (a ~20-sheet workbook measured 2-4 minutes), so for those prefer one file per call and raise the timeout with timeoutMs or QDIV0_DOCUMENT_TIMEOUT_MS.";
 
 const DOCUMENT_PROMPT_SNIPPET =
 	"Read and analyze local documents (PDF, DOCX, PPTX, XLSX, CSV) via qdiv0";
 
 const DOCUMENT_PROMPT_GUIDELINES = [
 	"Use qdiv0_read_document when the user asks to read, inspect, extract, or summarize local PDF, DOCX, PPTX, XLSX, or CSV documents.",
-	"Pass 1 to 10 local file paths (max 50 MiB total) to qdiv0_read_document; it defaults to unlimited:qwen/qwen4-35b (0 AI credits), and the whole request must finish inside the timeout (default 120 s, configurable via timeoutMs or QDIV0_DOCUMENT_TIMEOUT_MS).",
+	"Pass 1 to 10 local file paths (max 50 MiB total) to qdiv0_read_document; it defaults to unlimited:qwen/qwen4-35b (0 AI credits), and the whole request must finish inside the timeout, which is automatic by default (120 s base, +30 s per additional file, +300 s per MiB of input, capped at 30 min) and configurable via timeoutMs or QDIV0_DOCUMENT_TIMEOUT_MS.",
+	"Several small files can be sent together to qdiv0_read_document, but heavy multi-sheet workbooks (for example a large XLSX with many sheets) can take minutes (a ~20-sheet workbook measured 2-4 minutes), so for those prefer one file per call and raise the timeout with timeoutMs or QDIV0_DOCUMENT_TIMEOUT_MS.",
 ];
 
 /** Pi validates tool parameters as JSON Schema; typebox is not a dependency of this package. */
@@ -69,7 +79,7 @@ const DOCUMENT_PARAMETERS: DocumentToolParameters = {
 			minimum: MIN_DOCUMENT_TIMEOUT_MS,
 			maximum: MAX_DOCUMENT_TIMEOUT_MS,
 			description:
-				"Optional request timeout in milliseconds (integer, 1000 to 1800000; out-of-range numbers clamp to these bounds). Overrides QDIV0_DOCUMENT_TIMEOUT_MS and the 120000 ms (120 s) default.",
+				"Optional request timeout in milliseconds (integer, 1000 to 1800000; out-of-range numbers clamp to these bounds). Overrides QDIV0_DOCUMENT_TIMEOUT_MS and the automatic default (120 s base, +30 s per additional file, +300 s per MiB of input, capped at 30 min). Raise it for heavy multi-sheet workbooks, which can take minutes, or send one file per call.",
 		},
 	},
 	required: ["paths"],
@@ -169,6 +179,21 @@ function formatSizeLimitError(totalBytes: number, fileCount: number): string {
 	return `Total document size exceeds the 50 MiB limit (${formatByteCount(MAX_DOCUMENT_TOTAL_BYTES)}): ${formatByteCount(totalBytes)} across ${fileCount} ${countLabel}.`;
 }
 
+function formatTimeoutError(
+	timeoutMs: number,
+	source: DocumentTimeoutSource,
+	fileCount: number,
+	totalBytes: number,
+): string {
+	const seconds = Math.max(1, Math.round(timeoutMs / 1000));
+	const countLabel = fileCount === 1 ? "file" : "files";
+	const limit =
+		source === "explicit"
+			? `explicit (${timeoutMs} ms from timeoutMs or ${QDIV0_DOCUMENT_TIMEOUT_ENV})`
+			: `automatic (${timeoutMs} ms computed from this request)`;
+	return `qdiv0 document request timed out after ${seconds}s with ${fileCount} ${countLabel} sent, ${formatSize(totalBytes)}; the limit was ${limit}: send one file at a time (especially heavy multi-sheet workbooks), narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files), or raise the limit with the timeoutMs parameter (up to ${MAX_DOCUMENT_TIMEOUT_MS} ms) or ${QDIV0_DOCUMENT_TIMEOUT_ENV}.`;
+}
+
 function normalizeDocumentTimeoutMs(value: unknown): number | undefined {
 	if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return undefined;
 	const floored = Math.floor(value);
@@ -182,12 +207,40 @@ function timeoutFromEnv(raw: string | undefined): number | undefined {
 	return normalizeDocumentTimeoutMs(Number(trimmed));
 }
 
-function resolveDocumentTimeoutMs(paramValue: unknown, registeredValue: unknown): number {
-	return (
-		normalizeDocumentTimeoutMs(paramValue) ??
-		normalizeDocumentTimeoutMs(registeredValue) ??
-		DEFAULT_DOCUMENT_TIMEOUT_MS
+type DocumentTimeoutSource = "automatic" | "explicit";
+
+interface ResolvedDocumentTimeout {
+	timeoutMs: number;
+	source: DocumentTimeoutSource;
+}
+
+/**
+ * Automatic request timeout, used only when neither `timeoutMs` nor `QDIV0_DOCUMENT_TIMEOUT_MS` is
+ * set: the 120 s base plus 30 s per additional file and 300 s per MiB of decoded input, clamped to
+ * the 120 s base and the 30 minute upper bound. It never decreases as files or bytes grow.
+ */
+export function automaticDocumentTimeoutMs(fileCount: number, totalBytes: number): number {
+	const extraFilesMs = DOCUMENT_TIMEOUT_PER_EXTRA_FILE_MS * Math.max(0, fileCount - 1);
+	const sizeMs = Math.floor(
+		(DOCUMENT_TIMEOUT_PER_MIB_MS * Math.max(0, totalBytes)) / (1024 * 1024),
 	);
+	const automatic = DEFAULT_DOCUMENT_TIMEOUT_MS + extraFilesMs + sizeMs;
+	return Math.min(MAX_DOCUMENT_TIMEOUT_MS, Math.max(DEFAULT_DOCUMENT_TIMEOUT_MS, automatic));
+}
+
+function resolveDocumentTimeoutMs(
+	paramValue: unknown,
+	registeredValue: unknown,
+	fileCount: number,
+	totalBytes: number,
+): ResolvedDocumentTimeout {
+	const explicit =
+		normalizeDocumentTimeoutMs(paramValue) ?? normalizeDocumentTimeoutMs(registeredValue);
+	if (explicit !== undefined) return { timeoutMs: explicit, source: "explicit" };
+	return {
+		timeoutMs: automaticDocumentTimeoutMs(fileCount, totalBytes),
+		source: "automatic",
+	};
 }
 
 function errorCode(error: unknown): string | undefined {
@@ -483,7 +536,12 @@ export async function qdiv0ReadDocumentResult(
 
 	const fetchFn = options.fetchImpl ?? globalThis.fetch;
 	const baseUrl = (options.baseUrl ?? QDIV0_BASE_URL).replace(/\/+$/, "");
-	const timeoutMs = resolveDocumentTimeoutMs(params.timeoutMs, options.timeoutMs);
+	const { timeoutMs, source: timeoutSource } = resolveDocumentTimeoutMs(
+		params.timeoutMs,
+		options.timeoutMs,
+		encodedFiles.length,
+		totalReadBytes,
+	);
 	const controller = new AbortController();
 	let timedOut = false;
 	const timer = setTimeout(() => {
@@ -565,11 +623,9 @@ export async function qdiv0ReadDocumentResult(
 			return { ok: false, text: "qdiv0 document request was cancelled." };
 		}
 		if (timedOut) {
-			const seconds = Math.max(1, Math.round(timeoutMs / 1000));
-			const countLabel = encodedFiles.length === 1 ? "file" : "files";
 			return {
 				ok: false,
-				text: `qdiv0 document request timed out after ${seconds}s with ${encodedFiles.length} ${countLabel} sent, ${formatSize(totalReadBytes)}; narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files) or raise the limit with the timeoutMs parameter (${MIN_DOCUMENT_TIMEOUT_MS} to ${MAX_DOCUMENT_TIMEOUT_MS}) or ${QDIV0_DOCUMENT_TIMEOUT_ENV}.`,
+				text: formatTimeoutError(timeoutMs, timeoutSource, encodedFiles.length, totalReadBytes),
 			};
 		}
 		return {

@@ -14,6 +14,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - The README explains when Pi actually warms the qdiv0 cache (0.05-credit threshold, no idle warming for models whose cached price is 20% of input), why `PI_CACHE_RETENTION=long` disables warming for qdiv0 models, and that the free `unlimited:` models do not cache.
 
+## [0.11.0] - 2026-12-14
+
+### Added
+
+- `qdiv0_read_document` now derives its default timeout from the request when neither `timeoutMs` nor `QDIV0_DOCUMENT_TIMEOUT_MS` is set: `clamp(120000 + 30000 * max(0, files - 1) + floor(300000 * bytes / 1048576), 120000, 1800000)` milliseconds. A single small file keeps the 120 s base, each additional file adds 30 s and each MiB of decoded input adds 300 s, capped at 30 minutes, so the two 0.75 MiB multi-sheet workbooks from issue #18 get 375 s instead of timing out at 120 s. Precedence is unchanged: explicit `timeoutMs` > `QDIV0_DOCUMENT_TIMEOUT_MS` > automatic (#18).
+
+### Changed
+
+- `qdiv0_read_document` tool description, `timeoutMs` parameter description and `promptGuidelines` now explain that the default timeout is automatic, that several small files can be sent together, and that heavy multi-sheet workbooks (a ~20-sheet workbook measured 2–4 minutes) should be sent one file per call with a raised timeout.
+- `qdiv0_read_document` timeout errors now state whether the limit was automatic or explicit together with the value used, and suggest sending one file at a time (especially heavy multi-sheet workbooks), narrowing the request, or raising the limit, while keeping the seconds, file count, MiB and exact byte size (#18).
+- The README documents the automatic timeout formula with a worked example, the unchanged precedence, the measured guidance for multi-sheet workbooks, and the new timeout error advice (#18).
+
 ## [0.10.1] - 2026-12-14
 
 ### Added
