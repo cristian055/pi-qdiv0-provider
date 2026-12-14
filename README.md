@@ -194,6 +194,14 @@ Pi's UI displays model costs with a `$` prefix, but for `qdiv0` these numbers re
 
 qdiv0 caches prompt prefixes automatically and bills cached input at the `cached_input_per_million` rate. When Pi adds a `system` message mid-session (a prompt amendment or a tool change), the plugin rewrites it before it reaches pi-ai: every system message after the first non-system message becomes its own user message marked `[System note]`, at the same position, while the leading system prompt (safety rules, tools) stays untouched. An in-place or merged system message is treated as part of the head by the measured qdiv0 models, so both shapes rewrite the request prefix that the cache keys on and the note turn loses the whole conversation cache; sending the note as a user message keeps that prefix stable (measured on 2026-12-13: glm-5.3-flash and deepseek-v4.1-flash kept full cache hits on the note turn through the plugin's real request path). The rewrite is deliberately universal: the gateway itself moves mid-conversation system messages to the start for at least some models (the Qwen family, per the gateway owner, 2026-12-13) for chat-template compatibility, so a user message is used because it never depends on where the gateway places a system message. qdiv0 now returns `usage.prompt_tokens_details.cached_tokens`, which pi-ai maps to cache reads without extra plugin code.
 
+### Keeping the prompt cache warm
+
+The gateway reuses a cached prefix only when the request bytes for the unchanged part of the conversation are identical, so the plugin keeps every request stable. Before a request is sent, it removes fields that can differ between two sends of the same conversation (`store`, `reasoning_details`, unknown content parts, an empty `tools` list) and gives empty tool-call ids a fixed id built from their position. The model name comes from the bundled snapshot, so a catalog refresh no longer changes the system prompt in the middle of a session.
+
+Models with a cached-input price declare a prompt cache lifetime of 30 minutes, the lifetime measured on the qdiv0 gateway. Pi uses that value to keep the cache warm between turns. The 1-hour tier stays undeclared until the gateway's long retention is confirmed.
+
+The cached tokens reach Pi as cache reads, so the result appears in Pi's session report as a cache hit rate.
+
 ## Offline Fallback
 
 A bundled snapshot of usable chat models and credit prices is available synchronously at startup so Pi works offline. When network access is available, `refreshModels` fetches the live `/v1/models` and `/v1/billing/subscriptions/credits` endpoints and falls back to the bundled snapshot if either request fails.
