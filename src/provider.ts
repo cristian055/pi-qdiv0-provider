@@ -289,13 +289,53 @@ export function resolveQdiv0ApiKey(options: {
 	);
 }
 
-async function defaultResolveOpenAICompletionsApi(): Promise<OpenAICompletionsStreams> {
-	const piAi = (await import("@earendil-works/pi-ai")) as Record<string, unknown>;
-	const factory = piAi.openAICompletionsApi;
+/** Module loaders for the two places pi-ai has exposed the OpenAI-completions api. */
+export interface OpenAICompletionsModuleLoaders {
+	/** Loads the package root; older pi-ai exported an `openAICompletionsApi` factory here. */
+	loadRoot(): Promise<Record<string, unknown>>;
+	/** Loads `@earendil-works/pi-ai/api/openai-completions` (pi-ai 1.8+), which exports `stream` and `streamSimple`. */
+	loadSubpath(): Promise<Record<string, unknown>>;
+}
+
+async function tryLoad(
+	load: () => Promise<Record<string, unknown>>,
+): Promise<Record<string, unknown> | undefined> {
+	try {
+		return await load();
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * Resolves the OpenAI-completions stream pair: the root `openAICompletionsApi`
+ * factory first, then the subpath module's `stream`/`streamSimple`. Throws only
+ * when neither path yields both functions.
+ */
+export async function resolveOpenAICompletionsApiFrom(
+	loaders: OpenAICompletionsModuleLoaders,
+): Promise<OpenAICompletionsStreams> {
+	const root = await tryLoad(loaders.loadRoot);
+	const factory = root?.openAICompletionsApi;
 	if (typeof factory === "function") {
 		return (factory as () => OpenAICompletionsStreams)();
 	}
+	const sub = await tryLoad(loaders.loadSubpath);
+	if (typeof sub?.stream === "function" && typeof sub.streamSimple === "function") {
+		return {
+			stream: sub.stream as OpenAICompletionsStreams["stream"],
+			streamSimple: sub.streamSimple as OpenAICompletionsStreams["streamSimple"],
+		};
+	}
 	throw new Error("openAICompletionsApi is not available on @earendil-works/pi-ai");
+}
+
+function defaultResolveOpenAICompletionsApi(): Promise<OpenAICompletionsStreams> {
+	return resolveOpenAICompletionsApiFrom({
+		loadRoot: async () => (await import("@earendil-works/pi-ai")) as Record<string, unknown>,
+		loadSubpath: async () =>
+			(await import("@earendil-works/pi-ai/api/openai-completions")) as Record<string, unknown>,
+	});
 }
 
 export async function createQdiv0Provider(

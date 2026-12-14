@@ -12,6 +12,7 @@ import {
 	readQdiv0StoredCredential,
 	readStoredCredentialFile,
 	resolveQdiv0ApiKey,
+	resolveOpenAICompletionsApiFrom,
 	type CodingAgentLoader,
 	type StoredCredentialReader,
 } from "../src/provider.ts";
@@ -1557,5 +1558,68 @@ describe("qdiv0 provider", () => {
 			console.warn = origWarn;
 			console.error = origError;
 		}
+	});
+});
+
+describe("resolveOpenAICompletionsApiFrom", () => {
+	const stream = () => "s";
+	const streamSimple = () => "ss";
+
+	it("uses the root openAICompletionsApi factory when present", async () => {
+		const rootPair = { stream, streamSimple };
+		let subpathLoaded = false;
+		const api = await resolveOpenAICompletionsApiFrom({
+			loadRoot: async () => ({ openAICompletionsApi: () => rootPair }),
+			loadSubpath: async () => {
+				subpathLoaded = true;
+				return {};
+			},
+		});
+		assert.equal(api, rootPair);
+		assert.equal(subpathLoaded, false);
+	});
+
+	it("falls back to the subpath stream/streamSimple pair when the root export is absent", async () => {
+		const api = await resolveOpenAICompletionsApiFrom({
+			loadRoot: async () => ({}),
+			loadSubpath: async () => ({ stream, streamSimple, convertMessages: () => [] }),
+		});
+		assert.equal(api.stream, stream);
+		assert.equal(api.streamSimple, streamSimple);
+		assert.deepEqual(Object.keys(api).sort(), ["stream", "streamSimple"]);
+	});
+
+	it("falls back to the subpath when loading the root module fails", async () => {
+		const api = await resolveOpenAICompletionsApiFrom({
+			loadRoot: async () => {
+				throw new Error("boom");
+			},
+			loadSubpath: async () => ({ stream, streamSimple }),
+		});
+		assert.equal(api.stream, stream);
+	});
+
+	it("throws the documented error when neither path provides both functions", async () => {
+		await assert.rejects(
+			resolveOpenAICompletionsApiFrom({
+				loadRoot: async () => ({}),
+				loadSubpath: async () => ({ stream }),
+			}),
+			{ message: "openAICompletionsApi is not available on @earendil-works/pi-ai" },
+		);
+		await assert.rejects(
+			resolveOpenAICompletionsApiFrom({
+				loadRoot: async () => ({}),
+				loadSubpath: async () => {
+					throw new Error("ERR_PACKAGE_PATH_NOT_EXPORTED");
+				},
+			}),
+			{ message: "openAICompletionsApi is not available on @earendil-works/pi-ai" },
+		);
+	});
+
+	it("createQdiv0Provider() with no options resolves the real installed pi-ai", async () => {
+		const provider = await createQdiv0Provider();
+		assert.ok(provider);
 	});
 });
