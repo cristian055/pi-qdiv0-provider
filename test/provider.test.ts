@@ -1371,7 +1371,23 @@ describe("qdiv0 provider", () => {
 				},
 			);
 
-		// --- T1: deterministic request payload (sanitizer wiring) ---
+		for (const line of logs) {
+				assert.ok(!line.includes(secret), "secret must not appear in console output");
+				assert.ok(
+					!line.includes(personalSecret),
+					"the personal key must not appear in console output",
+				);
+			}
+		} finally {
+			console.log = origLog;
+			console.info = origInfo;
+			console.debug = origDebug;
+			console.warn = origWarn;
+			console.error = origError;
+		}
+	});
+
+	// --- T1: deterministic request payload (sanitizer wiring) ---
 
 	it("stream hands the api an onPayload hook that sanitizes every payload it sends", async () => {
 		const captured: Array<Record<string, unknown>> = [];
@@ -1542,22 +1558,6 @@ describe("qdiv0 provider", () => {
 		assert.equal(message.usage.cacheRead, 900, "cached_tokens must reach Pi as cacheRead");
 		assert.equal(message.usage.input, 100, "cached tokens are not double-counted as input");
 		assert.equal(message.usage.output, 5);
-	});
-
-		for (const line of logs) {
-				assert.ok(!line.includes(secret), "secret must not appear in console output");
-				assert.ok(
-					!line.includes(personalSecret),
-					"the personal key must not appear in console output",
-				);
-			}
-		} finally {
-			console.log = origLog;
-			console.info = origInfo;
-			console.debug = origDebug;
-			console.warn = origWarn;
-			console.error = origError;
-		}
 	});
 });
 
