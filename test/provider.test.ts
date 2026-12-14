@@ -1370,7 +1370,112 @@ describe("qdiv0 provider", () => {
 				},
 			);
 
-			for (const line of logs) {
+		// --- T1: deterministic request payload (sanitizer wiring) ---
+
+	it("stream hands the api an onPayload hook that sanitizes every payload it sends", async () => {
+		const captured: Array<Record<string, unknown>> = [];
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: (_model: unknown, _context: unknown, options?: unknown) => {
+					captured.push(options as Record<string, unknown>);
+					return {} as never;
+				},
+				streamSimple: () => ({}) as never,
+			}),
+		});
+
+		provider.stream({ id: "unlimited:fusion" }, { messages: [] }, { maxTokens: 99 });
+		assert.equal(captured.length, 1);
+		assert.equal(typeof captured[0]!.onPayload, "function", "the api must receive an onPayload hook");
+		assert.equal(captured[0]!.maxTokens, 99, "other options must pass through untouched");
+
+		const sanitized = (await (captured[0]!.onPayload as (p: unknown) => Promise<unknown>)({
+			store: true,
+			stream_options: { include_usage: true },
+			tools: [],
+			messages: [
+				{ role: "assistant", content: "answer", reasoning_details: [{ text: "why" }] },
+			],
+		})) as Record<string, unknown>;
+		assert.equal(Object.hasOwn(sanitized, "store"), false);
+		assert.equal(Object.hasOwn(sanitized, "tools"), false);
+		assert.deepEqual(sanitized.stream_options, { include_usage: true });
+		assert.equal(Object.hasOwn((sanitized.messages as Array<Record<string, unknown>>)[0]!, "reasoning_details"), false);
+	});
+
+	it("streamSimple hands the api the same sanitizing onPayload hook", async () => {
+		const captured: Array<Record<string, unknown>> = [];
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => ({}) as never,
+				streamSimple: (_model: unknown, _context: unknown, options?: unknown) => {
+					captured.push(options as Record<string, unknown>);
+					return {} as never;
+				},
+			}),
+		});
+
+		provider.streamSimple({ id: "unlimited:fusion" }, { messages: [] });
+		assert.equal(captured.length, 1);
+		assert.equal(typeof captured[0]!.onPayload, "function");
+
+		const sanitized = (await (captured[0]!.onPayload as (p: unknown) => Promise<unknown>)({
+			store: true,
+			messages: [],
+		})) as Record<string, unknown>;
+		assert.equal(Object.hasOwn(sanitized, "store"), false);
+	});
+
+	it("chains a caller-supplied onPayload after sanitization", async () => {
+		const seen: Array<unknown> = [];
+		const captured: Array<Record<string, unknown>> = [];
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: (_model: unknown, _context: unknown, options?: unknown) => {
+					captured.push(options as Record<string, unknown>);
+					return {} as never;
+				},
+				streamSimple: () => ({}) as never,
+			}),
+		});
+
+		provider.stream({ id: "unlimited:fusion" }, { messages: [] }, {
+			onPayload: (payload: unknown) => {
+				seen.push(payload);
+				return undefined;
+			},
+		});
+
+		const result = (await (captured[0]!.onPayload as (p: unknown) => Promise<unknown>)({
+			store: true,
+			messages: [],
+		})) as Record<string, unknown>;
+		assert.equal(seen.length, 1, "the caller hook runs after sanitization");
+		assert.equal(Object.hasOwn(seen[0] as Record<string, unknown>, "store"), false, "the caller hook sees the sanitized payload");
+		assert.equal(Object.hasOwn(result, "store"), false, "the sanitized payload is returned when the caller returns nothing");
+	});
+
+	it("passing no options still produces a working sanitizing onPayload hook", async () => {
+		const captured: Array<Record<string, unknown>> = [];
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: (_model: unknown, _context: unknown, options?: unknown) => {
+					captured.push((options ?? {}) as Record<string, unknown>);
+					return {} as never;
+				},
+				streamSimple: () => ({}) as never,
+			}),
+		});
+
+		provider.stream({ id: "unlimited:fusion" }, { messages: [] });
+		const sanitized = (await (captured[0]!.onPayload as (p: unknown) => Promise<unknown>)({
+			ghost: undefined,
+			messages: [],
+		})) as Record<string, unknown>;
+		assert.equal(Object.hasOwn(sanitized, "ghost"), false, "undefined-valued keys are deleted");
+	});
+
+		for (const line of logs) {
 				assert.ok(!line.includes(secret), "secret must not appear in console output");
 				assert.ok(
 					!line.includes(personalSecret),

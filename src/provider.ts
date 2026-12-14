@@ -10,6 +10,7 @@ import {
 	type Qdiv0PiModel,
 } from "./catalog.ts";
 import { SNAPSHOT_CREDITS, SNAPSHOT_MODELS } from "./snapshot.ts";
+import { sanitizeQdiv0Payload } from "./sanitizer.ts";
 import {
 	rewriteMidSessionSystemMessages,
 	rewritesMidSessionSystemMessages,
@@ -306,6 +307,31 @@ export async function createQdiv0Provider(
 
 	let currentModels: Qdiv0PiModel[] = getSnapshotModels();
 
+	const withSanitizer = (options: unknown): Record<string, unknown> => {
+		// pi-ai's StreamOptions.onPayload hook lets a provider inspect or replace the
+		// request body just before it is sent (awaited in openai-completions.js, so
+		// both stream and streamSimple reach it). A caller-supplied onPayload is
+		// preserved and chained AFTER sanitization, so the final payload is always
+		// byte-stable.
+		const userOnPayload =
+			typeof options === "object" && options !== null && "onPayload" in options
+				? (options as { onPayload?: unknown }).onPayload
+				: undefined;
+		const merged: Record<string, unknown> = { ...((options ?? {}) as Record<string, unknown>) };
+		merged.onPayload = async (payload: unknown, model: unknown): Promise<unknown> => {
+			const sanitized = sanitizeQdiv0Payload(payload);
+			if (typeof userOnPayload === "function") {
+				const userResult = await (userOnPayload as (p: unknown, m: unknown) => unknown)(
+					sanitized,
+					model,
+				);
+				return userResult ?? sanitized;
+			}
+			return sanitized;
+		};
+		return merged;
+	};
+
 	return {
 		id: QDIV0_PROVIDER_ID,
 		name: QDIV0_PROVIDER_ID,
@@ -427,7 +453,7 @@ export async function createQdiv0Provider(
 						rewritesMidSessionSystemMessages((model as { id?: string }).id ?? "")
 								? rewriteMidSessionSystemMessages(context as ContextLike & Record<string, unknown>)
 								: context,
-						streamOptions,
+						withSanitizer(streamOptions),
 			),
 		streamSimple: (model, context, streamOptions) =>
 			api.streamSimple(
@@ -435,7 +461,7 @@ export async function createQdiv0Provider(
 						rewritesMidSessionSystemMessages((model as { id?: string }).id ?? "")
 								? rewriteMidSessionSystemMessages(context as ContextLike & Record<string, unknown>)
 								: context,
-						streamOptions,
+						withSanitizer(streamOptions),
 			),
 	};
 }
