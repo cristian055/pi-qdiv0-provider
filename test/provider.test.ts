@@ -1475,6 +1475,74 @@ describe("qdiv0 provider", () => {
 		assert.equal(Object.hasOwn(sanitized, "ghost"), false, "undefined-valued keys are deleted");
 	});
 
+	// --- T2 Part C: the cache-read count reaches Pi ---
+
+	it("surfaces streamed prompt_tokens_details.cached_tokens as usage.cacheRead and asks for usage", async () => {
+		const requestBodies: Array<Record<string, unknown>> = [];
+		const chunks = [
+			{
+				id: "chatcmpl-cache",
+				object: "chat.completion.chunk",
+				created: 1,
+				model: "unlimited:fusion",
+				choices: [{ index: 0, delta: { role: "assistant", content: "hi" }, finish_reason: null }],
+			},
+			{
+				id: "chatcmpl-cache",
+				object: "chat.completion.chunk",
+				created: 1,
+				model: "unlimited:fusion",
+				choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+			},
+			{
+				id: "chatcmpl-cache",
+				object: "chat.completion.chunk",
+				created: 1,
+				model: "unlimited:fusion",
+				choices: [],
+				usage: {
+					prompt_tokens: 1000,
+					completion_tokens: 5,
+					total_tokens: 1005,
+					prompt_tokens_details: { cached_tokens: 900 },
+				},
+			},
+		];
+		const sse = `${chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("")}data: [DONE]\n\n`;
+		const fetchImpl = (async (_input: string | URL | Request, init?: RequestInit) => {
+			requestBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+			return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } });
+		}) as typeof fetch;
+
+		// Real pi-ai openai-completions api: only the network is faked. Imported by subpath because
+		// the installed pi-ai has no openAICompletionsApi export on its root.
+		const completions = await import("@earendil-works/pi-ai/api/openai-completions");
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: completions.stream as (m: unknown, c: unknown, o?: unknown) => unknown,
+				streamSimple: completions.streamSimple as (m: unknown, c: unknown, o?: unknown) => unknown,
+			}),
+		});
+		const model = getSnapshotModels()[0]!;
+		const events = provider.stream(
+			model,
+			{ messages: [{ role: "user", content: "hello", timestamp: 1 }] },
+			{ apiKey: "tk_test", fetch: fetchImpl },
+		) as { result(): Promise<{ stopReason: string; errorMessage?: string; usage: Record<string, number> }> };
+		const message = await events.result();
+
+		assert.equal(message.stopReason, "stop", message.errorMessage);
+		assert.equal(requestBodies.length, 1);
+		assert.deepEqual(
+			requestBodies[0]!.stream_options,
+			{ include_usage: true },
+			"the outgoing request must ask for streamed usage",
+		);
+		assert.equal(message.usage.cacheRead, 900, "cached_tokens must reach Pi as cacheRead");
+		assert.equal(message.usage.input, 100, "cached tokens are not double-counted as input");
+		assert.equal(message.usage.output, 5);
+	});
+
 		for (const line of logs) {
 				assert.ok(!line.includes(secret), "secret must not appear in console output");
 				assert.ok(
