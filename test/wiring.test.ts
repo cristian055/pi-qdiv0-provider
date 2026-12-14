@@ -1,6 +1,6 @@
-import { after, describe, it } from "node:test";
+import { after, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import qdiv0Extension from "../src/index.ts";
@@ -46,7 +46,7 @@ const toolParams: Record<string, Record<string, unknown>> = {
 	qdiv0_key_revoke: { id: "key_1", confirmed: true },
 };
 
-async function load() {
+async function load(customFetchImpl?: typeof fetch) {
 	const registeredCommands: string[] = [];
 	const registeredTools = new Map<string, any>();
 	const pi: any = {
@@ -59,11 +59,13 @@ async function load() {
 		},
 	};
 	const calls: string[] = [];
-	const fetchImpl = (async (input: unknown, init?: { method?: string }) => {
-		calls.push(`${init?.method ?? "GET"} ${String(input)}`);
-		const body = String(input).includes("/instances/") ? { replica_set_id: "rs_1" } : {};
-		return new Response(JSON.stringify(body), { status: 200 });
-	}) as typeof fetch;
+	const fetchImpl =
+		customFetchImpl ??
+		((async (input: unknown, init?: { method?: string }) => {
+			calls.push(`${init?.method ?? "GET"} ${String(input)}`);
+			const body = String(input).includes("/instances/") ? { replica_set_id: "rs_1" } : {};
+			return new Response(JSON.stringify(body), { status: 200 });
+		}) as typeof fetch);
 	await qdiv0Extension(pi, { createProvider: async () => ({}) as Qdiv0Provider, fetchImpl });
 	return { registeredCommands, registeredTools, calls };
 }
@@ -92,5 +94,63 @@ describe("extension wiring", () => {
 			assert.doesNotMatch(text, /uk_dummy/, name);
 		}
 		assert.deepEqual(calls.filter((c) => !c.startsWith("GET ")), []);
+	});
+
+	it("wires qdiv0_read_document with QDIV0_DOCUMENT_TIMEOUT_MS from the environment", async () => {
+		const savedTimeout = process.env.QDIV0_DOCUMENT_TIMEOUT_MS;
+		const sampleDoc = join(emptyAgentDir, "wired.csv");
+		writeFileSync(sampleDoc, "a,b\n1,2\n");
+		process.env.QDIV0_DOCUMENT_TIMEOUT_MS = "1000";
+		mock.timers.enable({ apis: ["setTimeout"] });
+		try {
+			let resolveCalled: (() => void) | undefined;
+			const called = new Promise<void>((resolve) => {
+				resolveCalled = resolve;
+			});
+			const hangingFetch = ((_input: unknown, init?: { signal?: AbortSignal }) =>
+				new Promise<Response>((_resolve, reject) => {
+					resolveCalled?.();
+					init?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+				})) as typeof fetch;
+
+			const { registeredTools } = await load(hangingFetch);
+			const tool = registeredTools.get("qdiv0_read_document");
+			assert.ok(tool, "qdiv0_read_document must be registered");
+			assert.equal(tool.parameters.properties.timeoutMs?.minimum, 1000);
+			assert.equal(tool.parameters.properties.timeoutMs?.maximum, 1800000);
+
+			let settled = false;
+			const pending = tool
+				.execute(
+					"wiring_doc_timeout",
+					{ paths: [sampleDoc] },
+					undefined,
+					undefined,
+					{
+						cwd: emptyAgentDir,
+						modelRegistry: { getApiKeyForProvider: async () => "tk_dummy_wiring_doc_111" },
+					},
+				)
+				.finally(() => {
+					settled = true;
+				});
+
+			await called;
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			mock.timers.tick(999);
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			assert.equal(settled, false, "must stay pending at 999 ms");
+
+			mock.timers.tick(1);
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			assert.equal(settled, true, "must time out at 1000 ms");
+
+			const out = await pending;
+			assert.match(out.content[0].text, /^qdiv0 document request timed out after 1s with 1 file sent,/);
+		} finally {
+			mock.timers.reset();
+			if (savedTimeout === undefined) delete process.env.QDIV0_DOCUMENT_TIMEOUT_MS;
+			else process.env.QDIV0_DOCUMENT_TIMEOUT_MS = savedTimeout;
+		}
 	});
 });

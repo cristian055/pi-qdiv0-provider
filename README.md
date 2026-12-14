@@ -43,6 +43,7 @@ Environment variables are an alternative to `/login qdiv0`:
 
 - `QDIV0_API_KEY` — account key, used when `/login qdiv0` has not stored one.
 - `QDIV0_USER_API_KEY` — personal `uk_` key for `/qdiv0:deployments` and `/qdiv0:gpus`; it wins over the personal key stored by `/login qdiv0`.
+- `QDIV0_DOCUMENT_TIMEOUT_MS` — optional request timeout in milliseconds for `qdiv0_read_document` (whole digits only, clamped to `1000`–`1800000`; invalid values fall back to the `120000` ms / 120 s default).
 
 Neither key is ever logged, printed, or sent anywhere except as the `Authorization: Bearer` header to the qdiv0 API; the personal key only reaches the deployments and GPUs endpoints.
 
@@ -142,8 +143,9 @@ On Pi builds that support `pi.registerTool`, the plugin registers `qdiv0_read_do
 - `paths` (required) — 1 to 10 local file paths (relative paths resolve against the current working directory; leading `@` prefixes are normalized). Total decoded size across all files in one call is capped client-side at 50 MiB, and missing, empty, unreadable, or directory paths are rejected before any request is sent.
 - `prompt` (optional) — instruction or question about the document(s); defaults to an accurate extraction and summary of the main content, structure, and key data or tables.
 - `model` (optional) — qdiv0 model id; defaults to `unlimited:qwen/qwen4-35b` (0 AI credits).
+- `timeoutMs` (optional) — request timeout in milliseconds (integer, `1000` to `1800000`; out-of-range numbers clamp to the bounds and invalid values fall back to the next source). Precedence: explicit `timeoutMs` > `QDIV0_DOCUMENT_TIMEOUT_MS` > `120000` ms (120 s) default.
 
-Authentication uses the same key resolution order as chat and `/qdiv0:credits` (stored Pi credential for `qdiv0` first, then `QDIV0_API_KEY`) and works with both account (`tk_`) and personal (`uk_`) keys. When Pi exposes `pi.appendUsage` and the response includes token usage, the tool reports it defensively without failing older Pi builds.
+Authentication uses the same key resolution order as chat and `/qdiv0:credits` (stored Pi credential for `qdiv0` first, then `QDIV0_API_KEY`) and works with both account (`tk_`) and personal (`uk_`) keys. The 50 MiB cap is measured on decoded file bytes, so the base64-encoded request body is roughly a third larger, and the whole request must finish inside the timeout (default 120 s, configurable via `QDIV0_DOCUMENT_TIMEOUT_MS` or the optional `timeoutMs` parameter within `1000`–`1800000` ms). When Pi exposes `pi.appendUsage` and the response includes token usage, the tool reports it defensively without failing older Pi builds.
 ## Web search (`qdiv0_web_search`)
 
 `qdiv0_web_search` searches the web through `POST /v1/responses` with `tools: [{ type: "web_search" }]` and `store: false` (zero-logs compatible), returning a sourced summary with URLs. It runs with Pi's `executionMode: "sequential"` so concurrent search bursts do not degrade the backend.

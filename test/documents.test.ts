@@ -1,8 +1,8 @@
-import { after, afterEach, beforeEach, describe, it } from "node:test";
+import { after, afterEach, beforeEach, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import qdiv0Extension from "../src/index.ts";
 import { QDIV0_BASE_URL } from "../src/catalog.ts";
 import {
@@ -42,17 +42,122 @@ after(() => {
 	rmSync(tempDir, { recursive: true, force: true });
 });
 
+const DOCUMENT_TIMEOUT_ENV = "QDIV0_DOCUMENT_TIMEOUT_MS";
+const MIN_TIMEOUT_MS = 1_000;
+const MAX_TIMEOUT_MS = 1_800_000;
+const DEFAULT_TIMEOUT_MS = 120_000;
+
+// Shared 50 MiB + 1 byte buffer allocated once at module scope for size-boundary tests.
+const shared50MiBPlus1 = Buffer.alloc(MAX_DOCUMENT_TOTAL_BYTES + 1, 0x41);
+const shared50MiB = shared50MiBPlus1.subarray(0, MAX_DOCUMENT_TOTAL_BYTES);
+
 let savedApiKey: string | undefined;
+let savedTimeoutEnv: string | undefined;
 
 beforeEach(() => {
 	savedApiKey = process.env[QDIV0_API_KEY_ENV];
 	delete process.env[QDIV0_API_KEY_ENV];
+	savedTimeoutEnv = process.env[DOCUMENT_TIMEOUT_ENV];
+	delete process.env[DOCUMENT_TIMEOUT_ENV];
 });
 
 afterEach(() => {
 	if (savedApiKey === undefined) delete process.env[QDIV0_API_KEY_ENV];
 	else process.env[QDIV0_API_KEY_ENV] = savedApiKey;
+	if (savedTimeoutEnv === undefined) delete process.env[DOCUMENT_TIMEOUT_ENV];
+	else process.env[DOCUMENT_TIMEOUT_ENV] = savedTimeoutEnv;
 });
+
+function flushMicrotasks(): Promise<void> {
+	return new Promise((resolve) => setImmediate(resolve));
+}
+
+async function withMockTimers<T>(
+	fn: (helpers: { tick: (ms: number) => void; activeTimerCount: () => number }) => Promise<T>,
+): Promise<T> {
+	mock.timers.enable({ apis: ["setTimeout"] });
+	const active = new Set<ReturnType<typeof setTimeout>>();
+	const mockedSetTimeout = globalThis.setTimeout;
+	const mockedClearTimeout = globalThis.clearTimeout;
+	globalThis.setTimeout = ((callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+		const id = mockedSetTimeout(
+			(...cbArgs: unknown[]) => {
+				active.delete(id);
+				callback(...cbArgs);
+			},
+			delay,
+			...args,
+		);
+		active.add(id);
+		return id;
+	}) as typeof setTimeout;
+	globalThis.clearTimeout = ((id?: ReturnType<typeof setTimeout>) => {
+		if (id !== undefined) active.delete(id);
+		return mockedClearTimeout(id);
+	}) as typeof clearTimeout;
+
+	try {
+		return await fn({
+			tick: (ms: number) => mock.timers.tick(ms),
+			activeTimerCount: () => active.size,
+		});
+	} finally {
+		globalThis.setTimeout = mockedSetTimeout;
+		globalThis.clearTimeout = mockedClearTimeout;
+		mock.timers.reset();
+	}
+}
+
+function makeHangingFetch(): {
+	fetchImpl: typeof fetch;
+	calls: RecordedCall[];
+	waitForCall: () => Promise<RecordedCall>;
+} {
+	let resolveCall: ((call: RecordedCall) => void) | undefined;
+	const callPromise = new Promise<RecordedCall>((resolve) => {
+		resolveCall = resolve;
+	});
+	const { fetchImpl, calls } = makeFetch(
+		(call) =>
+			new Promise<Response>((_resolve, reject) => {
+				resolveCall?.(call);
+				call.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+			}),
+	);
+	return { fetchImpl, calls, waitForCall: () => callPromise };
+}
+
+async function assertEffectiveTimeout<T>(
+	run: (fetchImpl: typeof fetch) => Promise<T>,
+	expectedMs: number,
+): Promise<{ result: T; call: RecordedCall; activeTimerCountAfter: number }> {
+	return withMockTimers(async ({ tick, activeTimerCount }) => {
+		const { fetchImpl, waitForCall } = makeHangingFetch();
+		let settled = false;
+		const promise = run(fetchImpl).finally(() => {
+			settled = true;
+		});
+		const call = await waitForCall();
+		await flushMicrotasks();
+
+		tick(expectedMs - 1);
+		await flushMicrotasks();
+		assert.equal(
+			settled,
+			false,
+			`expected request to still be pending at ${expectedMs - 1} ms (limit ${expectedMs} ms)`,
+		);
+		assert.equal(call.signal?.aborted, false, `signal aborted early before ${expectedMs} ms`);
+
+		tick(1);
+		await flushMicrotasks();
+		assert.equal(settled, true, `expected request to settle at ${expectedMs} ms`);
+		assert.equal(call.signal?.aborted, true, `signal must abort at ${expectedMs} ms`);
+
+		const result = await promise;
+		return { result, call, activeTimerCountAfter: activeTimerCount() };
+	});
+}
 
 function makeContext(options: { storedKey?: string; cwd?: string } = {}): DocumentToolContext {
 	return {
@@ -123,6 +228,9 @@ describe("qdiv0_read_document registration", () => {
 		assert.match(tool.description, /unlimited:qwen\/qwen4-35b/);
 		assert.match(tool.description, /50 MiB/);
 		assert.match(tool.description, /10/);
+		assert.match(tool.description, /timeout/i);
+		assert.match(tool.description, /120\s*s/);
+		assert.match(tool.description, /configurable/i);
 
 		assert.equal(typeof tool.promptSnippet, "string");
 		assert.ok(tool.promptSnippet && tool.promptSnippet.length > 0);
@@ -130,6 +238,8 @@ describe("qdiv0_read_document registration", () => {
 		for (const guideline of tool.promptGuidelines!) {
 			assert.match(guideline, /qdiv0_read_document/, "each guideline must name the tool");
 		}
+		assert.match(tool.promptGuidelines![1]!, /timeout/i);
+		assert.match(tool.promptGuidelines![1]!, /120\s*s/);
 
 		assert.equal(tool.parameters.type, "object");
 		assert.equal(tool.parameters.additionalProperties, false);
@@ -140,6 +250,17 @@ describe("qdiv0_read_document registration", () => {
 		assert.equal(tool.parameters.properties.paths?.maxItems, MAX_DOCUMENT_FILES);
 		assert.equal(tool.parameters.properties.prompt?.type, "string");
 		assert.equal(tool.parameters.properties.model?.type, "string");
+
+		const timeoutProp = tool.parameters.properties.timeoutMs as
+			| { type?: string; minimum?: number; maximum?: number; description?: string }
+			| undefined;
+		assert.ok(timeoutProp, "schema must expose timeoutMs");
+		assert.equal(timeoutProp.type, "integer");
+		assert.equal(timeoutProp.minimum, MIN_TIMEOUT_MS);
+		assert.equal(timeoutProp.maximum, MAX_TIMEOUT_MS);
+		assert.match(timeoutProp.description ?? "", /1000/);
+		assert.match(timeoutProp.description ?? "", /1800000/);
+		assert.match(timeoutProp.description ?? "", /override/i);
 	});
 
 	it("is wired into the extension when pi.registerTool is available", async () => {
@@ -679,19 +800,1354 @@ describe("qdiv0_read_document HTTP, payload, network, and abort handling", () =>
 		assert.match(liveRes.text, /cancelled/i);
 	});
 
-	it("reports request timeouts cleanly", async () => {
-		const { fetchImpl } = makeFetch(
+	it("fires timeout at the default 120 s limit and at an overridden timeoutMs via the registered tool", async () => {
+		const { result: defaultRes } = await assertEffectiveTimeout(
+			(fetchImpl) =>
+				qdiv0ReadDocumentResult(
+					{ paths: [samplePdfPath] },
+					makeContext({ storedKey: fakeAccountKey }),
+					{ fetchImpl },
+				),
+			DEFAULT_TIMEOUT_MS,
+		);
+		assert.equal(defaultRes.ok, false);
+		assert.equal(
+			defaultRes.text,
+			`qdiv0 document request timed out after 120s with 1 file sent, 0.00 MiB (${samplePdfBytes.byteLength} bytes); narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files) or raise the limit with the timeoutMs parameter (1000 to 1800000) or ${DOCUMENT_TIMEOUT_ENV}.`,
+		);
+
+		const { result: toolRes } = await assertEffectiveTimeout(async (fetchImpl) => {
+			const tools: DocumentToolDefinition[] = [];
+			registerDocumentTools({ registerTool: (t) => tools.push(t) }, { fetchImpl });
+			return tools[0]!.execute(
+				"call_timeout_param",
+				{ paths: [samplePdfPath, sampleCsvPath], timeoutMs: 900_000 },
+				undefined,
+				undefined,
+				makeContext({ storedKey: fakeAccountKey }),
+			);
+		}, 900_000);
+		const combinedBytes = samplePdfBytes.byteLength + sampleCsvBytes.byteLength;
+		assert.equal(
+			toolRes.content[0]!.text,
+			`qdiv0 document request timed out after 900s with 2 files sent, 0.00 MiB (${combinedBytes} bytes); narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files) or raise the limit with the timeoutMs parameter (1000 to 1800000) or ${DOCUMENT_TIMEOUT_ENV}.`,
+		);
+		assert.doesNotMatch(toolRes.content[0]!.text, /invoice\.pdf|ledger\.csv/);
+		assert.doesNotMatch(toolRes.content[0]!.text, new RegExp(fakeAccountKey));
+	});
+
+	it("applies timeout precedence: param > QDIV0_DOCUMENT_TIMEOUT_MS env > 120 s default", async () => {
+		const runRegistered = async (
+			fetchImpl: typeof fetch,
+			params: Record<string, unknown>,
+		): Promise<string> => {
+			const tools: DocumentToolDefinition[] = [];
+			registerDocumentTools({ registerTool: (t) => tools.push(t) }, { fetchImpl });
+			const out = await tools[0]!.execute(
+				"call_prec",
+				params,
+				undefined,
+				undefined,
+				makeContext({ storedKey: fakeAccountKey }),
+			);
+			return out.content[0]!.text;
+		};
+
+		// 1. param wins over env
+		process.env[DOCUMENT_TIMEOUT_ENV] = "10000";
+		const { result: paramText } = await assertEffectiveTimeout(
+			(fetchImpl) => runRegistered(fetchImpl, { paths: [samplePdfPath], timeoutMs: 5000 }),
+			5000,
+		);
+		assert.match(paramText, /^qdiv0 document request timed out after 5s /);
+
+		// 2. env wins over default
+		process.env[DOCUMENT_TIMEOUT_ENV] = "10000";
+		const { result: envText } = await assertEffectiveTimeout(
+			(fetchImpl) => runRegistered(fetchImpl, { paths: [samplePdfPath] }),
+			10000,
+		);
+		assert.match(envText, /^qdiv0 document request timed out after 10s /);
+
+		// 3. default wins when neither is present
+		delete process.env[DOCUMENT_TIMEOUT_ENV];
+		const { result: defaultText } = await assertEffectiveTimeout(
+			(fetchImpl) => runRegistered(fetchImpl, { paths: [samplePdfPath] }),
+			DEFAULT_TIMEOUT_MS,
+		);
+		assert.match(defaultText, /^qdiv0 document request timed out after 120s /);
+	});
+
+	it("clamps out-of-range values and falls back deterministically on invalid env and param values", async () => {
+		const runRegistered = async (
+			fetchImpl: typeof fetch,
+			params: Record<string, unknown>,
+		): Promise<string> => {
+			const tools: DocumentToolDefinition[] = [];
+			registerDocumentTools({ registerTool: (t) => tools.push(t) }, { fetchImpl });
+			const out = await tools[0]!.execute(
+				"call_bad_timeout",
+				params,
+				undefined,
+				undefined,
+				makeContext({ storedKey: fakeAccountKey }),
+			);
+			return out.content[0]!.text;
+		};
+
+		// Invalid env values all fall back to 120 s default and never disable timeout
+		for (const rawEnv of ["", "abc", "0", "-5", "NaN", "12s", "5000.5"]) {
+			process.env[DOCUMENT_TIMEOUT_ENV] = rawEnv;
+			await assertEffectiveTimeout(
+				(fetchImpl) => runRegistered(fetchImpl, { paths: [samplePdfPath] }),
+				DEFAULT_TIMEOUT_MS,
+			);
+		}
+
+		// Env clamping
+		process.env[DOCUMENT_TIMEOUT_ENV] = "999";
+		await assertEffectiveTimeout(
+			(fetchImpl) => runRegistered(fetchImpl, { paths: [samplePdfPath] }),
+			MIN_TIMEOUT_MS,
+		);
+		process.env[DOCUMENT_TIMEOUT_ENV] = "1800001";
+		await assertEffectiveTimeout(
+			(fetchImpl) => runRegistered(fetchImpl, { paths: [samplePdfPath] }),
+			MAX_TIMEOUT_MS,
+		);
+
+		// Param clamping and flooring
+		delete process.env[DOCUMENT_TIMEOUT_ENV];
+		for (const [rawParam, expected] of [
+			[999, MIN_TIMEOUT_MS],
+			[1800001, MAX_TIMEOUT_MS],
+			[1.5, MIN_TIMEOUT_MS],
+			[5000.9, 5000],
+		] as const) {
+			await assertEffectiveTimeout(
+				(fetchImpl) => runRegistered(fetchImpl, { paths: [samplePdfPath], timeoutMs: rawParam }),
+				expected,
+			);
+		}
+
+		// Invalid param values are ignored so next source (env, else default) applies
+		process.env[DOCUMENT_TIMEOUT_ENV] = "4000";
+		for (const badParam of ["5000", 0, -1, null, Number.NaN, Number.POSITIVE_INFINITY]) {
+			await assertEffectiveTimeout(
+				(fetchImpl) => runRegistered(fetchImpl, { paths: [samplePdfPath], timeoutMs: badParam }),
+				4000,
+			);
+		}
+		delete process.env[DOCUMENT_TIMEOUT_ENV];
+		for (const badParam of ["5000", 0, -1, null, Number.NaN]) {
+			await assertEffectiveTimeout(
+				(fetchImpl) => runRegistered(fetchImpl, { paths: [samplePdfPath], timeoutMs: badParam }),
+				DEFAULT_TIMEOUT_MS,
+			);
+		}
+	});
+
+	it("does not confuse timeout with outer cancellation or HTTP/payload failures", async () => {
+		// Outer abort -> cancelled, never timed out
+		const liveController = new AbortController();
+		const { fetchImpl: cancelFetch } = makeFetch(
 			(call) =>
 				new Promise<Response>((_resolve, reject) => {
 					call.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+					liveController.abort();
 				}),
+		);
+		const cancelRes = await qdiv0ReadDocumentResult(
+			{ paths: [samplePdfPath], timeoutMs: 1000 },
+			makeContext({ storedKey: fakeAccountKey }),
+			{ fetchImpl: cancelFetch, signal: liveController.signal },
+		);
+		assert.equal(cancelRes.ok, false);
+		assert.equal(cancelRes.text, "qdiv0 document request was cancelled.");
+		assert.doesNotMatch(cancelRes.text, /timed out/i);
+
+		// Timeout -> timed out, never cancelled
+		const { result: timeoutRes } = await assertEffectiveTimeout(
+			(fetchImpl) =>
+				qdiv0ReadDocumentResult(
+					{ paths: [samplePdfPath], timeoutMs: 1000 },
+					makeContext({ storedKey: fakeAccountKey }),
+					{ fetchImpl },
+				),
+			1000,
+		);
+		assert.equal(timeoutRes.ok, false);
+		assert.match(timeoutRes.text, /timed out after 1s/i);
+		assert.doesNotMatch(timeoutRes.text, /cancelled/i);
+
+		// HTTP 401 and malformed JSON still report their own errors with timeoutMs set
+		const { fetchImpl: http401Fetch } = makeFetch(() =>
+			jsonResponse({ error: { message: "bad key" } }, 401),
+		);
+		const http401Res = await qdiv0ReadDocumentResult(
+			{ paths: [samplePdfPath], timeoutMs: 1000 },
+			makeContext({ storedKey: fakeAccountKey }),
+			{ fetchImpl: http401Fetch },
+		);
+		assert.equal(http401Res.ok, false);
+		assert.match(http401Res.text, /HTTP 401/);
+		assert.doesNotMatch(http401Res.text, /timed out/i);
+
+		const { fetchImpl: badJsonFetch } = makeFetch(() => new Response("{bad", { status: 200 }));
+		const badJsonRes = await qdiv0ReadDocumentResult(
+			{ paths: [samplePdfPath], timeoutMs: 1000 },
+			makeContext({ storedKey: fakeAccountKey }),
+			{ fetchImpl: badJsonFetch },
+		);
+		assert.equal(badJsonRes.ok, false);
+		assert.match(badJsonRes.text, /invalid payload/i);
+		assert.doesNotMatch(badJsonRes.text, /timed out/i);
+	});
+
+	it("fails validation before fetch even when timeoutMs is set", async () => {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse({ output_text: "nope" }));
+		const missing = await qdiv0ReadDocumentResult(
+			{ paths: ["no-such-file.pdf"], timeoutMs: 1000 },
+			makeContext({ storedKey: fakeAccountKey }),
+			{ fetchImpl },
+		);
+		assert.equal(missing.ok, false);
+		assert.match(missing.text, /File not found/);
+
+		const oversizedFs: DocumentFsOps = {
+			stat: async () => ({
+				isDirectory: () => false,
+				isFile: () => true,
+				size: MAX_DOCUMENT_TOTAL_BYTES + 1,
+			}),
+			readFile: async () => {
+				throw new Error("should not read");
+			},
+		};
+		const oversized = await qdiv0ReadDocumentResult(
+			{ paths: ["huge.pdf"], timeoutMs: 1000 },
+			makeContext({ storedKey: fakeAccountKey }),
+			{ fetchImpl, fsOps: oversizedFs },
+		);
+		assert.equal(oversized.ok, false);
+		assert.match(oversized.text, /50 MiB/);
+		assert.equal(calls.length, 0);
+	});
+});
+
+describe("qdiv0_read_document size, stat, HTTP 400, and redaction fixes", () => {
+	it("reports undeterminable size honestly for NaN and Infinity stat sizes", async () => {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse({ output_text: "nope" }));
+		for (const badSize of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -1]) {
+			const badStatFs: DocumentFsOps = {
+				stat: async () => ({ isDirectory: () => false, isFile: () => true, size: badSize }),
+				readFile: async () => {
+					throw new Error("should not read");
+				},
+			};
+			const res = await qdiv0ReadDocumentResult(
+				{ paths: ["weird.xlsx"] },
+				makeContext({ storedKey: fakeAccountKey }),
+				{ fetchImpl, fsOps: badStatFs },
+			);
+			assert.equal(res.ok, false);
+			assert.equal(res.text, "File size could not be determined: weird.xlsx");
+			assert.doesNotMatch(res.text, /0 bytes|empty/i);
+		}
+		assert.equal(calls.length, 0);
+	});
+
+	it("reports byte-exact excess without contradicting itself at 50 MiB + 1 byte", async () => {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse({ output_text: "nope" }));
+		let readCalled = false;
+		const singleOverFs: DocumentFsOps = {
+			stat: async () => ({
+				isDirectory: () => false,
+				isFile: () => true,
+				size: MAX_DOCUMENT_TOTAL_BYTES + 1,
+			}),
+			readFile: async () => {
+				readCalled = true;
+				return Buffer.from("x");
+			},
+		};
+		const singleRes = await qdiv0ReadDocumentResult(
+			{ paths: ["over-by-one.pdf"] },
+			makeContext({ storedKey: fakeAccountKey }),
+			{ fetchImpl, fsOps: singleOverFs },
+		);
+		assert.equal(singleRes.ok, false);
+		assert.equal(
+			singleRes.text,
+			`Total document size exceeds the 50 MiB limit (${MAX_DOCUMENT_TOTAL_BYTES} bytes): ${MAX_DOCUMENT_TOTAL_BYTES + 1} bytes across 1 file.`,
+		);
+		assert.doesNotMatch(singleRes.text, /50\.00 MiB/);
+		assert.equal(readCalled, false);
+
+		const halfPlusOne = Math.floor(MAX_DOCUMENT_TOTAL_BYTES / 2) + 1;
+		const twoOverFs: DocumentFsOps = {
+			stat: async () => ({ isDirectory: () => false, isFile: () => true, size: halfPlusOne }),
+			readFile: async () => {
+				readCalled = true;
+				return Buffer.from("x");
+			},
+		};
+		const twoRes = await qdiv0ReadDocumentResult(
+			{ paths: ["a.pdf", "b.pdf"] },
+			makeContext({ storedKey: fakeAccountKey }),
+			{ fetchImpl, fsOps: twoOverFs },
+		);
+		assert.equal(twoRes.ok, false);
+		assert.equal(
+			twoRes.text,
+			`Total document size exceeds the 50 MiB limit (${MAX_DOCUMENT_TOTAL_BYTES} bytes): ${halfPlusOne * 2} bytes across 2 files.`,
+		);
+		assert.equal(readCalled, false);
+		assert.equal(calls.length, 0);
+	});
+
+	it("scrubs the API key before truncating HTTP error details at 200 characters", async () => {
+		const prefix = "x".repeat(190);
+		const messageWithStraddlingKey = `${prefix}${fakeAccountKey} trailing context`;
+		const { fetchImpl } = makeFetch(() =>
+			jsonResponse({ error: { message: messageWithStraddlingKey } }, 500),
 		);
 		const res = await qdiv0ReadDocumentResult(
 			{ paths: [samplePdfPath] },
 			makeContext({ storedKey: fakeAccountKey }),
-			{ fetchImpl, timeoutMs: 25 },
+			{ fetchImpl },
 		);
 		assert.equal(res.ok, false);
-		assert.match(res.text, /timed out/i);
+		assert.doesNotMatch(res.text, /tk_dummy/);
+		assert.doesNotMatch(res.text, new RegExp(fakeAccountKey.slice(0, 8)));
+		assert.equal(res.text, `qdiv0 document service error (HTTP 500): ${prefix}[redacted].`);
+	});
+
+	it("maps HTTP 400 to an actionable context-limit message distinct from auth rejection", async () => {
+		const { fetchImpl: withDetail } = makeFetch(() =>
+			jsonResponse(
+				{ error: { message: "responses upstream returned HTTP 400 (client error)" } },
+				400,
+			),
+		);
+		const resWithDetail = await qdiv0ReadDocumentResult(
+			{ paths: [samplePdfPath] },
+			makeContext({ storedKey: fakeAccountKey }),
+			{ fetchImpl: withDetail },
+		);
+		assert.equal(resWithDetail.ok, false);
+		assert.equal(
+			resWithDetail.text,
+			"qdiv0 document request could not be processed (HTTP 400): responses upstream returned HTTP 400 (client error). The input may be more than the model can take in: send fewer or smaller files, or ask for a shorter answer.",
+		);
+		assert.doesNotMatch(resWithDetail.text, /was rejected/i);
+
+		const { fetchImpl: noDetail } = makeFetch(() => new Response("bad request", { status: 400 }));
+		const resNoDetail = await qdiv0ReadDocumentResult(
+			{ paths: [samplePdfPath] },
+			makeContext({ storedKey: fakeAccountKey }),
+			{ fetchImpl: noDetail },
+		);
+		assert.equal(resNoDetail.ok, false);
+		assert.equal(
+			resNoDetail.text,
+			"qdiv0 document request could not be processed (HTTP 400). The input may be more than the model can take in: send fewer or smaller files, or ask for a shorter answer.",
+		);
+	});
+});
+
+describe("qdiv0_read_document boundaries — file count", () => {
+	it("rejects empty array and non-array paths before any stat or fetch", async () => {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse({ output_text: "nope" }));
+		let statCalls = 0;
+		const spyFs: DocumentFsOps = {
+			stat: async () => {
+				statCalls++;
+				return { isDirectory: () => false, isFile: () => true, size: 10 };
+			},
+			readFile: async () => Buffer.from("x"),
+		};
+
+		for (const badPaths of [[], "invoice.pdf", null, { a: 1 }]) {
+			const res = await qdiv0ReadDocumentResult(
+				{ paths: badPaths },
+				makeContext({ storedKey: fakeAccountKey }),
+				{ fetchImpl, fsOps: spyFs },
+			);
+			assert.equal(res.ok, false);
+			assert.equal(
+				res.text,
+				`Invalid paths: provide a non-empty array of 1 to ${MAX_DOCUMENT_FILES} local file paths.`,
+			);
+		}
+		assert.equal(statCalls, 0);
+		assert.equal(calls.length, 0);
+	});
+
+	it("accepts 1 file and exactly 10 files, and rejects 11 files before any stat or fetch", async () => {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse({ output_text: "ok" }));
+		let statCalls = 0;
+		const okFs: DocumentFsOps = {
+			stat: async () => {
+				statCalls++;
+				return { isDirectory: () => false, isFile: () => true, size: 4 };
+			},
+			readFile: async () => Buffer.from("data"),
+		};
+
+		const oneRes = await qdiv0ReadDocumentResult(
+			{ paths: ["doc1.pdf"] },
+			makeContext({ storedKey: fakeAccountKey }),
+			{ fetchImpl, fsOps: okFs },
+		);
+		assert.equal(oneRes.ok, true);
+		assert.equal(calls.length, 1);
+
+		const tenPaths = Array.from({ length: 10 }, (_, i) => `doc-${i + 1}.pdf`);
+		const tenRes = await qdiv0ReadDocumentResult(
+			{ paths: tenPaths },
+			makeContext({ storedKey: fakeAccountKey }),
+			{ fetchImpl, fsOps: okFs },
+		);
+		assert.equal(tenRes.ok, true);
+		const tenBody = calls[1]!.body as {
+			input: Array<{ content: Array<{ type: string; filename?: string }> }>;
+		};
+		const inputFiles = tenBody.input[0]!.content.filter((part) => part.type === "input_file");
+		assert.equal(inputFiles.length, 10);
+
+		const statBeforeEleven = statCalls;
+		const elevenPaths = Array.from({ length: 11 }, (_, i) => `doc-${i + 1}.pdf`);
+		const elevenRes = await qdiv0ReadDocumentResult(
+			{ paths: elevenPaths },
+			makeContext({ storedKey: fakeAccountKey }),
+			{ fetchImpl, fsOps: okFs },
+		);
+		assert.equal(elevenRes.ok, false);
+		assert.equal(elevenRes.text, "Too many files: received 11, maximum is 10 files per request.");
+		assert.equal(statCalls, statBeforeEleven);
+		assert.equal(calls.length, 2);
+	});
+
+	it("names the bad index for non-string or blank entries, rejects bare @, and strips only one leading @", async () => {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse({ output_text: "ok" }));
+		const seenStats: string[] = [];
+		const spyFs: DocumentFsOps = {
+			stat: async (p) => {
+				seenStats.push(p);
+				return { isDirectory: () => false, isFile: () => true, size: 4 };
+			},
+			readFile: async () => Buffer.from("data"),
+		};
+
+		const nonString = await qdiv0ReadDocumentResult(
+			{ paths: ["a.pdf", "b.pdf", 42] },
+			makeContext({ storedKey: fakeAccountKey }),
+			{ fetchImpl, fsOps: spyFs },
+		);
+		assert.equal(nonString.ok, false);
+		assert.equal(nonString.text, "Invalid path at index 2: expected a non-empty string.");
+
+		for (const blank of ["", "   "]) {
+			const blankRes = await qdiv0ReadDocumentResult(
+				{ paths: ["a.pdf", blank] },
+				makeContext({ storedKey: fakeAccountKey }),
+				{ fetchImpl, fsOps: spyFs },
+			);
+			assert.equal(blankRes.ok, false);
+			assert.equal(blankRes.text, "Invalid path at index 1: path must not be empty.");
+		}
+
+		const bareAt = await qdiv0ReadDocumentResult(
+			{ paths: ["@"] },
+			makeContext({ storedKey: fakeAccountKey }),
+			{ fetchImpl, fsOps: spyFs },
+		);
+		assert.equal(bareAt.ok, false);
+		assert.equal(bareAt.text, "Invalid path at index 0: path must not be empty.");
+		assert.equal(seenStats.length, 0);
+		assert.equal(calls.length, 0);
+
+		// @@file.xlsx strips only one leading @ so filenames literally starting with @ remain addressable.
+		const doubleAt = await qdiv0ReadDocumentResult(
+			{ paths: ["@@file.xlsx"] },
+			makeContext({ storedKey: fakeAccountKey, cwd: "/virtual/work" }),
+			{ fetchImpl, fsOps: spyFs },
+		);
+		assert.equal(doubleAt.ok, true);
+		assert.equal(seenStats[0], resolve("/virtual/work", "@file.xlsx"));
+		const body = calls[0]!.body as {
+			input: Array<{ content: Array<{ type: string; filename?: string }> }>;
+		};
+		assert.equal(body.input[0]!.content[0]!.filename, "@file.xlsx");
+	});
+});
+
+describe("qdiv0_read_document boundaries — total size (decoded 50 MiB)", () => {
+	it("allows exactly 50 MiB decoded even though base64 expands the HTTP body to ~66.7 MiB", async () => {
+		let capturedBodyLength = 0;
+		let capturedBase64Length = 0;
+		const rawFetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+			const rawBody = typeof init?.body === "string" ? init.body : "";
+			capturedBodyLength = rawBody.length;
+			const marker = '"file_data":"';
+			const start = rawBody.indexOf(marker) + marker.length;
+			const end = rawBody.indexOf('"', start);
+			capturedBase64Length = end - start;
+			return jsonResponse({ output_text: "50 MiB decoded ok" });
+		}) as typeof fetch;
+
+		const exact50Fs: DocumentFsOps = {
+			stat: async () => ({
+				isDirectory: () => false,
+				isFile: () => true,
+				size: MAX_DOCUMENT_TOTAL_BYTES,
+			}),
+			readFile: async () => shared50MiB,
+		};
+
+		const res = await qdiv0ReadDocumentResult(
+			{ paths: ["exact-50mib.bin"] },
+			makeContext({ storedKey: fakeAccountKey }),
+			{ fetchImpl: rawFetch, fsOps: exact50Fs },
+		);
+
+		assert.equal(res.ok, true);
+		assert.equal(res.text, "50 MiB decoded ok");
+		const expectedBase64Bytes = Math.ceil(MAX_DOCUMENT_TOTAL_BYTES / 3) * 4;
+		assert.equal(capturedBase64Length, expectedBase64Bytes);
+		assert.ok(
+			capturedBodyLength > MAX_DOCUMENT_TOTAL_BYTES,
+			`expected JSON body (${capturedBodyLength}) to exceed 50 MiB due to base64 expansion`,
+		);
+	});
+
+	it("reports 0.00 MiB (1 byte) cleanly at the 1-byte floor when timing out", async () => {
+		const oneByteFs: DocumentFsOps = {
+			stat: async () => ({ isDirectory: () => false, isFile: () => true, size: 1 }),
+			readFile: async () => Buffer.from("a"),
+		};
+		const { result } = await assertEffectiveTimeout(
+			(fetchImpl) =>
+				qdiv0ReadDocumentResult(
+					{ paths: ["tiny.csv"], timeoutMs: 1000 },
+					makeContext({ storedKey: fakeAccountKey }),
+					{ fetchImpl, fsOps: oneByteFs },
+				),
+			1000,
+		);
+		assert.equal(result.ok, false);
+		assert.equal(
+			result.text,
+			`qdiv0 document request timed out after 1s with 1 file sent, 0.00 MiB (1 byte); narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files) or raise the limit with the timeoutMs parameter (1000 to 1800000) or ${DOCUMENT_TIMEOUT_ENV}.`,
+		);
+	});
+});
+
+describe("qdiv0_read_document boundaries — empty and irregular inputs", () => {
+	it("rejects 0-byte stat, 0-byte readFile, directory, non-regular file, ENOENT, and EACCES without leaking paths", async () => {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse({ output_text: "nope" }));
+		const ctx = makeContext({ storedKey: fakeAccountKey });
+
+		const zeroStatFs: DocumentFsOps = {
+			stat: async () => ({ isDirectory: () => false, isFile: () => true, size: 0 }),
+			readFile: async () => {
+				throw new Error("should not read");
+			},
+		};
+		const zeroStat = await qdiv0ReadDocumentResult({ paths: ["empty.csv"] }, ctx, {
+			fetchImpl,
+			fsOps: zeroStatFs,
+		});
+		assert.equal(zeroStat.ok, false);
+		assert.equal(zeroStat.text, "File is empty (0 bytes): empty.csv");
+
+		const zeroReadFs: DocumentFsOps = {
+			stat: async () => ({ isDirectory: () => false, isFile: () => true, size: 12 }),
+			readFile: async () => Buffer.alloc(0),
+		};
+		const zeroRead = await qdiv0ReadDocumentResult({ paths: ["shrunk.csv"] }, ctx, {
+			fetchImpl,
+			fsOps: zeroReadFs,
+		});
+		assert.equal(zeroRead.ok, false);
+		assert.equal(zeroRead.text, "File is empty (0 bytes): shrunk.csv");
+
+		const dirFs: DocumentFsOps = {
+			stat: async () => ({ isDirectory: () => true, isFile: () => false, size: 4096 }),
+			readFile: async () => {
+				throw new Error("should not read");
+			},
+		};
+		const dirRes = await qdiv0ReadDocumentResult({ paths: ["some-dir"] }, ctx, {
+			fetchImpl,
+			fsOps: dirFs,
+		});
+		assert.equal(dirRes.ok, false);
+		assert.equal(dirRes.text, "Path is a directory, not a file: some-dir");
+
+		const fifoFs: DocumentFsOps = {
+			stat: async () => ({ isDirectory: () => false, isFile: () => false, size: 0 }),
+			readFile: async () => {
+				throw new Error("should not read");
+			},
+		};
+		const fifoRes = await qdiv0ReadDocumentResult({ paths: ["named.fifo"] }, ctx, {
+			fetchImpl,
+			fsOps: fifoFs,
+		});
+		assert.equal(fifoRes.ok, false);
+		assert.equal(fifoRes.text, "Path is not a regular file: named.fifo");
+
+		const enoentFs: DocumentFsOps = {
+			stat: async () => {
+				throw Object.assign(new Error(`ENOENT: ${tempDir}/missing.pdf`), { code: "ENOENT" });
+			},
+			readFile: async () => {
+				throw new Error("should not read");
+			},
+		};
+		const enoentRes = await qdiv0ReadDocumentResult({ paths: ["missing.pdf"] }, ctx, {
+			fetchImpl,
+			fsOps: enoentFs,
+		});
+		assert.equal(enoentRes.ok, false);
+		assert.equal(enoentRes.text, "File not found: missing.pdf");
+
+		const eaccesFs: DocumentFsOps = {
+			stat: async () => {
+				throw Object.assign(new Error(`EACCES: ${tempDir}/restricted.pdf`), { code: "EACCES" });
+			},
+			readFile: async () => {
+				throw new Error("should not read");
+			},
+		};
+		const eaccesRes = await qdiv0ReadDocumentResult({ paths: ["restricted.pdf"] }, ctx, {
+			fetchImpl,
+			fsOps: eaccesFs,
+		});
+		assert.equal(eaccesRes.ok, false);
+		assert.equal(eaccesRes.text, "File is not readable: restricted.pdf");
+		assert.doesNotMatch(eaccesRes.text, new RegExp(tempDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+		assert.doesNotMatch(eaccesRes.text, /\bat\s+/);
+		assert.equal(calls.length, 0);
+	});
+
+	it("fails mixed valid and invalid paths during stat before any readFile or fetch", async () => {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse({ output_text: "nope" }));
+		const events: string[] = [];
+		const orderedFs: DocumentFsOps = {
+			stat: async (p) => {
+				events.push(`stat:${p}`);
+				if (p.endsWith("bad.pdf")) {
+					throw Object.assign(new Error("no such file"), { code: "ENOENT" });
+				}
+				return { isDirectory: () => false, isFile: () => true, size: 128 };
+			},
+			readFile: async (p) => {
+				events.push(`read:${p}`);
+				return Buffer.from("content");
+			},
+		};
+
+		const res = await qdiv0ReadDocumentResult(
+			{ paths: ["good.pdf", "bad.pdf"] },
+			makeContext({ storedKey: fakeAccountKey, cwd: "/virtual/mix" }),
+			{ fetchImpl, fsOps: orderedFs },
+		);
+
+		assert.equal(res.ok, false);
+		assert.equal(res.text, "File not found: bad.pdf");
+		assert.deepEqual(events, [
+			`stat:${resolve("/virtual/mix", "good.pdf")}`,
+			`stat:${resolve("/virtual/mix", "bad.pdf")}`,
+		]);
+		assert.equal(calls.length, 0);
+	});
+});
+
+describe("qdiv0_read_document boundaries — growing file (stat vs read)", () => {
+	it("rejects when a file grows past 50 MiB between stat and readFile", async () => {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse({ output_text: "nope" }));
+		const growingFs: DocumentFsOps = {
+			stat: async () => ({ isDirectory: () => false, isFile: () => true, size: 10 }),
+			readFile: async () => shared50MiBPlus1,
+		};
+
+		const res = await qdiv0ReadDocumentResult(
+			{ paths: ["grew.csv"] },
+			makeContext({ storedKey: fakeAccountKey }),
+			{ fetchImpl, fsOps: growingFs },
+		);
+
+		assert.equal(res.ok, false);
+		assert.equal(
+			res.text,
+			`Total document size exceeds the 50 MiB limit (${MAX_DOCUMENT_TOTAL_BYTES} bytes): ${MAX_DOCUMENT_TOTAL_BYTES + 1} bytes across 1 file.`,
+		);
+		assert.equal(calls.length, 0);
+	});
+
+	it("allows a file whose actual read bytes are smaller than stat reported", async () => {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse({ output_text: "shrunk ok" }));
+		const shrinkingFs: DocumentFsOps = {
+			stat: async () => ({ isDirectory: () => false, isFile: () => true, size: 4096 }),
+			readFile: async () => Buffer.from("0123456789"),
+		};
+
+		const res = await qdiv0ReadDocumentResult(
+			{ paths: ["shrunk-valid.csv"] },
+			makeContext({ storedKey: fakeAccountKey }),
+			{ fetchImpl, fsOps: shrinkingFs },
+		);
+
+		assert.equal(res.ok, true);
+		assert.equal(res.text, "shrunk ok");
+		assert.equal(calls.length, 1);
+		const body = calls[0]!.body as {
+			input: Array<{ content: Array<{ file_data?: string }> }>;
+		};
+		assert.equal(body.input[0]!.content[0]!.file_data, Buffer.from("0123456789").toString("base64"));
+	});
+});
+
+describe("qdiv0_read_document boundaries — duplicates and naming", () => {
+	it("counts duplicate paths twice toward the 50 MiB limit and sends them twice when within limit", async () => {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse({ output_text: "dupes ok" }));
+
+		const thirtyMiB = 30 * 1024 * 1024;
+		const bigDupeFs: DocumentFsOps = {
+			stat: async () => ({ isDirectory: () => false, isFile: () => true, size: thirtyMiB }),
+			readFile: async () => {
+				throw new Error("should not read");
+			},
+		};
+		const overRes = await qdiv0ReadDocumentResult(
+			{ paths: ["same.pdf", "same.pdf"] },
+			makeContext({ storedKey: fakeAccountKey }),
+			{ fetchImpl, fsOps: bigDupeFs },
+		);
+		assert.equal(overRes.ok, false);
+		assert.equal(
+			overRes.text,
+			`Total document size exceeds the 50 MiB limit (${MAX_DOCUMENT_TOTAL_BYTES} bytes): ${thirtyMiB * 2} bytes across 2 files.`,
+		);
+		assert.equal(calls.length, 0);
+
+		const smallRes = await qdiv0ReadDocumentResult(
+			{ paths: [sampleCsvPath, sampleCsvPath] },
+			makeContext({ storedKey: fakeAccountKey }),
+			{ fetchImpl },
+		);
+		assert.equal(smallRes.ok, true);
+		const body = calls[0]!.body as {
+			input: Array<{ content: Array<{ type: string; filename?: string }> }>;
+		};
+		const files = body.input[0]!.content.filter((c) => c.type === "input_file");
+		assert.equal(files.length, 2);
+		assert.equal(files[0]!.filename, "ledger.csv");
+		assert.equal(files[1]!.filename, "ledger.csv");
+	});
+
+	it("preserves spaces, accents, emoji, and CJK in filenames and resolves relative, absolute, and default cwd paths", async () => {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse({ output_text: "named ok" }));
+		const unicodeName = "reporte año 2026 📊 財務.xlsx";
+		const seenStats: string[] = [];
+		const spyFs: DocumentFsOps = {
+			stat: async (p) => {
+				seenStats.push(p);
+				return { isDirectory: () => false, isFile: () => true, size: 8 };
+			},
+			readFile: async () => Buffer.from("payload!"),
+		};
+
+		const customCwd = "/virtual/custom-cwd";
+		const absPath = "/virtual/abs/absolute.pdf";
+		const relAndAbs = await qdiv0ReadDocumentResult(
+			{ paths: [unicodeName, absPath] },
+			makeContext({ storedKey: fakeAccountKey, cwd: customCwd }),
+			{ fetchImpl, fsOps: spyFs },
+		);
+		assert.equal(relAndAbs.ok, true);
+		assert.equal(seenStats[0], resolve(customCwd, unicodeName));
+		assert.equal(seenStats[1], resolve(absPath));
+		const body = calls[0]!.body as {
+			input: Array<{ content: Array<{ filename?: string }> }>;
+		};
+		assert.equal(body.input[0]!.content[0]!.filename, unicodeName);
+		assert.equal(body.input[0]!.content[1]!.filename, "absolute.pdf");
+
+		// Missing ctx.cwd falls back to process.cwd()
+		const noCwdCtx: DocumentToolContext = {
+			modelRegistry: { getApiKeyForProvider: async () => fakeAccountKey },
+		};
+		const fallbackRes = await qdiv0ReadDocumentResult(
+			{ paths: ["rel-fallback.csv"] },
+			noCwdCtx,
+			{ fetchImpl, fsOps: spyFs },
+		);
+		assert.equal(fallbackRes.ok, true);
+		assert.equal(seenStats[2], resolve(process.cwd(), "rel-fallback.csv"));
+	});
+});
+
+describe("qdiv0_read_document boundaries — prompt and model", () => {
+	it("handles omitted, whitespace, non-string, 100k-char, and Spanish prompts plus model trimming and validation", async () => {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse({ output_text: "ok" }));
+		const ctx = makeContext({ storedKey: fakeAccountKey });
+
+		// Omitted prompt and model -> defaults
+		await qdiv0ReadDocumentResult({ paths: [sampleCsvPath] }, ctx, { fetchImpl });
+		const body0 = calls[0]!.body as {
+			model: string;
+			input: Array<{ content: Array<{ text?: string }> }>;
+		};
+		assert.equal(body0.model, DEFAULT_DOCUMENT_MODEL);
+		assert.equal(body0.input[0]!.content[1]!.text, DEFAULT_DOCUMENT_PROMPT);
+
+		// Whitespace prompt -> default prompt
+		await qdiv0ReadDocumentResult({ paths: [sampleCsvPath], prompt: "   \t\n  " }, ctx, { fetchImpl });
+		const body1 = calls[1]!.body as { input: Array<{ content: Array<{ text?: string }> }> };
+		assert.equal(body1.input[0]!.content[1]!.text, DEFAULT_DOCUMENT_PROMPT);
+
+		// Non-string prompt -> exact error
+		const badPrompt = await qdiv0ReadDocumentResult(
+			{ paths: [sampleCsvPath], prompt: { text: "no" } },
+			ctx,
+			{ fetchImpl },
+		);
+		assert.equal(badPrompt.ok, false);
+		assert.equal(badPrompt.text, "Invalid prompt: expected a string.");
+
+		// 100,000-character prompt -> sent untruncated
+		const longPrompt = "A".repeat(100_000);
+		await qdiv0ReadDocumentResult({ paths: [sampleCsvPath], prompt: longPrompt }, ctx, { fetchImpl });
+		const body2 = calls[2]!.body as { input: Array<{ content: Array<{ text?: string }> }> };
+		assert.equal(body2.input[0]!.content[1]!.text, longPrompt);
+		assert.equal(body2.input[0]!.content[1]!.text?.length, 100_000);
+
+		// Spanish prompt with accents and ñ -> byte-exact
+		const spanishPrompt =
+			"Extrae cada fila con encabezados literales, años, montos, fórmulas y notas de facturación.";
+		await qdiv0ReadDocumentResult(
+			{ paths: [sampleCsvPath], prompt: spanishPrompt, model: "  qwen/qwen3-8b  " },
+			ctx,
+			{ fetchImpl },
+		);
+		const body3 = calls[3]!.body as {
+			model: string;
+			input: Array<{ content: Array<{ text?: string }> }>;
+		};
+		assert.equal(body3.input[0]!.content[1]!.text, spanishPrompt);
+		assert.equal(body3.model, "qwen/qwen3-8b");
+
+		// Empty / whitespace model -> exact error
+		for (const badModel of ["", "   "]) {
+			const res = await qdiv0ReadDocumentResult(
+				{ paths: [sampleCsvPath], model: badModel },
+				ctx,
+				{ fetchImpl },
+			);
+			assert.equal(res.ok, false);
+			assert.equal(res.text, "Invalid model: expected a non-empty string.");
+		}
+		assert.equal(calls.length, 4);
+	});
+});
+
+describe("qdiv0_read_document boundaries — time", () => {
+	it("accepts exact minimum (1000) and maximum (1800000) timeoutMs bounds as given", async () => {
+		const { result: minRes } = await assertEffectiveTimeout(
+			(fetchImpl) =>
+				qdiv0ReadDocumentResult(
+					{ paths: [samplePdfPath], timeoutMs: MIN_TIMEOUT_MS },
+					makeContext({ storedKey: fakeAccountKey }),
+					{ fetchImpl },
+				),
+			MIN_TIMEOUT_MS,
+		);
+		assert.match(minRes.text, /^qdiv0 document request timed out after 1s /);
+
+		const { result: maxRes } = await assertEffectiveTimeout(
+			(fetchImpl) =>
+				qdiv0ReadDocumentResult(
+					{ paths: [samplePdfPath], timeoutMs: MAX_TIMEOUT_MS },
+					makeContext({ storedKey: fakeAccountKey }),
+					{ fetchImpl },
+				),
+			MAX_TIMEOUT_MS,
+		);
+		assert.match(maxRes.text, /^qdiv0 document request timed out after 1800s /);
+	});
+
+	it("leaves zero dangling timers after success, timeout, cancellation, and HTTP error", async () => {
+		// 1. Success
+		await withMockTimers(async ({ activeTimerCount }) => {
+			const { fetchImpl } = makeFetch(() => jsonResponse({ output_text: "fast ok" }));
+			const res = await qdiv0ReadDocumentResult(
+				{ paths: [samplePdfPath], timeoutMs: 5000 },
+				makeContext({ storedKey: fakeAccountKey }),
+				{ fetchImpl },
+			);
+			assert.equal(res.ok, true);
+			assert.equal(activeTimerCount(), 0, "timer must be cleared after success");
+		});
+
+		// 2. Timeout
+		const { activeTimerCountAfter } = await assertEffectiveTimeout(
+			(fetchImpl) =>
+				qdiv0ReadDocumentResult(
+					{ paths: [samplePdfPath], timeoutMs: 2000 },
+					makeContext({ storedKey: fakeAccountKey }),
+					{ fetchImpl },
+				),
+			2000,
+		);
+		assert.equal(activeTimerCountAfter, 0, "timer must be cleared after timeout");
+
+		// 3. Cancellation
+		await withMockTimers(async ({ activeTimerCount }) => {
+			const outer = new AbortController();
+			const { fetchImpl } = makeFetch(
+				(call) =>
+					new Promise<Response>((_resolve, reject) => {
+						call.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+						outer.abort();
+					}),
+			);
+			const res = await qdiv0ReadDocumentResult(
+				{ paths: [samplePdfPath], timeoutMs: 5000 },
+				makeContext({ storedKey: fakeAccountKey }),
+				{ fetchImpl, signal: outer.signal },
+			);
+			assert.equal(res.ok, false);
+			assert.equal(res.text, "qdiv0 document request was cancelled.");
+			assert.equal(activeTimerCount(), 0, "timer must be cleared after cancellation");
+		});
+
+		// 4. HTTP error
+		await withMockTimers(async ({ activeTimerCount }) => {
+			const { fetchImpl } = makeFetch(() => jsonResponse({ message: "boom" }, 500));
+			const res = await qdiv0ReadDocumentResult(
+				{ paths: [samplePdfPath], timeoutMs: 5000 },
+				makeContext({ storedKey: fakeAccountKey }),
+				{ fetchImpl },
+			);
+			assert.equal(res.ok, false);
+			assert.equal(activeTimerCount(), 0, "timer must be cleared after HTTP error");
+		});
+	});
+
+	it("lets success win when the response resolves at the exact deadline tick", async () => {
+		await withMockTimers(async ({ tick, activeTimerCount }) => {
+			let resolveResponse: ((res: Response) => void) | undefined;
+			let resolveCalled: (() => void) | undefined;
+			const called = new Promise<void>((resolve) => {
+				resolveCalled = resolve;
+			});
+			// Schedule the response resolution at t = 5000 ms before the request registers its 5000 ms timeout.
+			setTimeout(() => {
+				resolveResponse?.(jsonResponse({ output_text: "made it right at the buzzer" }));
+			}, 5000);
+
+			const { fetchImpl } = makeFetch(
+				() =>
+					new Promise<Response>((resolve) => {
+						resolveResponse = resolve;
+						resolveCalled?.();
+					}),
+			);
+			const pending = qdiv0ReadDocumentResult(
+				{ paths: [samplePdfPath], timeoutMs: 5000 },
+				makeContext({ storedKey: fakeAccountKey }),
+				{ fetchImpl },
+			);
+			await called;
+			await flushMicrotasks();
+
+			tick(5000);
+			await flushMicrotasks();
+			const res = await pending;
+			assert.equal(res.ok, true);
+			assert.equal(res.text, "made it right at the buzzer");
+			assert.equal(activeTimerCount(), 0);
+		});
+	});
+
+	it("does not turn a completed response into cancelled when outer signal aborts after body read", async () => {
+		const outer = new AbortController();
+		const { fetchImpl } = makeFetch(() =>
+			jsonResponse({
+				output_text: "completed response",
+				usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 },
+			}),
+		);
+		const res = await qdiv0ReadDocumentResult(
+			{ paths: [samplePdfPath] },
+			makeContext({ storedKey: fakeAccountKey }),
+			{
+				fetchImpl,
+				signal: outer.signal,
+				appendUsage: () => {
+					// Fires after response.text() has already completed.
+					outer.abort();
+				},
+			},
+		);
+		assert.equal(res.ok, true);
+		assert.equal(res.text, "completed response");
+	});
+
+	it("reports timeout cleanly when the deadline hits during body read", async () => {
+		await withMockTimers(async ({ tick, activeTimerCount }) => {
+			let resolveBodyStarted: (() => void) | undefined;
+			const bodyStarted = new Promise<void>((resolve) => {
+				resolveBodyStarted = resolve;
+			});
+			const { fetchImpl } = makeFetch(
+				(call) =>
+					({
+						ok: true,
+						status: 200,
+						text: () =>
+							new Promise<string>((_resolve, reject) => {
+								resolveBodyStarted?.();
+								call.signal?.addEventListener("abort", () => reject(new Error("body aborted")), {
+									once: true,
+								});
+							}),
+					}) as unknown as Response,
+			);
+
+			const pending = qdiv0ReadDocumentResult(
+				{ paths: [samplePdfPath], timeoutMs: 3000 },
+				makeContext({ storedKey: fakeAccountKey }),
+				{ fetchImpl },
+			);
+			await bodyStarted;
+			await flushMicrotasks();
+
+			tick(3000);
+			await flushMicrotasks();
+			const res = await pending;
+			assert.equal(res.ok, false);
+			assert.equal(
+				res.text,
+				`qdiv0 document request timed out after 3s with 1 file sent, 0.00 MiB (${samplePdfBytes.byteLength} bytes); narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files) or raise the limit with the timeoutMs parameter (1000 to 1800000) or ${DOCUMENT_TIMEOUT_ENV}.`,
+			);
+			assert.equal(activeTimerCount(), 0);
+		});
+	});
+
+	it("reports cancelled when outer abort and timeout fire in the same tick", async () => {
+		await withMockTimers(async ({ tick }) => {
+			const outer = new AbortController();
+			const { fetchImpl, waitForCall } = makeHangingFetch();
+			const pending = qdiv0ReadDocumentResult(
+				{ paths: [samplePdfPath], timeoutMs: 2000 },
+				makeContext({ storedKey: fakeAccountKey }),
+				{ fetchImpl, signal: outer.signal },
+			);
+			await waitForCall();
+			await flushMicrotasks();
+
+			// Fire both in the same tick: outer abort plus deadline tick.
+			outer.abort();
+			tick(2000);
+			await flushMicrotasks();
+			const res = await pending;
+			assert.equal(res.ok, false);
+			assert.equal(res.text, "qdiv0 document request was cancelled.");
+		});
+	});
+
+	it("skips both fsOps.readFile and fetch when the outer signal is already aborted", async () => {
+		const preAborted = new AbortController();
+		preAborted.abort();
+		let readCalled = false;
+		const spyFs: DocumentFsOps = {
+			stat: async () => ({ isDirectory: () => false, isFile: () => true, size: 16 }),
+			readFile: async () => {
+				readCalled = true;
+				return Buffer.from("should not read");
+			},
+		};
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse({ output_text: "nope" }));
+		const res = await qdiv0ReadDocumentResult(
+			{ paths: ["doc.pdf"] },
+			makeContext({ storedKey: fakeAccountKey }),
+			{ fetchImpl, fsOps: spyFs, signal: preAborted.signal },
+		);
+		assert.equal(res.ok, false);
+		assert.equal(res.text, "qdiv0 document request was cancelled.");
+		assert.equal(readCalled, false);
+		assert.equal(calls.length, 0);
+	});
+});
+
+describe("qdiv0_read_document boundaries — response", () => {
+	it("maps 401, 403, 413, 422, 429, 500, 503, and unlisted 418 statuses cleanly without leaking keys", async () => {
+		const ctx = makeContext({ storedKey: fakeAccountKey });
+
+		const cases: Array<{ status: number; body: Response; expected: string }> = [
+			{
+				status: 401,
+				body: jsonResponse({ error: { message: `bad ${fakeAccountKey}` } }, 401),
+				expected: `qdiv0 document request was rejected (HTTP 401): bad [redacted]. Check your qdiv0 API key with \`/login qdiv0\` or ${QDIV0_API_KEY_ENV}.`,
+			},
+			{
+				status: 403,
+				body: jsonResponse({ message: `forbidden ${fakeAccountKey}` }, 403),
+				expected: `qdiv0 document request was rejected (HTTP 403): forbidden [redacted]. Check your qdiv0 API key with \`/login qdiv0\` or ${QDIV0_API_KEY_ENV}.`,
+			},
+			{
+				status: 413,
+				body: jsonResponse({ message: "request entity too large" }, 413),
+				expected:
+					"qdiv0 document request was too large (HTTP 413): request entity too large. Try fewer or smaller files.",
+			},
+			{
+				status: 422,
+				body: jsonResponse({ error: { message: "document could not be converted to text" } }, 422),
+				expected: "qdiv0 document request returned HTTP 422: document could not be converted to text.",
+			},
+			{
+				status: 429,
+				body: jsonResponse({ message: "too many requests" }, 429),
+				expected:
+					"qdiv0 document request was rate-limited (HTTP 429): too many requests. Try again shortly.",
+			},
+			{
+				status: 500,
+				body: jsonResponse({ message: "server exploded" }, 500),
+				expected: "qdiv0 document service error (HTTP 500): server exploded.",
+			},
+			{
+				status: 503,
+				body: jsonResponse({ message: "upstream unavailable" }, 503),
+				expected: "qdiv0 document service error (HTTP 503): upstream unavailable.",
+			},
+			{
+				status: 418,
+				body: jsonResponse({ message: "I am a teapot" }, 418),
+				expected: "qdiv0 document request returned HTTP 418: I am a teapot.",
+			},
+			{
+				status: 502,
+				body: new Response("<html>Bad Gateway</html>", { status: 502 }),
+				expected: "qdiv0 document service error (HTTP 502).",
+			},
+		];
+
+		for (const c of cases) {
+			const { fetchImpl } = makeFetch(() => c.body);
+			const res = await qdiv0ReadDocumentResult({ paths: [samplePdfPath] }, ctx, { fetchImpl });
+			assert.equal(res.ok, false, `HTTP ${c.status} must fail`);
+			assert.equal(res.text, c.expected, `HTTP ${c.status} exact message`);
+			assert.doesNotMatch(res.text, new RegExp(fakeAccountKey));
+		}
+	});
+
+	it("truncates a 10,000-character error message at 200 characters and scrubs echoed keys in 200 output", async () => {
+		const ctx = makeContext({ storedKey: fakeAccountKey });
+		const hugeDetail = "z".repeat(10_000);
+		const { fetchImpl: longErrFetch } = makeFetch(() =>
+			jsonResponse({ error: { message: hugeDetail } }, 500),
+		);
+		const longErrRes = await qdiv0ReadDocumentResult({ paths: [samplePdfPath] }, ctx, {
+			fetchImpl: longErrFetch,
+		});
+		assert.equal(longErrRes.ok, false);
+		assert.equal(longErrRes.text, `qdiv0 document service error (HTTP 500): ${"z".repeat(200)}.`);
+
+		const { fetchImpl: secret200Fetch } = makeFetch(() =>
+			jsonResponse({ output_text: `Summary mentions ${fakeAccountKey} inline.` }),
+		);
+		const secret200Res = await qdiv0ReadDocumentResult({ paths: [samplePdfPath] }, ctx, {
+			fetchImpl: secret200Fetch,
+		});
+		assert.equal(secret200Res.ok, true);
+		assert.equal(secret200Res.text, "Summary mentions [redacted] inline.");
+		assert.doesNotMatch(secret200Res.text, new RegExp(fakeAccountKey));
+	});
+
+	it("handles 200 empty body, {}, whitespace-only output_text, and appendUsage once or throwing", async () => {
+		const ctx = makeContext({ storedKey: fakeAccountKey });
+
+		const { fetchImpl: emptyBodyFetch } = makeFetch(() => new Response("", { status: 200 }));
+		const emptyBody = await qdiv0ReadDocumentResult({ paths: [samplePdfPath] }, ctx, {
+			fetchImpl: emptyBodyFetch,
+		});
+		assert.equal(emptyBody.ok, false);
+		assert.equal(emptyBody.text, "qdiv0 document request returned an invalid payload.");
+
+		const { fetchImpl: emptyObjFetch } = makeFetch(() => jsonResponse({}, 200));
+		const emptyObj = await qdiv0ReadDocumentResult({ paths: [samplePdfPath] }, ctx, {
+			fetchImpl: emptyObjFetch,
+		});
+		assert.equal(emptyObj.ok, false);
+		assert.equal(emptyObj.text, "qdiv0 document request returned an empty response.");
+
+		const { fetchImpl: wsFetch } = makeFetch(() => jsonResponse({ output_text: "  \n\t  " }, 200));
+		const wsRes = await qdiv0ReadDocumentResult({ paths: [samplePdfPath] }, ctx, {
+			fetchImpl: wsFetch,
+		});
+		assert.equal(wsRes.ok, false);
+		assert.equal(wsRes.text, "qdiv0 document request returned an empty response.");
+
+		let usageCalls = 0;
+		const { fetchImpl: okUsageFetch } = makeFetch(() =>
+			jsonResponse({
+				output_text: "ok",
+				usage: { input_tokens: 100, output_tokens: 20, total_tokens: 120 },
+			}),
+		);
+		const okUsageRes = await qdiv0ReadDocumentResult({ paths: [samplePdfPath] }, ctx, {
+			fetchImpl: okUsageFetch,
+			appendUsage: () => {
+				usageCalls++;
+			},
+		});
+		assert.equal(okUsageRes.ok, true);
+		assert.equal(usageCalls, 1);
+
+		const throwingUsageRes = await qdiv0ReadDocumentResult({ paths: [samplePdfPath] }, ctx, {
+			fetchImpl: okUsageFetch,
+			appendUsage: () => {
+				throw new Error("usage sink failed");
+			},
+		});
+		assert.equal(throwingUsageRes.ok, true);
+		assert.equal(throwingUsageRes.text, "ok");
+	});
+});
+
+describe("qdiv0_read_document boundaries — headline regressions (Tier D)", () => {
+	it("reproduces the ~130 KB / 1200-row CSV timeout at 120 s and succeeds with a raised timeoutMs", async () => {
+		const header = "row_id,account_code,department,region,description,currency,amount,notes\n";
+		const rows = Array.from(
+			{ length: 1200 },
+			(_, i) =>
+				`${i + 1},ACC-${String(i + 1).padStart(4, "0")},Finance,LATAM,Monthly billing line item number ${i + 1} with detailed audit note,USD,${(100 + i * 0.25).toFixed(2)},verified-row-${i + 1}\n`,
+		);
+		const csvBuffer = Buffer.from(header + rows.join(""), "utf8");
+		assert.ok(
+			csvBuffer.byteLength >= 120_000 && csvBuffer.byteLength <= 150_000,
+			`expected ~130 KB CSV fixture, got ${csvBuffer.byteLength} bytes`,
+		);
+
+		const csvFs: DocumentFsOps = {
+			stat: async () => ({ isDirectory: () => false, isFile: () => true, size: csvBuffer.byteLength }),
+			readFile: async () => csvBuffer,
+		};
+		const prompt = "extract in maximum detail every row";
+
+		// 1. Default 120 s times out with exact actionable message
+		const { result: timedOutRes } = await assertEffectiveTimeout(
+			(fetchImpl) =>
+				qdiv0ReadDocumentResult(
+					{ paths: ["ledger-1200-rows.csv"], prompt },
+					makeContext({ storedKey: fakeAccountKey }),
+					{ fetchImpl, fsOps: csvFs },
+				),
+			DEFAULT_TIMEOUT_MS,
+		);
+		assert.equal(timedOutRes.ok, false);
+		const expectedMiB = (csvBuffer.byteLength / (1024 * 1024)).toFixed(2);
+		assert.equal(
+			timedOutRes.text,
+			`qdiv0 document request timed out after 120s with 1 file sent, ${expectedMiB} MiB (${csvBuffer.byteLength} bytes); narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files) or raise the limit with the timeoutMs parameter (1000 to 1800000) or ${DOCUMENT_TIMEOUT_ENV}.`,
+		);
+
+		// 2. Raised timeoutMs (300 s) succeeds when response arrives at 150 s (past default 120 s)
+		await withMockTimers(async ({ tick, activeTimerCount }) => {
+			let resolveSlow: ((res: Response) => void) | undefined;
+			let resolveCalled: (() => void) | undefined;
+			const called = new Promise<void>((resolve) => {
+				resolveCalled = resolve;
+			});
+			const { fetchImpl } = makeFetch(
+				(call) =>
+					new Promise<Response>((resolve, reject) => {
+						resolveSlow = resolve;
+						resolveCalled?.();
+						call.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+					}),
+			);
+
+			const pending = qdiv0ReadDocumentResult(
+				{ paths: ["ledger-1200-rows.csv"], prompt, timeoutMs: 300_000 },
+				makeContext({ storedKey: fakeAccountKey }),
+				{ fetchImpl, fsOps: csvFs },
+			);
+			await called;
+			await flushMicrotasks();
+
+			tick(150_000);
+			await flushMicrotasks();
+			resolveSlow?.(jsonResponse({ output_text: "All 1200 rows extracted." }));
+			const okRes = await pending;
+			assert.equal(okRes.ok, true);
+			assert.equal(okRes.text, "All 1200 rows extracted.");
+			assert.equal(activeTimerCount(), 0);
+		});
+	});
+
+	it("sends the reported 850 KB two-workbook pair intact and maps upstream HTTP 400 to our actionable message", async () => {
+		const ingresosName = "Ingresos FAP Wake - Claude - Septiembre.xlsx";
+		const facturacionName = "Facturacion - PYG - FAP Wake - Septiembre.xlsx";
+		const ingresosBuf = Buffer.alloc(458_750, 0x49);
+		const facturacionBuf = Buffer.alloc(394_889, 0x46);
+		const spanishPrompt =
+			"Extrae cada fila en detalle completo, encabezados literales, tablas por tier, fórmulas, montos exactos y notas de las 22 hojas de Ingresos y las 25 hojas de Facturación PYG.";
+
+		const workbooksFs: DocumentFsOps = {
+			stat: async (p) => {
+				const buf = p.endsWith(ingresosName) ? ingresosBuf : facturacionBuf;
+				return { isDirectory: () => false, isFile: () => true, size: buf.byteLength };
+			},
+			readFile: async (p) => (p.endsWith(ingresosName) ? ingresosBuf : facturacionBuf),
+		};
+
+		const { fetchImpl, calls } = makeFetch(() =>
+			jsonResponse(
+				{ error: { message: "responses upstream returned HTTP 400 (client error)" } },
+				400,
+			),
+		);
+
+		const res = await qdiv0ReadDocumentResult(
+			{ paths: [ingresosName, facturacionName], prompt: spanishPrompt },
+			makeContext({ storedKey: fakeAccountKey }),
+			{ fetchImpl, fsOps: workbooksFs },
+		);
+
+		assert.equal(calls.length, 1);
+		const body = calls[0]!.body as {
+			model: string;
+			store: boolean;
+			input: Array<{
+				role: string;
+				content: Array<{ type: string; filename?: string; file_data?: string; text?: string }>;
+			}>;
+		};
+		assert.equal(body.store, false);
+		assert.equal(body.model, DEFAULT_DOCUMENT_MODEL);
+		const content = body.input[0]!.content;
+		assert.equal(content.length, 3);
+		assert.equal(content[0]!.type, "input_file");
+		assert.equal(content[0]!.filename, ingresosName);
+		assert.equal(Buffer.from(content[0]!.file_data ?? "", "base64").byteLength, 458_750);
+		assert.equal(content[1]!.type, "input_file");
+		assert.equal(content[1]!.filename, facturacionName);
+		assert.equal(Buffer.from(content[1]!.file_data ?? "", "base64").byteLength, 394_889);
+		assert.equal(content[2]!.type, "input_text");
+		assert.equal(content[2]!.text, spanishPrompt);
+
+		assert.equal(res.ok, false);
+		assert.equal(
+			res.text,
+			"qdiv0 document request could not be processed (HTTP 400): responses upstream returned HTTP 400 (client error). The input may be more than the model can take in: send fewer or smaller files, or ask for a shorter answer.",
+		);
 	});
 });
