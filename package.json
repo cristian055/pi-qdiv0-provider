@@ -1,6 +1,6 @@
 {
   "name": "pi-qdiv0-provider",
-  "version": "0.10.1",
+  "version": "0.11.0",
   "description": "qdiv0 OpenAI-compatible model provider for pi",
   "type": "module",
   "keywords": [

@@ -17,6 +17,7 @@ import {
 	type DocumentToolDefinition,
 	type Qdiv0UsageRecord,
 } from "../src/documents.ts";
+import * as documents from "../src/documents.ts";
 import { QDIV0_API_KEY_ENV, type Qdiv0Provider } from "../src/provider.ts";
 
 const responsesUrl = `${QDIV0_BASE_URL}/responses`;
@@ -46,6 +47,8 @@ const DOCUMENT_TIMEOUT_ENV = "QDIV0_DOCUMENT_TIMEOUT_MS";
 const MIN_TIMEOUT_MS = 1_000;
 const MAX_TIMEOUT_MS = 1_800_000;
 const DEFAULT_TIMEOUT_MS = 120_000;
+// Automatic timeout for the 51-byte sample PDF: 120000 + floor(300000 * 51 / 1048576) = 120014.
+const SAMPLE_PDF_AUTOMATIC_TIMEOUT_MS = 120_014;
 
 // Shared 50 MiB + 1 byte buffer allocated once at module scope for size-boundary tests.
 const shared50MiBPlus1 = Buffer.alloc(MAX_DOCUMENT_TOTAL_BYTES + 1, 0x41);
@@ -800,7 +803,7 @@ describe("qdiv0_read_document HTTP, payload, network, and abort handling", () =>
 		assert.match(liveRes.text, /cancelled/i);
 	});
 
-	it("fires timeout at the default 120 s limit and at an overridden timeoutMs via the registered tool", async () => {
+	it("fires timeout at the automatic default (~120 s for a small file) and at an overridden timeoutMs via the registered tool", async () => {
 		const { result: defaultRes } = await assertEffectiveTimeout(
 			(fetchImpl) =>
 				qdiv0ReadDocumentResult(
@@ -808,12 +811,12 @@ describe("qdiv0_read_document HTTP, payload, network, and abort handling", () =>
 					makeContext({ storedKey: fakeAccountKey }),
 					{ fetchImpl },
 				),
-			DEFAULT_TIMEOUT_MS,
+			SAMPLE_PDF_AUTOMATIC_TIMEOUT_MS,
 		);
 		assert.equal(defaultRes.ok, false);
 		assert.equal(
 			defaultRes.text,
-			`qdiv0 document request timed out after 120s with 1 file sent, 0.00 MiB (${samplePdfBytes.byteLength} bytes); narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files) or raise the limit with the timeoutMs parameter (1000 to 1800000) or ${DOCUMENT_TIMEOUT_ENV}.`,
+			`qdiv0 document request timed out after 120s with 1 file sent, 0.00 MiB (${samplePdfBytes.byteLength} bytes); the limit was automatic (${SAMPLE_PDF_AUTOMATIC_TIMEOUT_MS} ms computed from this request): send one file at a time (especially heavy multi-sheet workbooks), narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files), or raise the limit with the timeoutMs parameter (up to ${MAX_TIMEOUT_MS} ms) or ${DOCUMENT_TIMEOUT_ENV}.`,
 		);
 
 		const { result: toolRes } = await assertEffectiveTimeout(async (fetchImpl) => {
@@ -830,13 +833,13 @@ describe("qdiv0_read_document HTTP, payload, network, and abort handling", () =>
 		const combinedBytes = samplePdfBytes.byteLength + sampleCsvBytes.byteLength;
 		assert.equal(
 			toolRes.content[0]!.text,
-			`qdiv0 document request timed out after 900s with 2 files sent, 0.00 MiB (${combinedBytes} bytes); narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files) or raise the limit with the timeoutMs parameter (1000 to 1800000) or ${DOCUMENT_TIMEOUT_ENV}.`,
+			`qdiv0 document request timed out after 900s with 2 files sent, 0.00 MiB (${combinedBytes} bytes); the limit was explicit (900000 ms from timeoutMs or ${DOCUMENT_TIMEOUT_ENV}): send one file at a time (especially heavy multi-sheet workbooks), narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files), or raise the limit with the timeoutMs parameter (up to ${MAX_TIMEOUT_MS} ms) or ${DOCUMENT_TIMEOUT_ENV}.`,
 		);
 		assert.doesNotMatch(toolRes.content[0]!.text, /invoice\.pdf|ledger\.csv/);
 		assert.doesNotMatch(toolRes.content[0]!.text, new RegExp(fakeAccountKey));
 	});
 
-	it("applies timeout precedence: param > QDIV0_DOCUMENT_TIMEOUT_MS env > 120 s default", async () => {
+	it("applies timeout precedence: param > QDIV0_DOCUMENT_TIMEOUT_MS env > automatic default", async () => {
 		const runRegistered = async (
 			fetchImpl: typeof fetch,
 			params: Record<string, unknown>,
@@ -860,6 +863,9 @@ describe("qdiv0_read_document HTTP, payload, network, and abort handling", () =>
 			5000,
 		);
 		assert.match(paramText, /^qdiv0 document request timed out after 5s /);
+		assert.ok(
+			paramText.includes(`the limit was explicit (5000 ms from timeoutMs or ${DOCUMENT_TIMEOUT_ENV})`),
+		);
 
 		// 2. env wins over default
 		process.env[DOCUMENT_TIMEOUT_ENV] = "10000";
@@ -868,14 +874,22 @@ describe("qdiv0_read_document HTTP, payload, network, and abort handling", () =>
 			10000,
 		);
 		assert.match(envText, /^qdiv0 document request timed out after 10s /);
+		assert.ok(
+			envText.includes(`the limit was explicit (10000 ms from timeoutMs or ${DOCUMENT_TIMEOUT_ENV})`),
+		);
 
-		// 3. default wins when neither is present
+		// 3. automatic default wins when neither is present
 		delete process.env[DOCUMENT_TIMEOUT_ENV];
 		const { result: defaultText } = await assertEffectiveTimeout(
 			(fetchImpl) => runRegistered(fetchImpl, { paths: [samplePdfPath] }),
-			DEFAULT_TIMEOUT_MS,
+			SAMPLE_PDF_AUTOMATIC_TIMEOUT_MS,
 		);
 		assert.match(defaultText, /^qdiv0 document request timed out after 120s /);
+		assert.ok(
+			defaultText.includes(
+				`the limit was automatic (${SAMPLE_PDF_AUTOMATIC_TIMEOUT_MS} ms computed from this request)`,
+			),
+		);
 	});
 
 	it("clamps out-of-range values and falls back deterministically on invalid env and param values", async () => {
@@ -895,12 +909,12 @@ describe("qdiv0_read_document HTTP, payload, network, and abort handling", () =>
 			return out.content[0]!.text;
 		};
 
-		// Invalid env values all fall back to 120 s default and never disable timeout
+		// Invalid env values all fall back to the automatic default and never disable the timeout
 		for (const rawEnv of ["", "abc", "0", "-5", "NaN", "12s", "5000.5"]) {
 			process.env[DOCUMENT_TIMEOUT_ENV] = rawEnv;
 			await assertEffectiveTimeout(
 				(fetchImpl) => runRegistered(fetchImpl, { paths: [samplePdfPath] }),
-				DEFAULT_TIMEOUT_MS,
+				SAMPLE_PDF_AUTOMATIC_TIMEOUT_MS,
 			);
 		}
 
@@ -942,7 +956,7 @@ describe("qdiv0_read_document HTTP, payload, network, and abort handling", () =>
 		for (const badParam of ["5000", 0, -1, null, Number.NaN]) {
 			await assertEffectiveTimeout(
 				(fetchImpl) => runRegistered(fetchImpl, { paths: [samplePdfPath], timeoutMs: badParam }),
-				DEFAULT_TIMEOUT_MS,
+				SAMPLE_PDF_AUTOMATIC_TIMEOUT_MS,
 			);
 		}
 	});
@@ -1339,7 +1353,7 @@ describe("qdiv0_read_document boundaries — total size (decoded 50 MiB)", () =>
 		assert.equal(result.ok, false);
 		assert.equal(
 			result.text,
-			`qdiv0 document request timed out after 1s with 1 file sent, 0.00 MiB (1 byte); narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files) or raise the limit with the timeoutMs parameter (1000 to 1800000) or ${DOCUMENT_TIMEOUT_ENV}.`,
+			`qdiv0 document request timed out after 1s with 1 file sent, 0.00 MiB (1 byte); the limit was explicit (1000 ms from timeoutMs or ${DOCUMENT_TIMEOUT_ENV}): send one file at a time (especially heavy multi-sheet workbooks), narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files), or raise the limit with the timeoutMs parameter (up to ${MAX_TIMEOUT_MS} ms) or ${DOCUMENT_TIMEOUT_ENV}.`,
 		);
 	});
 });
@@ -1833,7 +1847,7 @@ describe("qdiv0_read_document boundaries — time", () => {
 			assert.equal(res.ok, false);
 			assert.equal(
 				res.text,
-				`qdiv0 document request timed out after 3s with 1 file sent, 0.00 MiB (${samplePdfBytes.byteLength} bytes); narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files) or raise the limit with the timeoutMs parameter (1000 to 1800000) or ${DOCUMENT_TIMEOUT_ENV}.`,
+				`qdiv0 document request timed out after 3s with 1 file sent, 0.00 MiB (${samplePdfBytes.byteLength} bytes); the limit was explicit (3000 ms from timeoutMs or ${DOCUMENT_TIMEOUT_ENV}): send one file at a time (especially heavy multi-sheet workbooks), narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files), or raise the limit with the timeoutMs parameter (up to ${MAX_TIMEOUT_MS} ms) or ${DOCUMENT_TIMEOUT_ENV}.`,
 			);
 			assert.equal(activeTimerCount(), 0);
 		});
@@ -2023,7 +2037,7 @@ describe("qdiv0_read_document boundaries — response", () => {
 });
 
 describe("qdiv0_read_document boundaries — headline regressions (Tier D)", () => {
-	it("reproduces the ~130 KB / 1200-row CSV timeout at 120 s and succeeds with a raised timeoutMs", async () => {
+	it("reproduces the ~130 KB / 1200-row CSV timeout at its automatic limit and succeeds with a raised timeoutMs", async () => {
 		const header = "row_id,account_code,department,region,description,currency,amount,notes\n";
 		const rows = Array.from(
 			{ length: 1200 },
@@ -2042,7 +2056,9 @@ describe("qdiv0_read_document boundaries — headline regressions (Tier D)", () 
 		};
 		const prompt = "extract in maximum detail every row";
 
-		// 1. Default 120 s times out with exact actionable message
+		// 1. The automatic limit (120 s base + 300 s per MiB) times out with the exact actionable message
+		const automaticCsvTimeoutMs =
+			DEFAULT_TIMEOUT_MS + Math.floor((300_000 * csvBuffer.byteLength) / (1024 * 1024));
 		const { result: timedOutRes } = await assertEffectiveTimeout(
 			(fetchImpl) =>
 				qdiv0ReadDocumentResult(
@@ -2050,16 +2066,17 @@ describe("qdiv0_read_document boundaries — headline regressions (Tier D)", () 
 					makeContext({ storedKey: fakeAccountKey }),
 					{ fetchImpl, fsOps: csvFs },
 				),
-			DEFAULT_TIMEOUT_MS,
+			automaticCsvTimeoutMs,
 		);
 		assert.equal(timedOutRes.ok, false);
 		const expectedMiB = (csvBuffer.byteLength / (1024 * 1024)).toFixed(2);
+		const automaticSeconds = Math.max(1, Math.round(automaticCsvTimeoutMs / 1000));
 		assert.equal(
 			timedOutRes.text,
-			`qdiv0 document request timed out after 120s with 1 file sent, ${expectedMiB} MiB (${csvBuffer.byteLength} bytes); narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files) or raise the limit with the timeoutMs parameter (1000 to 1800000) or ${DOCUMENT_TIMEOUT_ENV}.`,
+			`qdiv0 document request timed out after ${automaticSeconds}s with 1 file sent, ${expectedMiB} MiB (${csvBuffer.byteLength} bytes); the limit was automatic (${automaticCsvTimeoutMs} ms computed from this request): send one file at a time (especially heavy multi-sheet workbooks), narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files), or raise the limit with the timeoutMs parameter (up to ${MAX_TIMEOUT_MS} ms) or ${DOCUMENT_TIMEOUT_ENV}.`,
 		);
 
-		// 2. Raised timeoutMs (300 s) succeeds when response arrives at 150 s (past default 120 s)
+		// 2. Raised timeoutMs (300 s) succeeds when the response arrives at 150 s
 		await withMockTimers(async ({ tick, activeTimerCount }) => {
 			let resolveSlow: ((res: Response) => void) | undefined;
 			let resolveCalled: (() => void) | undefined;
@@ -2149,5 +2166,175 @@ describe("qdiv0_read_document boundaries — headline regressions (Tier D)", () 
 			res.text,
 			"qdiv0 document request could not be processed (HTTP 400): responses upstream returned HTTP 400 (client error). The input may be more than the model can take in: send fewer or smaller files, or ask for a shorter answer.",
 		);
+	});
+});
+
+describe("qdiv0_read_document automatic timeout and guidance (issue #18)", () => {
+	const selfContainedWorkbooksFs = (): DocumentFsOps => {
+		const firstBuf = Buffer.alloc(393_216, 0x49);
+		const secondBuf = Buffer.alloc(393_216, 0x46);
+		return {
+			stat: async () => ({ isDirectory: () => false, isFile: () => true, size: 393_216 }),
+			readFile: async (p) => (p.endsWith("ingresos.xlsx") ? firstBuf : secondBuf),
+		};
+	};
+
+	it("derives the automatic timeout from file count and input bytes at the pinned values (T1-T4)", () => {
+		const cases: Array<[number, number, number]> = [
+			[1, 0, 120_000],
+			[1, 65_536, 138_750],
+			[1, 393_216, 232_500],
+			[2, 786_432, 375_000],
+			[3, 786_432, 405_000],
+			[1, MAX_DOCUMENT_TOTAL_BYTES, MAX_TIMEOUT_MS],
+			[10, MAX_DOCUMENT_TOTAL_BYTES, MAX_TIMEOUT_MS],
+		];
+		for (const [fileCount, totalBytes, expectedMs] of cases) {
+			assert.equal(
+				documents.automaticDocumentTimeoutMs(fileCount, totalBytes),
+				expectedMs,
+				`${fileCount} files / ${totalBytes} bytes`,
+			);
+		}
+		// Hard goal from issue #18: two 0.75 MiB workbooks must get at least 300 s by default.
+		assert.ok(documents.automaticDocumentTimeoutMs(2, 786_432) >= 300_000);
+	});
+
+	it("never lowers the automatic timeout as files or bytes grow and stays inside the bounds (T3, T4)", () => {
+		const byteSizes = [
+			0,
+			1,
+			1_024,
+			65_536,
+			393_216,
+			786_432,
+			5 * 1024 * 1024,
+			MAX_DOCUMENT_TOTAL_BYTES,
+		];
+		for (let files = 1; files <= MAX_DOCUMENT_FILES; files++) {
+			let previous = 0;
+			for (const bytes of byteSizes) {
+				const current = documents.automaticDocumentTimeoutMs(files, bytes);
+				assert.ok(current >= previous, `files=${files} bytes=${bytes} lowered the limit`);
+				assert.ok(current >= DEFAULT_TIMEOUT_MS && current <= MAX_TIMEOUT_MS);
+				previous = current;
+			}
+		}
+		for (const bytes of [0, 786_432, 5 * 1024 * 1024]) {
+			let previous = 0;
+			for (let files = 1; files <= MAX_DOCUMENT_FILES; files++) {
+				const current = documents.automaticDocumentTimeoutMs(files, bytes);
+				assert.ok(current >= previous, `bytes=${bytes} files=${files} lowered the limit`);
+				assert.ok(current >= DEFAULT_TIMEOUT_MS && current <= MAX_TIMEOUT_MS);
+				previous = current;
+			}
+		}
+	});
+
+	it("times out a 0.75 MiB two-workbook request at 375 s and reports the automatic limit (T2, T6)", async () => {
+		const { result } = await assertEffectiveTimeout(
+			(fetchImpl) =>
+				qdiv0ReadDocumentResult(
+					{ paths: ["ingresos.xlsx", "facturacion.xlsx"] },
+					makeContext({ storedKey: fakeAccountKey }),
+					{ fetchImpl, fsOps: selfContainedWorkbooksFs() },
+				),
+			375_000,
+		);
+		assert.equal(result.ok, false);
+		assert.equal(
+			result.text,
+			`qdiv0 document request timed out after 375s with 2 files sent, 0.75 MiB (786432 bytes); the limit was automatic (375000 ms computed from this request): send one file at a time (especially heavy multi-sheet workbooks), narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files), or raise the limit with the timeoutMs parameter (up to ${MAX_TIMEOUT_MS} ms) or ${DOCUMENT_TIMEOUT_ENV}.`,
+		);
+	});
+
+	it("keeps explicit timeoutMs and QDIV0_DOCUMENT_TIMEOUT_MS ahead of the automatic timeout on a heavy request (T5, T6)", async () => {
+		const runRegistered = async (
+			fetchImpl: typeof fetch,
+			params: Record<string, unknown>,
+		): Promise<string> => {
+			const tools: DocumentToolDefinition[] = [];
+			registerDocumentTools(
+				{ registerTool: (t) => tools.push(t) },
+				{ fetchImpl, fsOps: selfContainedWorkbooksFs() },
+			);
+			const out = await tools[0]!.execute(
+				"call_auto_precedence",
+				params,
+				undefined,
+				undefined,
+				makeContext({ storedKey: fakeAccountKey }),
+			);
+			return out.content[0]!.text;
+		};
+
+		// Explicit timeoutMs beats the 375000 ms automatic value.
+		const { result: paramText } = await assertEffectiveTimeout(
+			(fetchImpl) =>
+				runRegistered(fetchImpl, {
+					paths: ["ingresos.xlsx", "facturacion.xlsx"],
+					timeoutMs: 5000,
+				}),
+			5000,
+		);
+		assert.equal(
+			paramText,
+			`qdiv0 document request timed out after 5s with 2 files sent, 0.75 MiB (786432 bytes); the limit was explicit (5000 ms from timeoutMs or ${DOCUMENT_TIMEOUT_ENV}): send one file at a time (especially heavy multi-sheet workbooks), narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files), or raise the limit with the timeoutMs parameter (up to ${MAX_TIMEOUT_MS} ms) or ${DOCUMENT_TIMEOUT_ENV}.`,
+		);
+
+		// QDIV0_DOCUMENT_TIMEOUT_MS beats the 375000 ms automatic value.
+		process.env[DOCUMENT_TIMEOUT_ENV] = "7000";
+		const { result: envText } = await assertEffectiveTimeout(
+			(fetchImpl) => runRegistered(fetchImpl, { paths: ["ingresos.xlsx", "facturacion.xlsx"] }),
+			7000,
+		);
+		assert.equal(
+			envText,
+			`qdiv0 document request timed out after 7s with 2 files sent, 0.75 MiB (786432 bytes); the limit was explicit (7000 ms from timeoutMs or ${DOCUMENT_TIMEOUT_ENV}): send one file at a time (especially heavy multi-sheet workbooks), narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files), or raise the limit with the timeoutMs parameter (up to ${MAX_TIMEOUT_MS} ms) or ${DOCUMENT_TIMEOUT_ENV}.`,
+		);
+	});
+
+	it("describes the automatic timeout and conditioned multi-sheet guidance (T7)", () => {
+		const registered: DocumentToolDefinition[] = [];
+		registerDocumentTools({
+			registerTool(tool) {
+				registered.push(tool);
+			},
+		});
+		const tool = registered[0]!;
+		const description = tool.description;
+		assert.match(description, /automatic/i);
+		assert.match(description, /120 s base/);
+		assert.match(description, /\+30 s per additional file/);
+		assert.match(description, /\+300 s per MiB/);
+		assert.match(description, /capped at 30 min/);
+		assert.match(description, /several small files can be sent together/i);
+		assert.match(description, /heavy multi-sheet workbooks/i);
+		assert.match(description, /2-4 minutes/);
+		assert.match(description, /prefer one file per call/i);
+		assert.match(description, /timeoutMs/);
+		assert.match(description, /QDIV0_DOCUMENT_TIMEOUT_MS/);
+
+		assert.ok(Array.isArray(tool.promptGuidelines) && tool.promptGuidelines.length > 0);
+		const guidelines = tool.promptGuidelines!.join(" ");
+		assert.match(guidelines, /automatic/i);
+		assert.match(guidelines, /120 s base/);
+		assert.match(guidelines, /several small files can be sent together/i);
+		assert.match(guidelines, /heavy multi-sheet workbooks/i);
+		assert.match(guidelines, /2-4 minutes/);
+		assert.match(guidelines, /prefer one file per call/i);
+		assert.match(guidelines, /timeoutMs/);
+		assert.match(guidelines, /QDIV0_DOCUMENT_TIMEOUT_MS/);
+		assert.doesNotMatch(guidelines, /always send one file/i);
+
+		const timeoutProp = tool.parameters.properties.timeoutMs as
+			| { description?: string }
+			| undefined;
+		assert.ok(timeoutProp, "schema must expose timeoutMs");
+		assert.match(timeoutProp.description ?? "", /automatic/i);
+		assert.match(timeoutProp.description ?? "", /120 s base/);
+		assert.match(timeoutProp.description ?? "", /capped at 30 min/);
+		assert.match(timeoutProp.description ?? "", /heavy multi-sheet workbooks/i);
+		assert.match(timeoutProp.description ?? "", /one file per call/i);
 	});
 });
