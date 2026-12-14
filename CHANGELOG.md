@@ -4,6 +4,16 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- The `tools` list is sent sorted by tool name, so the same tools always reach the gateway in the same order. Before, the order followed extension loading and MCP connection timing, and a restart or `/resume` could miss the whole cached prefix.
+
+### Documentation
+
+- The README explains when Pi actually warms the qdiv0 cache (0.05-credit threshold, no idle warming for models whose cached price is 20% of input), why `PI_CACHE_RETENTION=long` disables warming for qdiv0 models, and that the free `unlimited:` models do not cache.
+
 ## [0.10.0] - 2026-12-13
 
 ### Added

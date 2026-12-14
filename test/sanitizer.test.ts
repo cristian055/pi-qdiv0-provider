@@ -192,4 +192,50 @@ describe("sanitizeQdiv0Payload", () => {
 		assert.equal(firstCall.id, "call_lookup_0_0");
 		assert.equal(secondCall.id, firstCall.id);
 	});
+
+	describe("canonical tool order", () => {
+		function tool(name: string, description = `${name} tool`): Record<string, unknown> {
+			return { type: "function", function: { name, description, parameters: { type: "object" } } };
+		}
+		const messages = [{ role: "user", content: "hi" }];
+
+		it("sends the same body whatever order the tools were registered in", () => {
+			const first = sanitizeQdiv0Payload({ model: "m", messages, tools: [tool("read"), tool("bash"), tool("edit")] });
+			const second = sanitizeQdiv0Payload({ model: "m", messages, tools: [tool("edit"), tool("read"), tool("bash")] });
+			assert.equal(JSON.stringify(first), JSON.stringify(second));
+		});
+
+		it("orders tools by function name and keeps each definition unchanged", () => {
+			const out = sanitizeQdiv0Payload({ messages, tools: [tool("read"), tool("bash"), tool("edit")] }) as {
+				tools: Array<Record<string, unknown>>;
+			};
+			assert.deepEqual(out.tools, [tool("bash"), tool("edit"), tool("read")]);
+		});
+
+		it("keeps the registered order between tools that share a name or have none", () => {
+			const unnamed = { type: "custom", custom: { name: 7 } };
+			const out = sanitizeQdiv0Payload({
+				messages,
+				tools: [tool("b", "first b"), unnamed, tool("a"), tool("b", "second b")],
+			}) as { tools: Array<Record<string, unknown>> };
+			assert.deepEqual(out.tools, [unnamed, tool("a"), tool("b", "first b"), tool("b", "second b")]);
+		});
+
+		it("orders by code unit, not by locale, so every machine sends the same order", () => {
+			const out = sanitizeQdiv0Payload({ messages, tools: [tool("b"), tool("B"), tool("_a"), tool("a")] }) as {
+				tools: Array<Record<string, unknown>>;
+			};
+			const names = out.tools.map((t) => (t.function as { name: string }).name);
+			assert.deepEqual(names, ["B", "_a", "a", "b"]);
+		});
+
+		it("does not reorder the caller's tools array", () => {
+			const tools = [tool("read"), tool("bash")];
+			sanitizeQdiv0Payload({ messages, tools });
+			assert.deepEqual(
+				tools.map((t) => (t.function as { name: string }).name),
+				["read", "bash"],
+			);
+		});
+	});
 });

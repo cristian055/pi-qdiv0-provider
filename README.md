@@ -198,7 +198,18 @@ qdiv0 caches prompt prefixes automatically and bills cached input at the `cached
 
 The gateway reuses a cached prefix only when the request bytes for the unchanged part of the conversation are identical, so the plugin keeps every request stable. Before a request is sent, it removes fields that can differ between two sends of the same conversation (`store`, `reasoning_details`, unknown content parts, an empty `tools` list) and gives empty tool-call ids a fixed id built from their position. The model name comes from the bundled snapshot, so a catalog refresh no longer changes the system prompt in the middle of a session.
 
+The plugin also sends the `tools` list sorted by tool name. Pi sends tools in the order they were registered, and that order follows extension loading and MCP connection timing, so the same tools can arrive in a different order after a restart or `/resume`. Tools sit at the start of the prompt, so a new order would miss the whole cached prefix. Each tool definition is sent unchanged.
+
 Models with a cached-input price declare a prompt cache lifetime of 30 minutes, the lifetime measured on the qdiv0 gateway. Pi uses that value to keep the cache warm between turns. The 1-hour tier stays undeclared until the gateway's long retention is confirmed.
+
+When Pi actually warms the cache:
+
+- Pi replays the last request with a 1-token answer at 90% of the lifetime (27 minutes), only within 60 minutes of an active session or 30 minutes of idle time, and only when the expected saving is at least `0.05` in the model's cost units. qdiv0 prices are AI credits, so that threshold is 0.05 credits.
+- During idle time Pi assumes a 15% chance that you continue. For models whose cached price is about 18% of the input price or more (the DeepSeek and GLM models, `inkling-2-small`), a warm replay never pays off at that chance, so Pi does not warm them while idle: after a break of more than 30 minutes the next turn is billed uncached. Models with a cached price of 10% of input or less (`gpt-6.*`, `kimi-k3*`, `ergo-1.0`) do warm while idle once the prompt passes roughly 130-1,300 tokens; the low-priced `gpt-6-luna` needs about 31,000. During an active session every model with a cached price warms once the prompt passes roughly 15-3,000 tokens.
+- The gateway counts cached tokens in blocks of 256. A short prompt therefore settles below 100% (about 88% for a 2,000-token prompt); a 40,000-token prompt settles at about 99.7%.
+- Leave `PI_CACHE_RETENTION` unset (or `short`) for qdiv0 models. With `long`, Pi looks for the 1-hour lifetime, which these models do not declare, so it never warms them, and pi-ai adds `prompt_cache_key` and `prompt_cache_retention: "24h"` to the request, which the qdiv0 gateway is not confirmed to support.
+
+The free `unlimited:` models do not cache: the gateway reported `cached_tokens` 0 on two identical requests (measured 2026-12-13). They cost 0 credits, so this costs no money, but Pi shows a 0% cache hit rate for them and every turn processes the full prompt again.
 
 The cached tokens reach Pi as cache reads, so the result appears in Pi's session report as a cache hit rate.
 

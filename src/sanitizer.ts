@@ -34,6 +34,12 @@
  *     place.
  *  7. Top-level keys whose value is `undefined` are deleted, so
  *     `JSON.stringify` cannot differ on how an absent field is represented.
+ *  8. The `tools` list is sorted by function name (code-unit order, stable
+ *     for equal or missing names). Pi sends tools in registration order,
+ *     which follows extension load and MCP connection timing, so the same
+ *     tool set can arrive in a different order after a restart or resume.
+ *     Chat templates render tools at the head of the prompt, so a different
+ *     order misses the whole cached prefix. Each definition is unchanged.
  *
  * The sanitizer is a pure function over a plain payload object, exported for
  * direct testing. The provider applies it to every payload it sends through
@@ -171,6 +177,27 @@ function foldToFreeSuffix(id: string, blocked: Set<string>): string {
 	return candidate;
 }
 
+/** Sort key of one `tools` entry: its function (or custom) name, else "". */
+function toolSortKey(tool: unknown): string {
+	if (!isPlainObject(tool)) return "";
+	for (const field of ["function", "custom"]) {
+		const spec = tool[field];
+		if (isPlainObject(spec) && isString(spec.name)) return spec.name;
+	}
+	return "";
+}
+
+/** Canonical tool order: by name in code-unit order, never locale-dependent. */
+function sortTools(tools: unknown[]): unknown[] {
+	return tools
+		.map((tool, index) => ({ tool, index, key: toolSortKey(tool) }))
+		.sort((a, b) => {
+			if (a.key === b.key) return a.index - b.index;
+			return a.key < b.key ? -1 : 1;
+		})
+		.map((entry) => entry.tool);
+}
+
 function sanitizeToolName(name: unknown): string {
 	if (!isString(name) || name.length === 0) return FALLBACK_TOOL_NAME;
 	return name.replace(/[^a-zA-Z0-9_-]/g, "_") || FALLBACK_TOOL_NAME;
@@ -295,6 +322,10 @@ export function sanitizeQdiv0Payload(payload: unknown): Record<string, unknown> 
 	// 4. An empty `tools` array changes nothing about the conversation.
 	if (Array.isArray(out.tools) && out.tools.length === 0) {
 		delete out.tools;
+	}
+	// 8. Same tool set, same order, whatever order Pi registered the tools in.
+	if (Array.isArray(out.tools)) {
+		out.tools = sortTools(out.tools);
 	}
 	// 6. `stream_options` stays so the gateway reports streamed usage for the
 	// cache-read accounting (flip KEEP_STREAM_OPTIONS to strip it again).
