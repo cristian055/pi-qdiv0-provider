@@ -14,6 +14,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - The README explains when Pi actually warms the qdiv0 cache (0.05-credit threshold, no idle warming for models whose cached price is 20% of input), why `PI_CACHE_RETENTION=long` disables warming for qdiv0 models, and that the free `unlimited:` models do not cache.
 
+## [0.10.1] - 2026-12-14
+
+### Added
+
+- `qdiv0_read_document` timeout is now configurable via the optional `timeoutMs` parameter (integer, `1000`–`1800000` ms) and the `QDIV0_DOCUMENT_TIMEOUT_MS` environment variable, with precedence `timeoutMs` > `QDIV0_DOCUMENT_TIMEOUT_MS` > `120000` ms (120 s) default. Out-of-range numbers clamp to the bounds and invalid values fall back deterministically so the timeout is never disabled.
+
+### Fixed
+
+- `qdiv0_read_document` timeout errors now report the effective limit in seconds, the number of files sent, and the total MiB and exact byte size, with actionable next steps (narrow the request first, or raise the limit).
+- `qdiv0_read_document` now gives an actionable HTTP 400 error message when dense input exceeds what the model can process, distinct from HTTP 401/403 authentication rejections.
+- Fixed three edge-case defects in `qdiv0_read_document`: non-finite `stat` sizes now report that the size could not be determined instead of claiming 0 bytes, the 50 MiB limit message reports exact bytes instead of contradicting itself at 50 MiB + 1 byte (`50.00 MiB`), and HTTP error details now scrub the API key before truncating at 200 characters so a key straddling position 200 cannot leak a prefix.
+
 ## [0.10.0] - 2026-12-13
 
 ### Added

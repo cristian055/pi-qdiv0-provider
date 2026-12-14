@@ -11,26 +11,34 @@ export const DEFAULT_DOCUMENT_PROMPT =
 export const MAX_DOCUMENT_FILES = 10;
 export const MAX_DOCUMENT_TOTAL_BYTES = 50 * 1024 * 1024;
 export const DEFAULT_DOCUMENT_TIMEOUT_MS = 120_000;
+export const MIN_DOCUMENT_TIMEOUT_MS = 1_000;
+export const MAX_DOCUMENT_TIMEOUT_MS = 1_800_000;
+export const QDIV0_DOCUMENT_TIMEOUT_ENV = "QDIV0_DOCUMENT_TIMEOUT_MS";
 
 const RESPONSES_PATH = "/responses";
 const MAX_ERROR_DETAIL_CHARS = 200;
 const REDACTED = "[redacted]";
 
 const DOCUMENT_TOOL_DESCRIPTION =
-	"Read and analyze local documents (PDF, DOCX, PPTX, XLSX, CSV, and other supported document formats) via QDivZero's server-side extraction and inference. Accepts 1 to 10 files (max 50 MiB total decoded size) and defaults to unlimited:qwen/qwen4-35b (0 AI credits).";
+	"Read and analyze local documents (PDF, DOCX, PPTX, XLSX, CSV, and other supported document formats) via QDivZero's server-side extraction and inference. Accepts 1 to 10 files (max 50 MiB total decoded size) and defaults to unlimited:qwen/qwen4-35b (0 AI credits); the whole request must finish inside the timeout (default 120 s, configurable via timeoutMs or QDIV0_DOCUMENT_TIMEOUT_MS).";
 
 const DOCUMENT_PROMPT_SNIPPET =
 	"Read and analyze local documents (PDF, DOCX, PPTX, XLSX, CSV) via qdiv0";
 
 const DOCUMENT_PROMPT_GUIDELINES = [
 	"Use qdiv0_read_document when the user asks to read, inspect, extract, or summarize local PDF, DOCX, PPTX, XLSX, or CSV documents.",
-	"Pass 1 to 10 local file paths (max 50 MiB total) to qdiv0_read_document; it defaults to unlimited:qwen/qwen4-35b (0 AI credits).",
+	"Pass 1 to 10 local file paths (max 50 MiB total) to qdiv0_read_document; it defaults to unlimited:qwen/qwen4-35b (0 AI credits), and the whole request must finish inside the timeout (default 120 s, configurable via timeoutMs or QDIV0_DOCUMENT_TIMEOUT_MS).",
 ];
 
 /** Pi validates tool parameters as JSON Schema; typebox is not a dependency of this package. */
+interface DocumentToolProperty extends Qdiv0ToolProperty {
+	minimum?: number;
+	maximum?: number;
+}
+
 interface DocumentToolParameters {
 	type: "object";
-	properties: Record<string, Qdiv0ToolProperty>;
+	properties: Record<string, DocumentToolProperty>;
 	required: string[];
 	additionalProperties: false;
 }
@@ -55,6 +63,13 @@ const DOCUMENT_PARAMETERS: DocumentToolParameters = {
 			type: "string",
 			description:
 				'qdiv0 model id to use for document analysis. Defaults to "unlimited:qwen/qwen4-35b" (0 AI credits).',
+		},
+		timeoutMs: {
+			type: "integer",
+			minimum: MIN_DOCUMENT_TIMEOUT_MS,
+			maximum: MAX_DOCUMENT_TIMEOUT_MS,
+			description:
+				"Optional request timeout in milliseconds (integer, 1000 to 1800000; out-of-range numbers clamp to these bounds). Overrides QDIV0_DOCUMENT_TIMEOUT_MS and the 120000 ms (120 s) default.",
 		},
 	},
 	required: ["paths"],
@@ -139,6 +154,40 @@ function scrubSecret(text: string, secret: string): string {
 
 function formatMiB(bytes: number): string {
 	return (bytes / (1024 * 1024)).toFixed(2);
+}
+
+function formatByteCount(bytes: number): string {
+	return `${bytes} ${bytes === 1 ? "byte" : "bytes"}`;
+}
+
+function formatSize(bytes: number): string {
+	return `${formatMiB(bytes)} MiB (${formatByteCount(bytes)})`;
+}
+
+function formatSizeLimitError(totalBytes: number, fileCount: number): string {
+	const countLabel = fileCount === 1 ? "file" : "files";
+	return `Total document size exceeds the 50 MiB limit (${formatByteCount(MAX_DOCUMENT_TOTAL_BYTES)}): ${formatByteCount(totalBytes)} across ${fileCount} ${countLabel}.`;
+}
+
+function normalizeDocumentTimeoutMs(value: unknown): number | undefined {
+	if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return undefined;
+	const floored = Math.floor(value);
+	return Math.min(MAX_DOCUMENT_TIMEOUT_MS, Math.max(MIN_DOCUMENT_TIMEOUT_MS, floored));
+}
+
+function timeoutFromEnv(raw: string | undefined): number | undefined {
+	if (typeof raw !== "string") return undefined;
+	const trimmed = raw.trim();
+	if (!/^\d+$/.test(trimmed)) return undefined;
+	return normalizeDocumentTimeoutMs(Number(trimmed));
+}
+
+function resolveDocumentTimeoutMs(paramValue: unknown, registeredValue: unknown): number {
+	return (
+		normalizeDocumentTimeoutMs(paramValue) ??
+		normalizeDocumentTimeoutMs(registeredValue) ??
+		DEFAULT_DOCUMENT_TIMEOUT_MS
+	);
 }
 
 function errorCode(error: unknown): string | undefined {
@@ -312,7 +361,7 @@ async function extractHttpErrorDetail(response: Response, apiKey: string): Promi
 		const nestedError = asRecord(payload?.error);
 		for (const candidate of [nestedError?.message, payload?.message, payload?.error]) {
 			if (typeof candidate === "string" && candidate.trim().length > 0) {
-				const clean = scrubSecret(candidate.trim().slice(0, MAX_ERROR_DETAIL_CHARS), apiKey);
+				const clean = scrubSecret(candidate.trim(), apiKey).slice(0, MAX_ERROR_DETAIL_CHARS);
 				return `: ${clean}`;
 			}
 		}
@@ -323,6 +372,9 @@ async function extractHttpErrorDetail(response: Response, apiKey: string): Promi
 }
 
 function formatHttpError(status: number, detail: string): string {
+	if (status === 400) {
+		return `qdiv0 document request could not be processed (HTTP 400)${detail}. The input may be more than the model can take in: send fewer or smaller files, or ask for a shorter answer.`;
+	}
 	if (status === 401 || status === 403) {
 		return `qdiv0 document request was rejected (HTTP ${status})${detail}. Check your qdiv0 API key with \`/login qdiv0\` or ${QDIV0_API_KEY_ENV}.`;
 	}
@@ -371,15 +423,17 @@ export async function qdiv0ReadDocumentResult(
 		if (!info.isFile()) {
 			return { ok: false, text: `Path is not a regular file: ${rawPath}` };
 		}
-		if (!Number.isFinite(info.size) || info.size <= 0) {
+		if (!Number.isFinite(info.size) || info.size < 0) {
+			return { ok: false, text: `File size could not be determined: ${rawPath}` };
+		}
+		if (info.size === 0) {
 			return { ok: false, text: `File is empty (0 bytes): ${rawPath}` };
 		}
 		totalStatBytes += info.size;
 		if (totalStatBytes > MAX_DOCUMENT_TOTAL_BYTES) {
-			const countLabel = validated.paths.length === 1 ? "file" : "files";
 			return {
 				ok: false,
-				text: `Total document size exceeds the 50 MiB limit (${formatMiB(totalStatBytes)} MiB across ${validated.paths.length} ${countLabel}).`,
+				text: formatSizeLimitError(totalStatBytes, validated.paths.length),
 			};
 		}
 		resolvedFiles.push({
@@ -412,17 +466,16 @@ export async function qdiv0ReadDocumentResult(
 		try {
 			data = await fsOps.readFile(file.resolvedPath);
 		} catch (error) {
-			return { ok: false, text: formatFsError(file.rawPath, error) };
+			return { ok: false, text: scrubSecret(formatFsError(file.rawPath, error), selected.apiKey) };
 		}
 		if (data.byteLength === 0) {
 			return { ok: false, text: `File is empty (0 bytes): ${file.rawPath}` };
 		}
 		totalReadBytes += data.byteLength;
 		if (totalReadBytes > MAX_DOCUMENT_TOTAL_BYTES) {
-			const countLabel = resolvedFiles.length === 1 ? "file" : "files";
 			return {
 				ok: false,
-				text: `Total document size exceeds the 50 MiB limit (${formatMiB(totalReadBytes)} MiB across ${resolvedFiles.length} ${countLabel}).`,
+				text: formatSizeLimitError(totalReadBytes, resolvedFiles.length),
 			};
 		}
 		encodedFiles.push({ filename: file.filename, base64: data.toString("base64") });
@@ -430,7 +483,7 @@ export async function qdiv0ReadDocumentResult(
 
 	const fetchFn = options.fetchImpl ?? globalThis.fetch;
 	const baseUrl = (options.baseUrl ?? QDIV0_BASE_URL).replace(/\/+$/, "");
-	const timeoutMs = options.timeoutMs ?? DEFAULT_DOCUMENT_TIMEOUT_MS;
+	const timeoutMs = resolveDocumentTimeoutMs(params.timeoutMs, options.timeoutMs);
 	const controller = new AbortController();
 	let timedOut = false;
 	const timer = setTimeout(() => {
@@ -513,7 +566,11 @@ export async function qdiv0ReadDocumentResult(
 		}
 		if (timedOut) {
 			const seconds = Math.max(1, Math.round(timeoutMs / 1000));
-			return { ok: false, text: `qdiv0 document request timed out after ${seconds}s.` };
+			const countLabel = encodedFiles.length === 1 ? "file" : "files";
+			return {
+				ok: false,
+				text: `qdiv0 document request timed out after ${seconds}s with ${encodedFiles.length} ${countLabel} sent, ${formatSize(totalReadBytes)}; narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files) or raise the limit with the timeoutMs parameter (${MIN_DOCUMENT_TIMEOUT_MS} to ${MAX_DOCUMENT_TIMEOUT_MS}) or ${QDIV0_DOCUMENT_TIMEOUT_ENV}.`,
+			};
 		}
 		return {
 			ok: false,
@@ -535,6 +592,8 @@ export function registerDocumentTools(
 	const appendUsage =
 		options.appendUsage ??
 		(typeof pi.appendUsage === "function" ? pi.appendUsage.bind(pi) : undefined);
+	const registeredTimeoutMs =
+		options.timeoutMs ?? timeoutFromEnv(process.env[QDIV0_DOCUMENT_TIMEOUT_ENV]);
 
 	pi.registerTool({
 		name: "qdiv0_read_document",
@@ -546,6 +605,7 @@ export function registerDocumentTools(
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const result = await qdiv0ReadDocumentResult(params, ctx, {
 				...options,
+				timeoutMs: registeredTimeoutMs,
 				signal,
 				appendUsage,
 			});
