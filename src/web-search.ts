@@ -10,23 +10,67 @@ export const MIN_WEB_SEARCH_TIMEOUT_MS = 1_000;
 export const MAX_WEB_SEARCH_TIMEOUT_MS = 1_800_000;
 export const QDIV0_WEB_SEARCH_TIMEOUT_ENV = "QDIV0_WEB_SEARCH_TIMEOUT_MS";
 export const MAX_WEB_SEARCH_TEXT_CHARS = 12_000;
+export const MAX_WEB_SEARCH_SNIPPET_CHARS = 1_600;
 export const MAX_WEB_SEARCH_TOP_N = 10;
 
 const RESPONSES_PATH = "/responses";
 const RAW_SEARCH_PATH = "/tools/web_search/try";
 const MAX_ERROR_MESSAGE_CHARS = 200;
 const MAX_RETRY_AFTER_MS = 30_000;
+const SNIPPET_ELLIPSIS = " […]";
+
+/** Raw-lane providers that return results unrelated to the query often enough to never be passed on silently. */
+const WEAK_RAW_PROVIDERS: ReadonlySet<string> = new Set(["searxng"]);
+
+/** Very common words that cannot tell whether a result is about the query. */
+const QUERY_STOPWORDS: ReadonlySet<string> = new Set([
+	"the",
+	"and",
+	"for",
+	"with",
+	"from",
+	"into",
+	"that",
+	"this",
+	"what",
+	"how",
+	"why",
+	"de",
+	"la",
+	"el",
+	"que",
+	"en",
+	"para",
+	"con",
+	"los",
+	"las",
+	"del",
+	"por",
+	"una",
+	"und",
+	"der",
+	"die",
+	"das",
+]);
+
+/** A numbered result line at the start of a line, e.g. `1. [tavily] Title`. */
+const RAW_RESULT_START = /^(\d{1,3})\.\s+(.+)$/;
+/** The optional provider tag that follows the number. */
+const RAW_PROVIDER_TAG = /^\[([a-zA-Z][\w-]{0,39})\]\s*(.*)$/;
+/** The line that carries a result URL; it is never dropped by output shaping. */
+const RAW_URL_LINE = /^\s*URL:\s*\S/i;
 
 const WEB_SEARCH_DESCRIPTION =
-	"Default web search for Pi: call qdiv0_web_search for online information. When a personal uk_ key is available it returns fast raw results with URLs directly from /v1/tools/web_search/try (no model inference); otherwise, or if the raw lane fails, it transparently falls back to qdiv0 /v1/responses with the free unlimited:qwen/qwen4-35b model (0 AI credits) and returns a sourced summary with URLs. Supports optional language, topn (1-10) and timeoutMs (1000-1800000 ms; overrides QDIV0_WEB_SEARCH_TIMEOUT_MS, default 90 s). Runs sequentially to respect backend rate behavior.";
+	"Default web search for Pi: call qdiv0_web_search for online information. When a personal uk_ key is available it returns fast raw results with URLs directly from /v1/tools/web_search/try (no model inference); otherwise, or if the raw lane fails, it transparently falls back to qdiv0 /v1/responses with the free unlimited:qwen/qwen4-35b model (0 AI credits) and returns a sourced summary with URLs. A weak provider guard checks raw results: output tagged with a weak provider, or sharing no query term, is retried once and then replaced by the model answer, or returned with a warning that the results may be unrelated. Every successful result starts with a Route line naming the lane and provider; validation warnings and errors do not carry a Route line. Supports optional language, topn (1-10) and timeoutMs (1000-1800000 ms; overrides QDIV0_WEB_SEARCH_TIMEOUT_MS, default 90 s); timeoutMs is one total time budget for the whole search, shared by the raw lane, its retry and the model fallback. Runs sequentially to respect backend rate behavior.";
 
 const WEB_SEARCH_PROMPT_SNIPPET =
-	"Default web search via qdiv0: fast raw results with URLs through the personal uk_ key when available, otherwise the free unlimited:qwen/qwen4-35b model (timeout configurable with timeoutMs)";
+	"Default web search via qdiv0: fast raw results with URLs through the personal uk_ key when available, otherwise the free unlimited:qwen/qwen4-35b model; results from a weak provider are retried and fall back to the model or carry a warning, and timeoutMs is one total time budget for the whole search";
 
 const WEB_SEARCH_PROMPT_GUIDELINES = [
 	"Use qdiv0_web_search as the default web search tool when the user asks to search the web or needs current online information with source URLs.",
 	"qdiv0_web_search uses your personal uk_ key for fast raw results with URLs when available, and transparently falls back to the free unlimited:qwen/qwen4-35b model (0 AI credits) otherwise.",
-	"qdiv0_web_search accepts optional language and topn (1-10) for the raw-results lane, and timeoutMs (1000-1800000 ms, or QDIV0_WEB_SEARCH_TIMEOUT_MS; default 90 s) to adjust the request timeout.",
+	"qdiv0_web_search guards against weak provider results: raw results that look unrelated to the query are retried once and then replaced by the model answer, or returned with a warning that they may be unrelated; every successful result starts with a Route line naming the lane and provider, while validation warnings and errors do not carry a Route line.",
+	"qdiv0_web_search accepts optional language and topn (1-10) for the raw-results lane, and timeoutMs (1000-1800000 ms, or QDIV0_WEB_SEARCH_TIMEOUT_MS; default 90 s) as one total time budget for the whole search, shared by the raw lane, its retry and the model fallback.",
 	"Call qdiv0_web_search one query at a time (it runs sequentially) and keep queries focused.",
 ];
 
@@ -60,6 +104,34 @@ interface ValidatedWebSearchParams {
 	timeoutMs?: number;
 }
 
+/** Why the raw lane produced nothing usable. */
+type RawLaneFailure = "timeout" | "network error" | "invalid response" | "empty output" | "no results" | "cancelled" | `HTTP ${number}`;
+
+interface RawLaneOutcome {
+	text?: string;
+	failure?: RawLaneFailure;
+}
+
+/** A raw output that may be unrelated to the query and must not be returned silently. */
+interface SuspectRawOutput {
+	text: string;
+	reason: string;
+	providers: string[];
+}
+
+interface InferenceOutcome extends Qdiv0WebSearchResultText {
+	/** Short label of the failure when `level` is `error`. */
+	failure?: string;
+}
+
+/**
+ * The one time budget of a search. Every request and Retry-After wait spends from it, and a
+ * request is aborted when it runs out; no request starts once nothing is left.
+ */
+interface SearchBudget {
+	leftMs: number;
+}
+
 function asRecord(value: unknown): Record<string, unknown> | undefined {
 	return value !== null && typeof value === "object" && !Array.isArray(value)
 		? (value as Record<string, unknown>)
@@ -75,15 +147,213 @@ function sanitizeSecret(value: string, apiKey: string): string {
 	return value.split(apiKey).join("[redacted]");
 }
 
-function capWebSearchText(text: string): string {
-	if (text.length <= MAX_WEB_SEARCH_TEXT_CHARS) return text;
+function capWebSearchText(text: string, maxChars: number = MAX_WEB_SEARCH_TEXT_CHARS): string {
+	if (text.length <= maxChars) return text;
 	const total = text.length;
-	const shown = MAX_WEB_SEARCH_TEXT_CHARS;
-	return `${text.slice(0, shown)}\n\n[Truncated: showing ${shown} of ${total} characters.]`;
+	const noticeFor = (shown: number): string => `\n\n[Truncated: showing ${shown} of ${total} characters.]`;
+	let shown = Math.max(0, maxChars - noticeFor(maxChars).length);
+	// The notice length depends on the digit count of `shown`; one extra pass settles it.
+	shown = Math.max(0, maxChars - noticeFor(shown).length);
+	return `${text.slice(0, shown)}${noticeFor(shown)}`;
 }
 
 function reportsNoSearchResults(text: string): boolean {
 	return /\bno\s+search\s+results\s+found\b/i.test(text);
+}
+
+/** Lowercases and strips accents so query terms match regardless of case or diacritics. */
+function normalizeForMatching(value: string): string {
+	return value
+		.toLowerCase()
+		.normalize("NFD")
+		.replace(/[\u0300-\u036f]/g, "");
+}
+
+/** Words of the query that can tell whether a result is about it: 3+ characters, not a stopword. */
+function meaningfulQueryTokens(query: string): string[] {
+	const tokens = normalizeForMatching(query).match(/[\p{L}\p{N}]+/gu) ?? [];
+	const meaningful: string[] = [];
+	for (const token of tokens) {
+		if (token.length < 3 || QUERY_STOPWORDS.has(token) || meaningful.includes(token)) continue;
+		meaningful.push(token);
+	}
+	return meaningful;
+}
+
+interface RawResultEntry {
+	/** Provider tag of the title line, lowercased; undefined when the line carries none. */
+	provider: string | undefined;
+	/** Title line and `URL:` lines, verbatim; output shaping always keeps them. */
+	head: string[];
+	/** Remaining content lines, verbatim. */
+	snippetLines: string[];
+	/** Trailing blank lines that separate this entry from the next one. */
+	separator: string[];
+}
+
+interface ParsedRawOutput {
+	preamble: string[];
+	entries: RawResultEntry[];
+}
+
+/**
+ * Splits raw-lane output into its preamble and numbered results (`N. [provider] title`).
+ * Returns undefined when the output has no numbered result at the start of a line.
+ */
+function parseRawOutput(text: string): ParsedRawOutput | undefined {
+	const preamble: string[] = [];
+	const collected: Array<{ lines: string[]; head: number[]; snippet: number[] }> = [];
+	let current: (typeof collected)[number] | undefined;
+	let nextIndex: number | undefined;
+
+	for (const line of text.split("\n")) {
+		const start = RAW_RESULT_START.exec(line);
+		if (start && (nextIndex === undefined || Number(start[1]) === nextIndex)) {
+			current = { lines: [line], head: [0], snippet: [] };
+			collected.push(current);
+			nextIndex = Number(start[1]) + 1;
+			continue;
+		}
+		if (!current) {
+			preamble.push(line);
+			continue;
+		}
+		if (RAW_URL_LINE.test(line)) current.head.push(current.lines.length);
+		else current.snippet.push(current.lines.length);
+		current.lines.push(line);
+	}
+
+	if (collected.length === 0) return undefined;
+
+	const entries = collected.map((raw): RawResultEntry => {
+		const tagged = RAW_PROVIDER_TAG.exec(RAW_RESULT_START.exec(raw.lines[0]!)![2]!);
+		const snippetLines = raw.snippet.map((index) => raw.lines[index]!);
+		const separator: string[] = [];
+		while (snippetLines.length > 0 && snippetLines.at(-1)!.trim() === "") {
+			separator.unshift(snippetLines.pop()!);
+		}
+		return {
+			provider: tagged?.[1]?.toLowerCase(),
+			head: raw.head.map((index) => raw.lines[index]!),
+			snippetLines,
+			separator,
+		};
+	});
+	return { preamble, entries };
+}
+
+/** Provider tags of a raw output in order of appearance, lowercased and without repeats. */
+function providerTags(text: string): string[] {
+	const providers: string[] = [];
+	for (const entry of parseRawOutput(text)?.entries ?? []) {
+		if (entry.provider && !providers.includes(entry.provider)) providers.push(entry.provider);
+	}
+	return providers;
+}
+
+/**
+ * Returns why a raw output is suspect, or undefined when it can be returned as is:
+ * every result is tagged with a weak provider, or the output shares no meaningful query term.
+ */
+function suspectReason(text: string, query: string): string | undefined {
+	const parsed = parseRawOutput(text);
+	const providers = providerTags(text);
+	if (
+		parsed &&
+		parsed.entries.length > 0 &&
+		providers.length > 0 &&
+		providers.every((provider) => WEAK_RAW_PROVIDERS.has(provider))
+	) {
+		return `weak provider (${providers.join(", ")})`;
+	}
+	const tokens = meaningfulQueryTokens(query);
+	if (tokens.length > 0) {
+		const words = new Set(normalizeForMatching(text).match(/[\p{L}\p{N}]+/gu) ?? []);
+		if (!tokens.some((token) => words.has(token))) {
+			return "no query terms in results";
+		}
+	}
+	return undefined;
+}
+
+interface ShapedEntry {
+	head: string[];
+	/** Undefined once output shaping removed the snippet to stay within the text cap. */
+	snippetLines: string[] | undefined;
+	separator: string[];
+	shortened: boolean;
+}
+
+function truncationNote(shown: number, total: number, shortened: number, removed: number): string {
+	const parts = [`showing ${shown} of ${total} results`];
+	if (shortened > 0) parts.push(`${shortened} snippet${shortened === 1 ? "" : "s"} shortened`);
+	if (removed > 0) parts.push(`${removed} snippet${removed === 1 ? "" : "s"} removed`);
+	return `[Truncated: ${parts.join("; ")}.]`;
+}
+
+/**
+ * Keeps every numbered entry, title and `URL:` line of result-shaped raw output inside the
+ * text cap: each snippet is cut to its own cap first, then trailing snippets are removed
+ * before any URL, and only then trailing results. Output without numbered results falls
+ * back to the plain character cap.
+ */
+function shapeRawOutput(text: string, maxChars: number = MAX_WEB_SEARCH_TEXT_CHARS): string {
+	const parsed = parseRawOutput(text);
+	if (!parsed) return capWebSearchText(text, maxChars);
+
+	const entries: ShapedEntry[] = parsed.entries.map((entry) => {
+		const snippet = entry.snippetLines.join("\n");
+		if (snippet.length <= MAX_WEB_SEARCH_SNIPPET_CHARS) {
+			return { ...entry, snippetLines: entry.snippetLines, shortened: false };
+		}
+		const kept = snippet.slice(0, MAX_WEB_SEARCH_SNIPPET_CHARS - SNIPPET_ELLIPSIS.length).trimEnd();
+		return { ...entry, snippetLines: [`${kept}${SNIPPET_ELLIPSIS}`], shortened: true };
+	});
+
+	const total = entries.length;
+	let removed = 0;
+	let shown = total;
+
+	// Only snippets still present count as shortened; a shortened snippet that was later
+	// removed is reported as removed alone, never as both.
+	const keptShortened = (): number =>
+		entries
+			.slice(0, shown)
+			.filter((entry) => entry.shortened && entry.snippetLines !== undefined).length;
+
+	const assemble = (): string => {
+		const lines = [...parsed.preamble];
+		for (const entry of entries.slice(0, shown)) {
+			lines.push(...entry.head, ...(entry.snippetLines ?? []), ...entry.separator);
+		}
+		const body = lines.join("\n").trimEnd();
+		const shortened = keptShortened();
+		if (shortened === 0 && removed === 0 && shown === total) return body;
+		return `${body}\n\n${truncationNote(shown, total, shortened, removed)}`;
+	};
+
+	let output = assemble();
+	for (let index = entries.length - 1; index >= 0 && output.length > maxChars; index--) {
+		if (!entries[index]!.snippetLines?.length) continue;
+		entries[index]!.snippetLines = undefined;
+		removed++;
+		output = assemble();
+	}
+	while (shown > 1 && output.length > maxChars) {
+		shown--;
+		output = assemble();
+	}
+	if (output.length > maxChars) {
+		// A single entry is larger than the cap: cut it by characters but keep the note visible.
+		const note = truncationNote(shown, total, keptShortened(), removed);
+		const lines = [...parsed.preamble];
+		for (const entry of entries.slice(0, shown)) {
+			lines.push(...entry.head, ...(entry.snippetLines ?? []), ...entry.separator);
+		}
+		const body = lines.join("\n").trimEnd().slice(0, maxChars - note.length - 2);
+		return `${body.trimEnd()}\n\n${note}`;
+	}
+	return output;
 }
 
 function buildWebSearchInput(query: string): string {
@@ -342,10 +612,26 @@ function reportUsage(
 	}
 }
 
-function noResultsResult(answer: string, apiKey: string): Qdiv0WebSearchResultText {
+function noResultsResult(answer: string, apiKey: string): InferenceOutcome {
 	const safe = sanitizeSecret(answer, apiKey).trim();
 	const text = /^warning\s*:/i.test(safe) ? safe : `Warning: ${safe}`;
-	return { text: capWebSearchText(text), level: "warning" };
+	return { text, level: "warning" };
+}
+
+function cancelledOutcome(): InferenceOutcome {
+	return {
+		text: "Could not complete qdiv0 web search: request was cancelled.",
+		level: "error",
+		failure: "cancelled",
+	};
+}
+
+function timedOutOutcome(): InferenceOutcome {
+	return {
+		text: "Could not complete qdiv0 web search: request timed out.",
+		level: "error",
+		failure: "timeout",
+	};
 }
 
 function cancelledResult(): Qdiv0WebSearchResultText {
@@ -355,29 +641,82 @@ function cancelledResult(): Qdiv0WebSearchResultText {
 	};
 }
 
+function errorOutcome(text: string, failure: string): InferenceOutcome {
+	return { text, level: "error", failure };
+}
+
 function formatRateLimitError(
 	detail: string,
 	retryInfo: RetryAfterInfo | undefined,
-): Qdiv0WebSearchResultText {
+): InferenceOutcome {
 	const retryPart = retryInfo
 		? ` Retry after ${retryInfo.label}.`
 		: " Please wait before trying again.";
-	return {
-		text: `qdiv0 web search rate limited (HTTP 429)${detail}.${retryPart}`,
-		level: "error",
-	};
+	return errorOutcome(
+		`qdiv0 web search rate limited (HTTP 429)${detail}.${retryPart}`,
+		"HTTP 429",
+	);
 }
 
+/** Builds the one-line route diagnostic that opens every successful result. */
+function routeHeader(
+	route: "raw" | "model",
+	providers: readonly string[],
+	notes: ReadonlyArray<string | undefined>,
+): string {
+	const label = providers.filter((provider) => provider.length > 0).join(", ");
+	let header = `Route: ${route}${label ? ` (${label})` : ""}`;
+	for (const note of notes) {
+		if (note) header += ` — ${note}`;
+	}
+	return header;
+}
+
+/**
+ * Prefixes a result body with the one-line route diagnostic and keeps the whole returned text,
+ * header included, inside the 12,000-character cap.
+ */
+function routeResult(
+	route: "raw" | "model",
+	providers: readonly string[],
+	result: Qdiv0WebSearchResultText & { rawOutput?: boolean },
+	...notes: Array<string | undefined>
+): Qdiv0WebSearchResultText {
+	const header = routeHeader(route, providers, notes);
+	const bodyBudget = Math.max(0, MAX_WEB_SEARCH_TEXT_CHARS - header.length - 1);
+	const body = result.rawOutput
+		? shapeRawOutput(result.text, bodyBudget)
+		: capWebSearchText(result.text, bodyBudget);
+	return { text: `${header}\n${body}`, level: result.level };
+}
+
+/** Accounts for a finished request: one that timed out used the whole rest of the budget. */
+function spendBudget(budget: SearchBudget, startedAt: number, timedOut: boolean): void {
+	budget.leftMs = timedOut ? 0 : Math.max(0, budget.leftMs - (Date.now() - startedAt));
+}
+
+/**
+ * Runs one raw-lane request inside the shared budget: it is aborted when the budget runs
+ * out, and no request starts when none is left.
+ */
 async function tryRawWebSearch(
 	fetchFn: typeof fetch,
 	rawUrl: string,
 	personalKey: string,
 	params: ValidatedWebSearchParams,
-	timeoutMs: number,
+	budget: SearchBudget,
 	outerSignal: AbortSignal | undefined,
-): Promise<string | undefined> {
+): Promise<RawLaneOutcome> {
+	if (outerSignal?.aborted) return { failure: "cancelled" };
+	if (budget.leftMs <= 0) return { failure: "timeout" };
+
+	const startedAt = Date.now();
 	const controller = new AbortController();
-	const timer = setTimeout(() => controller.abort(), timeoutMs);
+	let timedOut = false;
+	const timer = setTimeout(() => {
+		timedOut = true;
+		controller.abort();
+	}, budget.leftMs);
 	const onOuterAbort = () => controller.abort();
 	outerSignal?.addEventListener("abort", onOuterAbort, { once: true });
 
@@ -397,26 +736,29 @@ async function tryRawWebSearch(
 			signal: controller.signal,
 		});
 
-		if (response.status !== 200) return undefined;
+		if (response.status !== 200) return { failure: `HTTP ${response.status}` };
 		const raw = await response.text();
-		if (raw.trim().length === 0) return undefined;
+		if (raw.trim().length === 0) return { failure: "empty output" };
 
 		let parsed: unknown;
 		try {
 			parsed = JSON.parse(raw) as unknown;
 		} catch {
-			return undefined;
+			return { failure: "invalid response" };
 		}
 		const record = asRecord(parsed);
-		if (!record || typeof record.output !== "string") return undefined;
+		if (!record || typeof record.output !== "string") return { failure: "empty output" };
 		const output = record.output.trim();
-		if (output.length === 0 || reportsNoSearchResults(output)) return undefined;
-		return capWebSearchText(sanitizeSecret(output, personalKey));
+		if (output.length === 0) return { failure: "empty output" };
+		if (reportsNoSearchResults(output)) return { failure: "no results" };
+		return { text: sanitizeSecret(output, personalKey) };
 	} catch {
-		return undefined;
+		if (outerSignal?.aborted) return { failure: "cancelled" };
+		return { failure: timedOut ? "timeout" : "network error" };
 	} finally {
 		clearTimeout(timer);
 		outerSignal?.removeEventListener("abort", onOuterAbort);
+		spendBudget(budget, startedAt, timedOut);
 	}
 }
 
@@ -438,24 +780,31 @@ function waitForRetry(ms: number, signal: AbortSignal | undefined): Promise<bool
 	});
 }
 
+/**
+ * Runs the inference lane inside the shared budget: every attempt and Retry-After wait
+ * is bounded by the time left, and no request starts once the budget is spent.
+ */
 async function runInferenceSearch(
 	fetchFn: typeof fetch,
 	responsesUrl: string,
 	apiKey: string,
 	params: ValidatedWebSearchParams,
-	timeoutMs: number,
+	budget: SearchBudget,
 	outerSignal: AbortSignal | undefined,
 	appendUsage: Qdiv0WebSearchOptions["appendUsage"],
-): Promise<Qdiv0WebSearchResultText> {
+): Promise<InferenceOutcome> {
 	for (let attempt = 0; attempt < 2; attempt++) {
-		if (outerSignal?.aborted) return cancelledResult();
+		if (outerSignal?.aborted) return cancelledOutcome();
 
+		if (budget.leftMs <= 0) return timedOutOutcome();
+
+		const startedAt = Date.now();
 		const controller = new AbortController();
 		let timedOut = false;
 		const timer = setTimeout(() => {
 			timedOut = true;
 			controller.abort();
-		}, timeoutMs);
+		}, budget.leftMs);
 		const onOuterAbort = () => controller.abort();
 		outerSignal?.addEventListener("abort", onOuterAbort, { once: true });
 
@@ -482,10 +831,10 @@ async function runInferenceSearch(
 			if (!response.ok) {
 				const detail = await safeErrorDetail(response, apiKey);
 				if (response.status === 401 || response.status === 403) {
-					return {
-						text: `qdiv0 web search authentication failed (HTTP ${response.status})${detail}. Check your key with \`/login qdiv0\` or ${QDIV0_API_KEY_ENV}.`,
-						level: "error",
-					};
+					return errorOutcome(
+						`qdiv0 web search authentication failed (HTTP ${response.status})${detail}. Check your key with \`/login qdiv0\` or ${QDIV0_API_KEY_ENV}.`,
+						`HTTP ${response.status}`,
+					);
 				}
 				if (response.status === 429) {
 					const retryInfo = parseRetryAfter(response.headers.get("retry-after"));
@@ -500,86 +849,83 @@ async function runInferenceSearch(
 					retryable = true;
 					retryDelayMs = 0;
 				} else {
-					return {
-						text: `qdiv0 web search request returned HTTP ${response.status}${detail}`,
-						level: "error",
-					};
+					return errorOutcome(
+						`qdiv0 web search request returned HTTP ${response.status}${detail}`,
+						`HTTP ${response.status}`,
+					);
 				}
 			} else {
 				const raw = await response.text();
 				if (raw.trim().length === 0) {
-					return { text: "qdiv0 web search returned an empty response.", level: "error" };
+					return errorOutcome("qdiv0 web search returned an empty response.", "empty response");
 				}
 
 				let parsed: unknown;
 				try {
 					parsed = JSON.parse(raw) as unknown;
 				} catch {
-					return { text: "qdiv0 web search returned an invalid JSON payload.", level: "error" };
+					return errorOutcome(
+						"qdiv0 web search returned an invalid JSON payload.",
+						"invalid response",
+					);
 				}
 
 				const answer = extractResponseText(parsed);
 				if (!answer) {
-					return { text: "qdiv0 web search returned no output text.", level: "error" };
+					return errorOutcome("qdiv0 web search returned no output text.", "empty response");
 				}
 
 				const payload = asRecord(parsed);
 				if (payload) reportUsage(appendUsage, payload, params.model);
 				if (reportsNoSearchResults(answer)) return noResultsResult(answer, apiKey);
 
-				return {
-					text: capWebSearchText(sanitizeSecret(answer, apiKey)),
-					level: "info",
-				};
+				return { text: sanitizeSecret(answer, apiKey), level: "info" };
 			}
 		} catch (error) {
-			if (outerSignal?.aborted) return cancelledResult();
+			if (outerSignal?.aborted) return cancelledOutcome();
 			if (timedOut) {
-				if (attempt === 0) {
-					retryable = true;
-					retryDelayMs = 0;
-				} else {
-					return {
-						text: "Could not complete qdiv0 web search: request timed out.",
-						level: "error",
-					};
-				}
+				// The attempt's abort timer was the rest of the budget, so nothing is left to retry with.
+				return timedOutOutcome();
 			} else if (attempt === 0) {
 				retryable = true;
 				retryDelayMs = 0;
 			} else {
-				return {
-					text: `Could not complete qdiv0 web search: ${sanitizeSecret(errorText(error), apiKey)}`,
-					level: "error",
-				};
+				return errorOutcome(
+					`Could not complete qdiv0 web search: ${sanitizeSecret(errorText(error), apiKey)}`,
+					"network error",
+				);
 			}
 		} finally {
 			clearTimeout(timer);
 			outerSignal?.removeEventListener("abort", onOuterAbort);
+			spendBudget(budget, startedAt, timedOut);
 		}
 
 		if (retryable && attempt === 0) {
 			if (retryDelayMs > 0) {
+				if (retryDelayMs >= budget.leftMs) return timedOutOutcome();
+				budget.leftMs -= retryDelayMs;
 				const ready = await waitForRetry(retryDelayMs, outerSignal);
-				if (!ready) return cancelledResult();
+				if (!ready) return cancelledOutcome();
 			} else if (outerSignal?.aborted) {
-				return cancelledResult();
+				return cancelledOutcome();
 			}
 			continue;
 		}
 	}
 
-	return {
-		text: "Could not complete qdiv0 web search: request was cancelled.",
-		level: "error",
-	};
+	return cancelledOutcome();
 }
 
 function textResult(text: string): Qdiv0ToolResult {
 	return { content: [{ type: "text", text }], details: undefined };
 }
 
-/** Executes a QDivZero web search using the raw personal-key lane with transparent inference fallback. */
+/**
+ * Executes a QDivZero web search using the raw personal-key lane with transparent inference fallback.
+ * The whole call is bounded by one time budget; suspect raw output is retried once and never
+ * returned without a warning, and every successful result starts with a route header.
+ */
 export async function qdiv0WebSearchResult(
 	params: Qdiv0WebSearchParams,
 	ctx: Qdiv0KeyContext,
@@ -602,29 +948,102 @@ export async function qdiv0WebSearchResult(
 
 	const fetchFn = options.fetchImpl ?? globalThis.fetch;
 	const baseUrl = (options.baseUrl ?? QDIV0_BASE_URL).replace(/\/+$/, "");
-	const timeoutMs = resolveTimeoutMs(validated.timeoutMs, options);
+	const budget: SearchBudget = { leftMs: resolveTimeoutMs(validated.timeoutMs, options) };
+
+	// Why the raw lane was left for the model lane, and why its suspect retry produced nothing.
+	let rawReason: string | undefined;
+	let retryFailure: string | undefined;
+	let suspect: SuspectRawOutput | undefined;
 
 	if (resolvedKey.trim().startsWith("uk_")) {
-		const raw = await tryRawWebSearch(
+		const rawUrl = `${baseUrl}${RAW_SEARCH_PATH}`;
+		const first = await tryRawWebSearch(
 			fetchFn,
-			`${baseUrl}${RAW_SEARCH_PATH}`,
+			rawUrl,
 			resolvedKey,
 			validated,
-			timeoutMs,
+			budget,
 			options.signal,
 		);
-		if (raw !== undefined) return { text: raw, level: "info" };
+		if (first.failure === "cancelled") return cancelledResult();
+
+		if (first.text !== undefined) {
+			const firstReason = suspectReason(first.text, validated.query);
+			if (!firstReason) {
+				return routeResult("raw", providerTags(first.text), {
+					text: first.text,
+					rawOutput: true,
+					level: "info",
+				});
+			}
+
+			rawReason = firstReason;
+			suspect = { text: first.text, reason: firstReason, providers: providerTags(first.text) };
+			if (budget.leftMs > 0) {
+				const retry = await tryRawWebSearch(
+					fetchFn,
+					rawUrl,
+					resolvedKey,
+					validated,
+					budget,
+					options.signal,
+				);
+				if (retry.failure === "cancelled") return cancelledResult();
+				if (retry.text !== undefined) {
+					const retryReason = suspectReason(retry.text, validated.query);
+					if (!retryReason) {
+						return routeResult(
+							"raw",
+							providerTags(retry.text),
+							{ text: retry.text, rawOutput: true, level: "info" },
+							`retried: first attempt ${firstReason}`,
+						);
+					}
+					rawReason = retryReason;
+					suspect = { text: retry.text, reason: retryReason, providers: providerTags(retry.text) };
+				} else {
+					retryFailure = retry.failure;
+				}
+			} else {
+				retryFailure = "time budget exhausted";
+			}
+		} else {
+			rawReason = first.failure;
+		}
 		if (options.signal?.aborted) return cancelledResult();
 	}
 
-	return runInferenceSearch(
+	const inference = await runInferenceSearch(
 		fetchFn,
 		`${baseUrl}${RESPONSES_PATH}`,
 		resolvedKey,
 		validated,
-		timeoutMs,
+		budget,
 		options.signal,
 		options.appendUsage,
+	);
+	if (inference.level === "error") {
+		if (options.signal?.aborted || inference.failure === "cancelled") return cancelledResult();
+		if (suspect) {
+			// Nothing better than the suspect raw output exists: return it, clearly flagged.
+			return routeResult(
+				"raw",
+				suspect.providers,
+				{ text: suspect.text, rawOutput: true, level: "warning" },
+				`warning: ${suspect.reason}; results may be unrelated`,
+				retryFailure ? `retry: ${retryFailure}` : undefined,
+				`model lane: ${inference.failure ?? "failed"}`,
+			);
+		}
+		return { text: inference.text, level: inference.level };
+	}
+
+	const rawNote = rawReason ? `raw lane: ${rawReason}${retryFailure ? `; retry: ${retryFailure}` : ""}` : undefined;
+	return routeResult(
+		"model",
+		[validated.model],
+		{ text: inference.text, level: inference.level },
+		rawNote,
 	);
 }
 
@@ -703,7 +1122,7 @@ export function registerWebSearchTools(
 					type: "integer",
 					minimum: MIN_WEB_SEARCH_TIMEOUT_MS,
 					maximum: MAX_WEB_SEARCH_TIMEOUT_MS,
-					description: `Optional request timeout in milliseconds (integer, ${MIN_WEB_SEARCH_TIMEOUT_MS} to ${MAX_WEB_SEARCH_TIMEOUT_MS}; overrides ${QDIV0_WEB_SEARCH_TIMEOUT_ENV}, default ${DEFAULT_WEB_SEARCH_TIMEOUT_MS} ms).`,
+					description: `Optional total time budget in milliseconds for the whole search (integer, ${MIN_WEB_SEARCH_TIMEOUT_MS} to ${MAX_WEB_SEARCH_TIMEOUT_MS}): the raw lane, its retry and the model fallback share it; overrides ${QDIV0_WEB_SEARCH_TIMEOUT_ENV}, default ${DEFAULT_WEB_SEARCH_TIMEOUT_MS} ms.`,
 				},
 			},
 			required: ["query"],
