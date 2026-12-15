@@ -42,10 +42,11 @@ Chat, model refresh and `/qdiv0:credits` always use the account key, so the pers
 Environment variables are an alternative to `/login qdiv0`:
 
 - `QDIV0_API_KEY` — account key, used when `/login qdiv0` has not stored one.
-- `QDIV0_USER_API_KEY` — personal `uk_` key for `/qdiv0:deployments` and `/qdiv0:gpus`; it wins over the personal key stored by `/login qdiv0`.
+- `QDIV0_USER_API_KEY` — personal `uk_` key for `/qdiv0:deployments`, `/qdiv0:gpus` and the `qdiv0_web_search` raw-results lane; it wins over the personal key stored by `/login qdiv0`.
 - `QDIV0_DOCUMENT_TIMEOUT_MS` — optional request timeout in milliseconds for `qdiv0_read_document` (whole digits only, clamped to `1000`–`1800000`; invalid values fall back to the automatic timeout).
+- `QDIV0_WEB_SEARCH_TIMEOUT_MS` — optional request timeout in milliseconds for `qdiv0_web_search` (whole digits only, clamped to `1000`–`1800000`; invalid values fall back to the `90 s` default; an explicit `timeoutMs` parameter wins).
 
-Neither key is ever logged, printed, or sent anywhere except as the `Authorization: Bearer` header to the qdiv0 API; the personal key only reaches the deployments and GPUs endpoints.
+Neither key is ever logged, printed, or sent anywhere except as the `Authorization: Bearer` header to the qdiv0 API; the personal key reaches the deployments, GPUs and web-search endpoints.
 
 ## Commands
 
@@ -79,7 +80,7 @@ Everything except `/qdiv0:credits`, `/qdiv0:pricing`, `qdiv0_web_search` and cha
 | `/qdiv0:key-create` | `qdiv0_key_create` | Create an API key (confirmed). |
 | `/qdiv0:key-revoke <id>` | `qdiv0_key_revoke` | Revoke an API key (confirmed). |
 | `/qdiv0:wait <id> [--for running\|stopped]` | `qdiv0_wait` | Poll until the state is reached, failed or timed out. |
-| - | `qdiv0_web_search` | Search the web via `/v1/responses` (default 0-credit model `unlimited:qwen/qwen4-35b`, sequential). |
+| - | `qdiv0_web_search` | Default web search: fast raw results with URLs via the personal `uk_` key when available, otherwise the free `unlimited:qwen/qwen4-35b` inference fallback (sequential). |
 
 ### Confirmation
 
@@ -151,12 +152,17 @@ Measured on real multi-sheet workbooks (issue #18), a ~20-sheet XLSX can take 2�
 Authentication uses the same key resolution order as chat and `/qdiv0:credits` (stored Pi credential for `qdiv0` first, then `QDIV0_API_KEY`) and works with both account (`tk_`) and personal (`uk_`) keys. The 50 MiB cap is measured on decoded file bytes, so the base64-encoded request body is roughly a third larger, and the whole request must finish inside the timeout (automatic by default and configurable via `QDIV0_DOCUMENT_TIMEOUT_MS` or the optional `timeoutMs` parameter within `1000`–`1800000` ms). When Pi exposes `pi.appendUsage` and the response includes token usage, the tool reports it defensively without failing older Pi builds.
 ## Web search (`qdiv0_web_search`)
 
-`qdiv0_web_search` searches the web through `POST /v1/responses` with `tools: [{ type: "web_search" }]` and `store: false` (zero-logs compatible), returning a sourced summary with URLs. It runs with Pi's `executionMode: "sequential"` so concurrent search bursts do not degrade the backend.
+`qdiv0_web_search` is the default web search tool. When a personal `uk_` key is available it uses the fast raw-results lane: `POST /v1/tools/web_search/try` with a JSON `config` object, returning the numbered result list with URLs and snippets directly (no model inference). When there is no personal key, or the raw call fails for any reason (HTTP 401/403, another non-200 response, timeout, network error, empty output, or `No search results found`), it transparently falls back to the inference path: `POST /v1/responses` with `tools: [{ type: "web_search" }]` and `store: false` (zero-logs compatible), using the free `unlimited:qwen/qwen4-35b` model (0 AI credits) and returning a sourced summary with URLs. A raw-lane failure is never surfaced when the fallback succeeds. It runs with Pi's `executionMode: "sequential"` so concurrent search bursts do not degrade the backend.
 
 - `query` (required, non-empty string) — search query or web research question.
-- `model` (optional string) — qdiv0 model id to run the search with; defaults to `unlimited:qwen/qwen4-35b` (0 AI credits).
+- `model` (optional string) — qdiv0 model id for the inference fallback; defaults to `unlimited:qwen/qwen4-35b` (0 AI credits).
+- `language` (optional non-empty string) — language code passed as `language` to the raw-results lane (for example `en` or `es`).
+- `topn` (optional integer, `1`–`10`) — number of results requested from the raw-results lane; the service default applies when omitted.
+- `timeoutMs` (optional integer, `1000`–`1800000` ms) — request timeout. Precedence is explicit `timeoutMs` > `QDIV0_WEB_SEARCH_TIMEOUT_MS` > `90000` ms (90 s) default. The environment variable accepts whole digits only and clamps numeric values to `1000`–`1800000`; invalid values fall back to the default. Invalid parameter values return a warning and make no request.
 
-It resolves the API key in the same order as chat and `/qdiv0:credits` (stored Pi credential for `qdiv0` first, then `QDIV0_API_KEY`) and works with both `tk_` account keys and `uk_` personal keys. The API key is never logged or returned in results or error messages.
+On the inference path, one transient failure is retried once: timeout, network error, HTTP 5xx, or HTTP 429. A 429 `Retry-After` of up to 30 seconds is honored before the retry; a longer `Retry-After` (or a second failure) returns the error immediately. When the service answers `No search results found`, the tool returns an explicit warning rather than reporting success. Returned text is capped at 12,000 characters with a visible truncation notice stating how many characters are shown out of the total. When Pi exposes `pi.appendUsage` and the inference response includes token usage, the tool reports it defensively like `qdiv0_read_document`, with 0 cost for free models.
+
+Authentication uses the existing key resolution: a personal `uk_` key from `QDIV0_USER_API_KEY`, Pi provider auth, or `/login qdiv0` enables the raw lane, while the account key from `/login qdiv0` or `QDIV0_API_KEY` works through the inference fallback; personal keys also work on the fallback. The API key is never logged or returned in results or error messages.
 
 ## Creating a deployment
 
