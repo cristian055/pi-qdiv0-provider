@@ -10,6 +10,7 @@ import { QDIV0_API_KEY_ENV, QDIV0_USER_API_KEY_ENV } from "../src/provider.ts";
 import {
 	DEFAULT_WEB_SEARCH_MODEL,
 	DEFAULT_WEB_SEARCH_TIMEOUT_MS,
+	MAX_WEB_SEARCH_SNIPPET_CHARS,
 	MAX_WEB_SEARCH_TEXT_CHARS,
 	MAX_WEB_SEARCH_TIMEOUT_MS,
 	MIN_WEB_SEARCH_TIMEOUT_MS,
@@ -53,6 +54,29 @@ function jsonResponse(
 		status,
 		headers: { "content-type": "application/json", ...extraHeaders },
 	});
+}
+
+/** Builds raw-lane output in the `N. [provider] title` shape the service returns. */
+function buildRawOutput(
+	entries: Array<{ provider: string; title: string; url: string; snippet?: string }>,
+	preamble = "Search results (cursor 0):",
+): string {
+	return [
+		preamble,
+		...entries.map((entry, index) =>
+			[
+				`${index + 1}. [${entry.provider}] ${entry.title}`,
+				`   URL: ${entry.url}`,
+				...(entry.snippet === undefined ? [] : [entry.snippet]),
+			].join("\n"),
+		),
+	].join("\n\n");
+}
+
+/** Strips the one-line Route header that precedes every successful result body. */
+function bodyOf(text: string): string {
+	assert.match(text, /^Route: (raw|model)[^\n]*\n/, "successful results must start with a Route header");
+	return text.slice(text.indexOf("\n") + 1);
 }
 
 function makeCtx(storedKey?: string, providerKey?: string): Qdiv0KeyContext {
@@ -170,8 +194,9 @@ async function withMockTimers<T>(
 		activeTimerCount: () => number;
 		activeDelays: () => number[];
 	}) => Promise<T>,
+	options: { mockDate?: boolean } = {},
 ): Promise<T> {
-	mock.timers.enable({ apis: ["setTimeout"] });
+	mock.timers.enable({ apis: options.mockDate ? ["setTimeout", "Date"] : ["setTimeout"] });
 	const active = new Map<ReturnType<typeof setTimeout>, number>();
 	const mockedSetTimeout = globalThis.setTimeout;
 	const mockedClearTimeout = globalThis.clearTimeout;
@@ -332,7 +357,7 @@ describe("qdiv0_web_search tool registration", () => {
 
 		assert.equal(calls.length, 1);
 		assert.deepEqual(res, {
-			content: [{ type: "text", text: "Result summary (https://example.com)" }],
+			content: [{ type: "text", text: `Route: model (${DEFAULT_WEB_SEARCH_MODEL})\nResult summary (https://example.com)` }],
 			details: undefined,
 		});
 	});
@@ -359,7 +384,7 @@ describe("qdiv0WebSearchResult happy path & parsing", () => {
 		assert.equal(result.level, "info");
 		assert.equal(
 			result.text,
-			"Pi 1.10.0 adds model labels and ranks.\nSource: https://example.com/pi",
+			`Route: model (${DEFAULT_WEB_SEARCH_MODEL})\nPi 1.10.0 adds model labels and ranks.\nSource: https://example.com/pi`,
 		);
 		assert.ok(!result.text.includes("internal thinking"));
 
@@ -416,7 +441,10 @@ describe("qdiv0WebSearchResult happy path & parsing", () => {
 		);
 
 		assert.equal(result.level, "info");
-		assert.equal(result.text, "First finding from docs.\nSource: https://docs.example.com");
+		assert.equal(
+			result.text,
+			`Route: model (${DEFAULT_WEB_SEARCH_MODEL})\nFirst finding from docs.\nSource: https://docs.example.com`,
+		);
 		assert.ok(!result.text.includes("secret chain of thought"));
 		assert.ok(!result.text.includes("must not be exposed"));
 		assert.ok(!result.text.includes("ignored non-output_text part"));
@@ -434,7 +462,7 @@ describe("qdiv0WebSearchResult happy path & parsing", () => {
 		);
 
 		assert.equal(result.level, "info");
-		assert.equal(result.text, "Custom model answer.");
+		assert.equal(result.text, "Route: model (subscription:openai/gpt-6.2-sol)\nCustom model answer.");
 		assert.equal((calls[0]!.body as Record<string, unknown>).model, "subscription:openai/gpt-6.2-sol");
 	});
 });
@@ -501,7 +529,7 @@ describe("qdiv0WebSearchResult validation & auth", () => {
 		);
 
 		assert.equal(result.level, "info");
-		assert.equal(result.text, "Env key worked.");
+		assert.equal(result.text, `Route: model (${DEFAULT_WEB_SEARCH_MODEL})\nEnv key worked.`);
 		assert.equal(calls[0]!.headers.get("authorization"), `Bearer ${fakeEnvKey}`);
 	});
 
@@ -586,7 +614,7 @@ describe("qdiv0WebSearchResult errors, abort & secret safety", () => {
 				searchOptions(fetchImpl),
 			);
 			assert.equal(result.level, "info");
-			assert.equal(result.text, "Recovered after 429.");
+			assert.equal(result.text, `Route: model (${DEFAULT_WEB_SEARCH_MODEL})\nRecovered after 429.`);
 			assert.equal(calls.length, 2, "bare 429 should be retried once");
 		}
 	});
@@ -692,17 +720,8 @@ describe("qdiv0WebSearchResult errors, abort & secret safety", () => {
 		assert.match(result.text, /cancelled/i);
 	});
 
-	it("aborts and reports timeout cleanly when timeoutMs expires after one retry", async () => {
-		const { fetchImpl, calls } = makeFetch(
-			(call) =>
-				new Promise<Response>((_resolve, reject) => {
-					call.signal?.addEventListener(
-						"abort",
-						() => reject(new DOMException("Timeout", "AbortError")),
-						{ once: true },
-					);
-				}),
-		);
+	it("aborts and reports timeout cleanly without starting a second request once the budget is spent", async () => {
+		const { fetchImpl, calls } = makeFetch((call) => hangingResponse(call));
 
 		const result = await qdiv0WebSearchResult(
 			{ query: "slow search" },
@@ -711,15 +730,16 @@ describe("qdiv0WebSearchResult errors, abort & secret safety", () => {
 		);
 
 		assert.equal(result.level, "error");
-		assert.match(result.text, /timed out/i);
-		assert.equal(calls.length, 2, "timeout should be retried once");
+		assert.equal(result.text, "Could not complete qdiv0 web search: request timed out.");
+		assert.equal(calls.length, 1, "a timeout spends the whole budget, so no retry may start");
+		assert.equal(calls[0]!.signal?.aborted, true);
 	});
 });
 
 
 describe("qdiv0_web_search raw-results lane (S2)", () => {
 	it("uses the personal-key raw lane with the exact config body and returns output without inference", async () => {
-		const rawOutput = "Search results (cursor 0):\n1. [example] Example title\n   URL: https://example.com\n   Snippet";
+		const rawOutput = "Search results (cursor 0):\n1. [example] Node.js 24 release notes\n   URL: https://example.com\n   Snippet";
 		const { fetchImpl, calls } = makeFetch((call) => {
 			assert.equal(call.url, rawSearchUrl);
 			return jsonResponse({
@@ -736,7 +756,7 @@ describe("qdiv0_web_search raw-results lane (S2)", () => {
 		);
 
 		assert.equal(result.level, "info");
-		assert.equal(result.text, rawOutput);
+		assert.equal(result.text, `Route: raw (example)\n${rawOutput}`);
 		assert.equal(calls.length, 1, "raw success must not call /v1/responses");
 		const call = calls[0]!;
 		assert.equal(call.method, "POST");
@@ -765,16 +785,15 @@ describe("qdiv0_web_search raw-results lane (S2)", () => {
 			},
 		];
 		for (const { params, config } of cases) {
-			const { fetchImpl, calls } = makeFetch(() =>
-				jsonResponse({ output: "Search results: https://example.com" }),
-			);
+			const output = `Search results: https://example.com/?q=${encodeURIComponent(String(params.query))}`;
+			const { fetchImpl, calls } = makeFetch(() => jsonResponse({ output }));
 			const result = await qdiv0WebSearchResult(
 				params,
 				makeCtx(fakePersonalKey),
 				searchOptions(fetchImpl),
 			);
 			assert.equal(result.level, "info");
-			assert.equal(result.text, "Search results: https://example.com");
+			assert.equal(result.text, `Route: raw\n${output}`);
 			assert.equal(calls.length, 1);
 			assert.equal(calls[0]!.url, rawSearchUrl);
 			assert.deepEqual(calls[0]!.body, { config });
@@ -792,7 +811,7 @@ describe("qdiv0_web_search raw-results lane (S2)", () => {
 				makeCtx(fakeAccountKey),
 				searchOptions(fetchImpl),
 			);
-			assert.equal(result.text, "Env personal result");
+			assert.equal(result.text, "Route: raw\nEnv personal result");
 			assert.equal(calls.length, 1);
 			assert.equal(calls[0]!.url, rawSearchUrl);
 			assert.equal(calls[0]!.headers.get("authorization"), `Bearer ${fakePersonalKey}`);
@@ -808,7 +827,7 @@ describe("qdiv0_web_search raw-results lane (S2)", () => {
 				makeCtx(fakeAccountKey, fakePersonalKey),
 				searchOptions(fetchImpl),
 			);
-			assert.equal(result.text, "Provider personal result");
+			assert.equal(result.text, "Route: raw\nProvider personal result");
 			assert.equal(calls.length, 1);
 			assert.equal(calls[0]!.url, rawSearchUrl);
 			assert.equal(calls[0]!.headers.get("authorization"), `Bearer ${fakePersonalKey}`);
@@ -830,7 +849,7 @@ describe("qdiv0_web_search raw-results lane (S2)", () => {
 						}) as never,
 				}),
 			);
-			assert.equal(result.text, "Stored personal result");
+			assert.equal(result.text, "Route: raw\nStored personal result");
 			assert.equal(calls.length, 1);
 			assert.equal(calls[0]!.url, rawSearchUrl);
 			assert.equal(calls[0]!.headers.get("authorization"), `Bearer ${fakePersonalKey}`);
@@ -847,32 +866,41 @@ describe("qdiv0_web_search raw-results lane (S2)", () => {
 			searchOptions(fetchImpl),
 		);
 		assert.equal(result.level, "info");
-		assert.equal(result.text, "Inference account answer.");
+		assert.equal(result.text, `Route: model (${DEFAULT_WEB_SEARCH_MODEL})\nInference account answer.`);
 		assert.equal(calls.length, 1);
 		assert.equal(calls[0]!.url, responsesUrl);
 		assert.equal(calls[0]!.headers.get("authorization"), `Bearer ${fakeAccountKey}`);
 	});
 
-	it("falls back transparently to /v1/responses for every raw-lane failure without surfacing it", async () => {
+	it("falls back to /v1/responses for every raw-lane failure and says why in the Route header", async () => {
 		class NetworkFailure extends Error {}
-		const rawFailures: Array<{ name: string; respond: (call: CapturedCall) => Response | Promise<Response> }> = [
-			{ name: "401", respond: () => jsonResponse({ error: "unauthorized" }, 401) },
-			{ name: "403", respond: () => jsonResponse({ error: "forbidden" }, 403) },
-			{ name: "500", respond: () => jsonResponse({ error: "raw backend failure" }, 500) },
-			{ name: "429", respond: () => jsonResponse({ error: "raw rate limit" }, 429, { "retry-after": "120" }) },
+		const rawFailures: Array<{
+			name: string;
+			reason: string;
+			respond: (call: CapturedCall) => Response | Promise<Response>;
+		}> = [
+			{ name: "401", reason: "HTTP 401", respond: () => jsonResponse({ error: "unauthorized" }, 401) },
+			{ name: "403", reason: "HTTP 403", respond: () => jsonResponse({ error: "forbidden" }, 403) },
+			{ name: "500", reason: "HTTP 500", respond: () => jsonResponse({ error: "raw backend failure" }, 500) },
+			{
+				name: "429",
+				reason: "HTTP 429",
+				respond: () => jsonResponse({ error: "raw rate limit" }, 429, { "retry-after": "120" }),
+			},
 			{
 				name: "network error",
+				reason: "network error",
 				respond: () => {
 					throw new NetworkFailure("raw socket failed");
 				},
 			},
-			{ name: "invalid JSON", respond: () => new Response("not-json", { status: 200 }) },
-			{ name: "empty output", respond: () => jsonResponse({ output: "" }) },
-			{ name: "whitespace output", respond: () => jsonResponse({ output: "  \n\t " }) },
-			{ name: "missing output", respond: () => jsonResponse({ next_state_handle: "x" }) },
-			{ name: "non-string output", respond: () => jsonResponse({ output: 42 }) },
-			{ name: "no results output", respond: () => jsonResponse({ output: "No search results found" }) },
-			{ name: "empty body", respond: () => new Response("", { status: 200 }) },
+			{ name: "invalid JSON", reason: "invalid response", respond: () => new Response("not-json", { status: 200 }) },
+			{ name: "empty output", reason: "empty output", respond: () => jsonResponse({ output: "" }) },
+			{ name: "whitespace output", reason: "empty output", respond: () => jsonResponse({ output: "  \n\t " }) },
+			{ name: "missing output", reason: "empty output", respond: () => jsonResponse({ next_state_handle: "x" }) },
+			{ name: "non-string output", reason: "empty output", respond: () => jsonResponse({ output: 42 }) },
+			{ name: "no results output", reason: "no results", respond: () => jsonResponse({ output: "No search results found" }) },
+			{ name: "empty body", reason: "empty output", respond: () => new Response("", { status: 200 }) },
 		];
 
 		for (const failure of rawFailures) {
@@ -889,7 +917,11 @@ describe("qdiv0_web_search raw-results lane (S2)", () => {
 				searchOptions(fetchImpl),
 			);
 			assert.equal(result.level, "info", `${failure.name} should fall back successfully`);
-			assert.equal(result.text, "Inference fallback answer.", failure.name);
+			assert.equal(
+				result.text,
+				`Route: model (${DEFAULT_WEB_SEARCH_MODEL}) — raw lane: ${failure.reason}\nInference fallback answer.`,
+				failure.name,
+			);
 			assert.equal(calls.length, 2, `${failure.name}: expected raw then inference`);
 			assert.equal(calls[0]!.url, rawSearchUrl, failure.name);
 			assert.equal(calls[0]!.headers.get("authorization"), `Bearer ${fakePersonalKey}`);
@@ -898,40 +930,44 @@ describe("qdiv0_web_search raw-results lane (S2)", () => {
 		}
 	});
 
-	it("falls back transparently when the raw lane times out", async () => {
+	it("does not start the model lane when the raw lane consumed the whole time budget", async () => {
 		const { fetchImpl, calls } = makeFetch((call) => {
 			if (call.url === rawSearchUrl) return hangingResponse(call);
-			if (call.url === responsesUrl) {
-				return jsonResponse({ output_text: "Inference after raw timeout." });
-			}
-			throw new Error(`unexpected URL ${call.url}`);
+			return jsonResponse({ output_text: "Inference must not run." });
 		});
 		const result = await qdiv0WebSearchResult(
 			{ query: "raw timeout" },
 			makeCtx(fakePersonalKey),
 			searchOptions(fetchImpl, { timeoutMs: 25 }),
 		);
-		assert.equal(result.level, "info");
-		assert.equal(result.text, "Inference after raw timeout.");
-		assert.equal(calls.length, 2);
+		assert.equal(result.level, "error");
+		assert.equal(result.text, "Could not complete qdiv0 web search: request timed out.");
+		assert.equal(calls.length, 1, "the model lane must not start after the deadline");
 		assert.equal(calls[0]!.url, rawSearchUrl);
 		assert.equal(calls[0]!.signal?.aborted, true);
-		assert.equal(calls[1]!.url, responsesUrl);
 	});
 
-	it("caps raw-lane output with a visible truncation notice", async () => {
-		const longOutput = "x".repeat(MAX_WEB_SEARCH_TEXT_CHARS + 321);
-		const { fetchImpl } = makeFetch(() => jsonResponse({ output: longOutput }));
+	it("caps raw-lane output that is not result-shaped with a visible truncation notice", async () => {
+		const longOutput = `length ${ "x".repeat(MAX_WEB_SEARCH_TEXT_CHARS + 321) }`;
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse({ output: longOutput }));
 		const result = await qdiv0WebSearchResult(
-			{ query: "long raw output" },
+			{ query: "length" },
 			makeCtx(fakePersonalKey),
 			searchOptions(fetchImpl),
 		);
 		assert.equal(result.level, "info");
-		assert.ok(result.text.startsWith("x".repeat(MAX_WEB_SEARCH_TEXT_CHARS)));
-		assert.match(result.text, /truncat/i);
-		assert.match(result.text, new RegExp(String(MAX_WEB_SEARCH_TEXT_CHARS)));
-		assert.match(result.text, new RegExp(String(longOutput.length)));
+		assert.equal(calls.length, 1, "output that mentions the query is not suspect");
+		assert.ok(
+			result.text.length <= MAX_WEB_SEARCH_TEXT_CHARS,
+			`whole result has ${result.text.length} chars`,
+		);
+		const body = bodyOf(result.text);
+		const notice = /showing (\d+) of (\d+) characters/i.exec(body);
+		assert.ok(notice, body.slice(-140));
+		const shown = Number(notice[1]);
+		assert.equal(Number(notice[2]), longOutput.length);
+		assert.ok(body.startsWith(longOutput.slice(0, shown)));
+		assert.match(body, /truncat/i);
 	});
 });
 
@@ -944,11 +980,7 @@ async function assertEffectiveInferenceTimeout(
 	if (envValue !== undefined) process.env[QDIV0_WEB_SEARCH_TIMEOUT_ENV] = envValue;
 	try {
 		await withMockTimers(async ({ tick }) => {
-			let attempt = 0;
-			const { fetchImpl, calls } = makeFetch(() => {
-				attempt++;
-				return attempt === 1 ? hangingResponse(calls[0]!) : jsonResponse({ output_text: "ok after timeout" });
-			});
+			const { fetchImpl, calls } = makeFetch((call) => hangingResponse(call));
 			const promise = qdiv0WebSearchResult(
 				params,
 				makeCtx(fakeAccountKey),
@@ -972,10 +1004,11 @@ async function assertEffectiveInferenceTimeout(
 				true,
 				`request must abort at ${expectedMs} ms`,
 			);
+			assert.equal(calls.length, 1, "no request may start once the budget is spent");
 			const result = await promise;
-			assert.equal(result.level, "info");
-			assert.equal(result.text, "ok after timeout");
-			assert.equal(calls.length, 2);
+			assert.equal(result.level, "error");
+			assert.equal(result.text, "Could not complete qdiv0 web search: request timed out.");
+			assert.equal(calls.length, 1, "no request may start once the budget is spent");
 		});
 	} finally {
 		delete process.env[QDIV0_WEB_SEARCH_TIMEOUT_ENV];
@@ -1008,20 +1041,17 @@ describe("qdiv0_web_search inference reliability (S3)", () => {
 		);
 	});
 
-	it("retries one transient timeout, network failure, HTTP 5xx, or bare 429 and succeeds", async () => {
+	it("retries one transient network failure, HTTP 5xx, or bare 429 and succeeds, but never a timeout", async () => {
 		{
-			const { fetchImpl, calls } = makeFetch((call) => {
-				if (calls.length === 1) return hangingResponse(call);
-				return jsonResponse({ output_text: "Recovered after timeout." });
-			});
+			const { fetchImpl, calls } = makeFetch((call) => hangingResponse(call));
 			const result = await qdiv0WebSearchResult(
 				{ query: "retry timeout" },
 				makeCtx(fakeAccountKey),
 				searchOptions(fetchImpl, { timeoutMs: 25 }),
 			);
-			assert.equal(result.level, "info");
-			assert.equal(result.text, "Recovered after timeout.");
-			assert.equal(calls.length, 2);
+			assert.equal(result.level, "error");
+			assert.equal(result.text, "Could not complete qdiv0 web search: request timed out.");
+			assert.equal(calls.length, 1, "a timeout spends the shared budget, so it is not retried");
 		}
 
 		{
@@ -1037,7 +1067,7 @@ describe("qdiv0_web_search inference reliability (S3)", () => {
 				searchOptions(fetchImpl),
 			);
 			assert.equal(result.level, "info");
-			assert.equal(result.text, "Recovered after network.");
+			assert.equal(result.text, `Route: model (${DEFAULT_WEB_SEARCH_MODEL})\nRecovered after network.`);
 			assert.equal(calls.length, 2);
 		}
 
@@ -1054,7 +1084,7 @@ describe("qdiv0_web_search inference reliability (S3)", () => {
 				searchOptions(fetchImpl),
 			);
 			assert.equal(result.level, "info");
-			assert.equal(result.text, "Recovered after 5xx.");
+			assert.equal(result.text, `Route: model (${DEFAULT_WEB_SEARCH_MODEL})\nRecovered after 5xx.`);
 			assert.equal(calls.length, 2);
 		}
 
@@ -1071,7 +1101,7 @@ describe("qdiv0_web_search inference reliability (S3)", () => {
 				searchOptions(fetchImpl),
 			);
 			assert.equal(result.level, "info");
-			assert.equal(result.text, "Recovered after 429.");
+			assert.equal(result.text, `Route: model (${DEFAULT_WEB_SEARCH_MODEL})\nRecovered after 429.`);
 			assert.equal(calls.length, 2);
 		}
 	});
@@ -1111,7 +1141,7 @@ describe("qdiv0_web_search inference reliability (S3)", () => {
 			await flushMicrotasks();
 			const result = await promise;
 			assert.equal(result.level, "info");
-			assert.equal(result.text, "After retry wait.");
+			assert.equal(result.text, `Route: model (${DEFAULT_WEB_SEARCH_MODEL})\nAfter retry wait.`);
 			assert.equal(calls.length, 2);
 		});
 	});
@@ -1210,8 +1240,7 @@ describe("qdiv0_web_search inference reliability (S3)", () => {
 			searchOptions(fetchImpl),
 		);
 		assert.equal(result.level, "warning");
-		assert.match(result.text, /^warning:/i);
-		assert.match(result.text, /no search results found/i);
+		assert.equal(result.text, `Route: model (${DEFAULT_WEB_SEARCH_MODEL})\nWarning: No search results found`);
 
 		const tool = registerForTest(searchOptions(fetchImpl));
 		const toolResult = await tool.execute(
@@ -1221,8 +1250,10 @@ describe("qdiv0_web_search inference reliability (S3)", () => {
 			undefined,
 			makeCtx(fakeAccountKey),
 		);
-		assert.match(toolResult.content[0]!.text, /no search results found/i);
-		assert.match(toolResult.content[0]!.text, /^warning:/i);
+		assert.equal(
+			toolResult.content[0]!.text,
+			`Route: model (${DEFAULT_WEB_SEARCH_MODEL})\nWarning: No search results found`,
+		);
 	});
 
 	it("reports usage through pi.appendUsage matching the document tool and works with free and paid models", async () => {
@@ -1247,7 +1278,7 @@ describe("qdiv0_web_search inference reliability (S3)", () => {
 			undefined,
 			makeCtx(fakeAccountKey),
 		);
-		assert.equal(res.content[0]!.text, "Usage answer.");
+		assert.equal(res.content[0]!.text, `Route: model (${DEFAULT_WEB_SEARCH_MODEL})\nUsage answer.`);
 		assert.equal(usageRecords.length, 1);
 		const record = usageRecords[0]!;
 		assert.equal(record.kind, "tool");
@@ -1307,12 +1338,12 @@ describe("qdiv0_web_search inference reliability (S3)", () => {
 			makeCtx(fakeAccountKey),
 		);
 		assert.deepEqual(res, {
-			content: [{ type: "text", text: "Still works." }],
+			content: [{ type: "text", text: `Route: model (${DEFAULT_WEB_SEARCH_MODEL})\nStill works.` }],
 			details: undefined,
 		});
 	});
 
-	it("caps inference text at 12000 characters with a visible shown-vs-total truncation notice", async () => {
+	it("caps inference text inside the 12000-character result cap including the Route header, with a visible shown-vs-total truncation notice", async () => {
 		const longText = "y".repeat(12_500);
 		const { fetchImpl } = makeFetch(() => jsonResponse({ output_text: longText }));
 		const result = await qdiv0WebSearchResult(
@@ -1321,11 +1352,19 @@ describe("qdiv0_web_search inference reliability (S3)", () => {
 			searchOptions(fetchImpl),
 		);
 		assert.equal(result.level, "info");
-		assert.ok(result.text.startsWith("y".repeat(MAX_WEB_SEARCH_TEXT_CHARS)));
-		assert.match(result.text, /truncat/i);
-		assert.match(result.text, new RegExp(`showing ${MAX_WEB_SEARCH_TEXT_CHARS} of 12500`, "i"));
-		assert.ok(result.text.length < longText.length);
-		assert.ok(!result.text.includes("y".repeat(MAX_WEB_SEARCH_TEXT_CHARS + 1)));
+		assert.ok(result.text.startsWith(`Route: model (${DEFAULT_WEB_SEARCH_MODEL})\n`));
+		assert.ok(
+			result.text.length <= MAX_WEB_SEARCH_TEXT_CHARS,
+			`whole result has ${result.text.length} chars`,
+		);
+		const body = bodyOf(result.text);
+		const notice = /showing (\d+) of 12500 characters/i.exec(body);
+		assert.ok(notice, body.slice(-140));
+		const shown = Number(notice[1]);
+		assert.ok(body.startsWith("y".repeat(shown)));
+		assert.match(body, /truncat/i);
+		assert.ok(body.length < longText.length);
+		assert.ok(!body.includes("y".repeat(shown + 1)));
 	});
 });
 
@@ -1397,19 +1436,788 @@ describe("qdiv0_web_search search option validation (S4)", () => {
 			},
 		];
 		for (const { params, config } of cases) {
-			const { fetchImpl, calls } = makeFetch(() =>
-				jsonResponse({ output: "Raw bounded result" }),
-			);
+			const output = `Raw bounded result for ${String(params.query)}`;
+			const { fetchImpl, calls } = makeFetch(() => jsonResponse({ output }));
 			const result = await qdiv0WebSearchResult(
 				params,
 				makeCtx(fakePersonalKey),
 				searchOptions(fetchImpl),
 			);
 			assert.equal(result.level, "info");
-			assert.equal(result.text, "Raw bounded result");
+			assert.equal(result.text, `Route: raw\n${output}`);
 			assert.equal(calls.length, 1);
 			assert.equal(calls[0]!.url, rawSearchUrl);
 			assert.deepEqual(calls[0]!.body, { config });
 		}
+	});
+});
+
+
+describe("qdiv0_web_search weak-provider guard (hardening S1)", () => {
+	const weakCuba = buildRawOutput([
+		{
+			provider: "searxng",
+			title: "Cuba travel guide",
+			url: "https://searx.example/cuba",
+			snippet: "Cuba travel guide with maps.",
+		},
+	]);
+	const cleanCuba = buildRawOutput([
+		{
+			provider: "tavily",
+			title: "Cuba travel guide",
+			url: "https://tavily.example/cuba",
+			snippet: "Cuba travel guide, visas and hotels.",
+		},
+	]);
+	const pizza = buildRawOutput([
+		{
+			provider: "tavily",
+			title: "Best pizza in Rome",
+			url: "https://rome.example",
+			snippet: "Pasta and pizza places in Trastevere.",
+		},
+	]);
+
+	it("retries the raw lane once with identical params when every result comes from the weak provider", async () => {
+		let rawAttempt = 0;
+		const { fetchImpl, calls } = makeFetch((call) => {
+			if (call.url !== rawSearchUrl) throw new Error(`unexpected URL ${call.url}`);
+			rawAttempt++;
+			return jsonResponse({ output: rawAttempt === 1 ? weakCuba : cleanCuba });
+		});
+
+		const result = await qdiv0WebSearchResult(
+			{ query: "Cuba travel guide", language: " es ", topn: 5 },
+			makeCtx(fakePersonalKey),
+			searchOptions(fetchImpl),
+		);
+
+		assert.equal(result.level, "info");
+		assert.equal(
+			result.text,
+			`Route: raw (tavily) — retried: first attempt weak provider (searxng)\n${cleanCuba}`,
+		);
+		assert.equal(calls.length, 2, "exactly one retry and no model call");
+		const expectedBody = { config: { query: "Cuba travel guide", language: "es", topn: 5 } };
+		assert.deepEqual(
+			calls.map((call) => call.body),
+			[expectedBody, expectedBody],
+			"the retry must repeat the identical raw config",
+		);
+		assert.ok(
+			calls.every(
+				(call) =>
+					call.url === rawSearchUrl &&
+					call.headers.get("authorization") === `Bearer ${fakePersonalKey}`,
+			),
+		);
+	});
+
+	it("falls back to the model lane when the weak-provider retry is still weak", async () => {
+		const { fetchImpl, calls } = makeFetch((call) => {
+			if (call.url === rawSearchUrl) return jsonResponse({ output: weakCuba });
+			if (call.url === responsesUrl) {
+				return jsonResponse({ output_text: "Model answer about Cuba." });
+			}
+			throw new Error(`unexpected URL ${call.url}`);
+		});
+
+		const result = await qdiv0WebSearchResult(
+			{ query: "Cuba travel guide" },
+			makeCtx(fakePersonalKey),
+			searchOptions(fetchImpl),
+		);
+
+		assert.equal(result.level, "info");
+		assert.equal(
+			result.text,
+			`Route: model (${DEFAULT_WEB_SEARCH_MODEL}) — raw lane: weak provider (searxng)\nModel answer about Cuba.`,
+		);
+		assert.deepEqual(calls.map((call) => call.url), [rawSearchUrl, rawSearchUrl, responsesUrl]);
+		assert.equal(calls[2]!.headers.get("authorization"), `Bearer ${fakePersonalKey}`);
+		assert.ok(typeof (calls[2]!.body as { input?: unknown }).input === "string");
+	});
+
+	it("returns the suspect raw output with an explicit warning when the model lane fails too", async () => {
+		const { fetchImpl, calls } = makeFetch((call) => {
+			if (call.url === rawSearchUrl) return jsonResponse({ output: weakCuba });
+			if (call.url === responsesUrl) {
+				return jsonResponse({ error: "model backend down" }, 500);
+			}
+			throw new Error(`unexpected URL ${call.url}`);
+		});
+		const options = searchOptions(fetchImpl);
+		const expected = `Route: raw (searxng) — warning: weak provider (searxng); results may be unrelated — model lane: HTTP 500\n${weakCuba}`;
+
+		const result = await qdiv0WebSearchResult(
+			{ query: "Cuba travel guide" },
+			makeCtx(fakePersonalKey),
+			options,
+		);
+		assert.equal(result.level, "warning");
+		assert.equal(result.text, expected);
+		assert.deepEqual(
+			calls.map((call) => call.url),
+			[rawSearchUrl, rawSearchUrl, responsesUrl, responsesUrl],
+		);
+
+		const tool = registerForTest(options);
+		const toolResult = await tool.execute(
+			"call-suspect",
+			{ query: "Cuba travel guide" },
+			undefined,
+			undefined,
+			makeCtx(fakePersonalKey),
+		);
+		assert.equal(toolResult.content[0]!.text, expected);
+	});
+
+	it("keeps the first suspect text and reports both lanes when the weak-provider retry fails outright", async () => {
+		let rawAttempt = 0;
+		const { fetchImpl, calls } = makeFetch((call) => {
+			if (call.url === rawSearchUrl) {
+				rawAttempt++;
+				return rawAttempt === 1
+					? jsonResponse({ output: weakCuba })
+					: jsonResponse({ error: "raw down" }, 500);
+			}
+			if (call.url === responsesUrl) return jsonResponse({ error: "model down" }, 500);
+			throw new Error(`unexpected URL ${call.url}`);
+		});
+
+		const result = await qdiv0WebSearchResult(
+			{ query: "Cuba travel guide" },
+			makeCtx(fakePersonalKey),
+			searchOptions(fetchImpl),
+		);
+
+		assert.equal(result.level, "warning");
+		assert.equal(
+			result.text,
+			`Route: raw (searxng) — warning: weak provider (searxng); results may be unrelated — retry: HTTP 500 — model lane: HTTP 500\n${weakCuba}`,
+		);
+		assert.deepEqual(
+			calls.map((call) => call.url),
+			[rawSearchUrl, rawSearchUrl, responsesUrl, responsesUrl],
+		);
+	});
+
+	it("moves to the model lane when the weak-provider retry fails outright and the model answers", async () => {
+		let rawAttempt = 0;
+		const { fetchImpl, calls } = makeFetch((call) => {
+			if (call.url === rawSearchUrl) {
+				rawAttempt++;
+				return rawAttempt === 1
+					? jsonResponse({ output: weakCuba })
+					: new Response("", { status: 200 });
+			}
+			if (call.url === responsesUrl) {
+				return jsonResponse({ output_text: "Model answer about Cuba." });
+			}
+			throw new Error(`unexpected URL ${call.url}`);
+		});
+
+		const result = await qdiv0WebSearchResult(
+			{ query: "Cuba travel guide" },
+			makeCtx(fakePersonalKey),
+			searchOptions(fetchImpl),
+		);
+
+		assert.equal(result.level, "info");
+		assert.equal(
+			result.text,
+			`Route: model (${DEFAULT_WEB_SEARCH_MODEL}) — raw lane: weak provider (searxng); retry: empty output\nModel answer about Cuba.`,
+		);
+		assert.deepEqual(calls.map((call) => call.url), [rawSearchUrl, rawSearchUrl, responsesUrl]);
+	});
+
+	it("treats output sharing no meaningful query term as suspect, matching through accents and ignoring stopwords", async () => {
+		// Unrelated strong-provider output is retried once and the related retry is returned.
+		{
+			const related = buildRawOutput([
+				{
+					provider: "tavily",
+					title: "Educación superior en Chile",
+					url: "https://chile.example",
+					snippet: "Las universidades en Chile ofrecen educación superior.",
+				},
+			]);
+			let rawAttempt = 0;
+			const { fetchImpl, calls } = makeFetch((call) => {
+				if (call.url !== rawSearchUrl) throw new Error(`unexpected URL ${call.url}`);
+				rawAttempt++;
+				return jsonResponse({ output: rawAttempt === 1 ? pizza : related });
+			});
+
+			const result = await qdiv0WebSearchResult(
+				{ query: "Educación superior en Chile" },
+				makeCtx(fakePersonalKey),
+				searchOptions(fetchImpl),
+			);
+
+			assert.equal(result.level, "info");
+			assert.equal(
+				result.text,
+				`Route: raw (tavily) — retried: first attempt no query terms in results\n${related}`,
+			);
+			assert.equal(calls.length, 2, "unrelated output is retried once and never returned silently");
+		}
+
+		// Overlap that is only visible after stripping accents (ñ → n, á → a) is accepted without retry.
+		{
+			const accented = buildRawOutput([
+				{ provider: "tavily", title: "Curso de diseño gráfico", url: "https://diseno.example" },
+			]);
+			const { fetchImpl, calls } = makeFetch(() => jsonResponse({ output: accented }));
+
+			const result = await qdiv0WebSearchResult(
+				{ query: "Diseño" },
+				makeCtx(fakePersonalKey),
+				searchOptions(fetchImpl),
+			);
+
+			assert.equal(result.level, "info");
+			assert.equal(result.text, `Route: raw (tavily)\n${accented}`);
+			assert.equal(calls.length, 1, "accent-stripped overlap must not trigger a retry");
+		}
+
+		// Matching is case-insensitive.
+		{
+			const upper = buildRawOutput([
+				{ provider: "tavily", title: "CUBA TRAVEL GUIDE", url: "https://tavily.example/cuba" },
+			]);
+			const { fetchImpl, calls } = makeFetch(() => jsonResponse({ output: upper }));
+
+			const result = await qdiv0WebSearchResult(
+				{ query: "cuba travel guide" },
+				makeCtx(fakePersonalKey),
+				searchOptions(fetchImpl),
+			);
+
+			assert.equal(result.text, `Route: raw (tavily)\n${upper}`);
+			assert.equal(calls.length, 1);
+		}
+
+		// A query made only of stopwords and short tokens cannot be judged and is returned as is.
+		{
+			const stopwordOnly = buildRawOutput([
+				{ provider: "tavily", title: "Generic result", url: "https://stop.example" },
+			]);
+			const { fetchImpl, calls } = makeFetch(() => jsonResponse({ output: stopwordOnly }));
+
+			const result = await qdiv0WebSearchResult(
+				{ query: "de la en y a" },
+				makeCtx(fakePersonalKey),
+				searchOptions(fetchImpl),
+			);
+
+			assert.equal(result.level, "info");
+			assert.equal(result.text, `Route: raw (tavily)\n${stopwordOnly}`);
+			assert.equal(calls.length, 1, "a query without meaningful terms cannot be judged");
+		}
+
+		// Mixed providers are not all weak; output that matches the query is accepted.
+		{
+			const mixed = buildRawOutput([
+				{ provider: "tavily", title: "Cuba travel guide", url: "https://tavily.example/cuba" },
+				{ provider: "searxng", title: "Cuba travel guide (mirror)", url: "https://searx.example/cuba" },
+			]);
+			const { fetchImpl, calls } = makeFetch(() => jsonResponse({ output: mixed }));
+
+			const result = await qdiv0WebSearchResult(
+				{ query: "Cuba travel guide" },
+				makeCtx(fakePersonalKey),
+				searchOptions(fetchImpl),
+			);
+
+			assert.equal(result.level, "info");
+			assert.equal(result.text, `Route: raw (tavily, searxng)\n${mixed}`);
+			assert.equal(calls.length, 1, "a strong provider among the results clears the weak-provider guard");
+		}
+
+		// Unrelated strong-provider output with a failing model lane is returned with the query warning.
+		{
+			const { fetchImpl, calls } = makeFetch((call) => {
+				if (call.url === rawSearchUrl) return jsonResponse({ output: pizza });
+				throw new Error("model socket failed");
+			});
+
+			const result = await qdiv0WebSearchResult(
+				{ query: "Educación superior en Chile" },
+				makeCtx(fakePersonalKey),
+				searchOptions(fetchImpl),
+			);
+
+			assert.equal(result.level, "warning");
+			assert.equal(
+				result.text,
+				`Route: raw (tavily) — warning: no query terms in results; results may be unrelated — model lane: network error\n${pizza}`,
+			);
+			assert.equal(calls.length, 4, "raw, raw retry, model, model retry");
+		}
+	});
+
+	it("matches query terms only as whole words, never as substrings of unrelated words", async () => {
+		const aromatic = buildRawOutput([
+			{ provider: "tavily", title: "Aromatic cooking guide", url: "https://cooking.example/aromatic" },
+		]);
+		const roma = buildRawOutput([
+			{ provider: "tavily", title: "Roma travel guide", url: "https://roma.example/roma" },
+		]);
+		let rawAttempt = 0;
+		const { fetchImpl, calls } = makeFetch((call) => {
+			if (call.url !== rawSearchUrl) throw new Error(`unexpected URL ${call.url}`);
+			rawAttempt++;
+			return jsonResponse({ output: rawAttempt === 1 ? aromatic : roma });
+		});
+
+		const result = await qdiv0WebSearchResult(
+			{ query: "Roma" },
+			makeCtx(fakePersonalKey),
+			searchOptions(fetchImpl),
+		);
+
+		assert.equal(result.level, "info");
+		assert.equal(
+			result.text,
+			`Route: raw (tavily) — retried: first attempt no query terms in results\n${roma}`,
+		);
+		assert.equal(calls.length, 2, "'aromatic' must not satisfy the query word 'roma'");
+	});
+
+	it("still matches a query term through accents when the whole word matches after normalization", async () => {
+		const cafe = buildRawOutput([
+			{ provider: "tavily", title: "Best cafe in town", url: "https://cafe.example/best-cafe" },
+		]);
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse({ output: cafe }));
+
+		const result = await qdiv0WebSearchResult(
+			{ query: "café" },
+			makeCtx(fakePersonalKey),
+			searchOptions(fetchImpl),
+		);
+
+		assert.equal(result.level, "info");
+		assert.equal(result.text, `Route: raw (tavily)\n${cafe}`);
+		assert.equal(calls.length, 1, "an accented query word matches the same word without accents");
+	});
+});
+
+
+describe("qdiv0_web_search single total time budget (hardening S2)", () => {
+	const timeoutText = "Could not complete qdiv0 web search: request timed out.";
+	const weakCuba = buildRawOutput([
+		{
+			provider: "searxng",
+			title: "Cuba travel guide",
+			url: "https://searx.example/cuba",
+			snippet: "Cuba travel guide with maps.",
+		},
+	]);
+
+	it("never starts the model lane after the raw lane consumed the whole budget", async () => {
+		await withMockTimers(
+			async ({ tick }) => {
+				const { fetchImpl, calls } = makeFetch((call) => hangingResponse(call));
+				const promise = qdiv0WebSearchResult(
+					{ query: "budget raw hang" },
+					makeCtx(fakePersonalKey),
+					searchOptions(fetchImpl, { timeoutMs: 1_000 }),
+				);
+				await waitForCallCount(calls, 1);
+
+				tick(999);
+				await flushMicrotasks();
+				assert.equal(calls[0]!.signal?.aborted, false, "raw request aborted before the budget ends");
+
+				tick(1);
+				await flushMicrotasks();
+				assert.equal(calls[0]!.signal?.aborted, true, "raw request must abort when the budget ends");
+				assert.equal(calls.length, 1, "the model lane must not start after the deadline");
+
+				const result = await promise;
+				assert.equal(result.level, "error");
+				assert.equal(result.text, timeoutText);
+				assert.equal(calls.length, 1, "the model lane must not start after the deadline");
+			},
+			{ mockDate: true },
+		);
+	});
+
+	it("gives the model lane only the budget left by a fast raw failure", async () => {
+		await withMockTimers(
+			async ({ tick, activeDelays }) => {
+				const { fetchImpl, calls } = makeFetch((call) => {
+					if (call.url === rawSearchUrl) {
+						return new Promise<Response>((resolve) =>
+							setTimeout(() => resolve(jsonResponse({ error: "raw down" }, 500)), 400),
+						);
+					}
+					if (call.url === responsesUrl) return hangingResponse(call);
+					throw new Error(`unexpected URL ${call.url}`);
+				});
+				const promise = qdiv0WebSearchResult(
+					{ query: "budget remaining" },
+					makeCtx(fakePersonalKey),
+					searchOptions(fetchImpl, { timeoutMs: 1_000 }),
+				);
+				await waitForCallCount(calls, 1);
+				assert.deepEqual(activeDelays(), [1_000, 400], "the raw abort timer is the full budget");
+
+				tick(400);
+				await waitForCallCount(calls, 2);
+				assert.equal(calls[1]!.url, responsesUrl);
+				assert.deepEqual(activeDelays(), [600], "the model abort timer is the remaining budget");
+
+				tick(599);
+				await flushMicrotasks();
+				assert.equal(calls[1]!.signal?.aborted, false, "model request aborted before the budget ends");
+
+				tick(1);
+				await flushMicrotasks();
+				assert.equal(calls[1]!.signal?.aborted, true, "model request must abort when the budget ends");
+
+				const result = await promise;
+				assert.equal(result.level, "error");
+				assert.equal(result.text, timeoutText);
+				assert.equal(calls.length, 2);
+			},
+			{ mockDate: true },
+		);
+	});
+
+	it("gives the weak-provider retry only the remaining budget and never starts the model lane after it", async () => {
+		await withMockTimers(
+			async ({ tick, activeDelays }) => {
+				const { fetchImpl, calls } = makeFetch((call) => {
+					if (calls.length === 1) {
+						return new Promise<Response>((resolve) =>
+							setTimeout(() => resolve(jsonResponse({ output: weakCuba })), 999),
+						);
+					}
+					return hangingResponse(call);
+				});
+				const promise = qdiv0WebSearchResult(
+					{ query: "Cuba travel guide" },
+					makeCtx(fakePersonalKey),
+					searchOptions(fetchImpl, { timeoutMs: 1_000 }),
+				);
+				await waitForCallCount(calls, 1);
+				tick(999);
+				await waitForCallCount(calls, 2);
+				assert.equal(calls[1]!.url, rawSearchUrl, "the weak-provider retry runs on the raw lane");
+				assert.deepEqual(activeDelays(), [1], "the retry must abort after the remaining 1 ms");
+
+				tick(1);
+				await flushMicrotasks();
+				assert.equal(calls[1]!.signal?.aborted, true);
+				assert.equal(calls.length, 2, "the model lane must not start after the deadline");
+
+				const result = await promise;
+				assert.equal(result.level, "warning");
+				assert.equal(
+					result.text,
+					`Route: raw (searxng) — warning: weak provider (searxng); results may be unrelated — retry: timeout — model lane: timeout\n${weakCuba}`,
+				);
+				assert.equal(calls.length, 2, "the model lane must not start after the deadline");
+			},
+			{ mockDate: true },
+		);
+	});
+});
+
+
+describe("qdiv0_web_search route diagnostics (hardening S3)", () => {
+	it("starts every successful result with a Route line naming the lane and provider or model", async () => {
+		const tavily = buildRawOutput([
+			{ provider: "tavily", title: "Cuba travel guide", url: "https://tavily.example/cuba" },
+		]);
+		{
+			const { fetchImpl } = makeFetch(() => jsonResponse({ output: tavily }));
+			const result = await qdiv0WebSearchResult(
+				{ query: "Cuba travel guide" },
+				makeCtx(fakePersonalKey),
+				searchOptions(fetchImpl),
+			);
+			assert.equal(result.text, `Route: raw (tavily)\n${tavily}`);
+		}
+		{
+			const { fetchImpl } = makeFetch(() =>
+				jsonResponse({ output_text: "Model answer about Cuba." }),
+			);
+			const result = await qdiv0WebSearchResult(
+				{ query: "Cuba travel guide" },
+				makeCtx(fakeAccountKey),
+				searchOptions(fetchImpl),
+			);
+			assert.equal(result.text, `Route: model (${DEFAULT_WEB_SEARCH_MODEL})\nModel answer about Cuba.`);
+		}
+		{
+			const { fetchImpl } = makeFetch(() =>
+				jsonResponse({ output_text: "Custom model answer." }),
+			);
+			const result = await qdiv0WebSearchResult(
+				{ query: "Cuba travel guide", model: "subscription:openai/gpt-6.2-sol" },
+				makeCtx(fakeAccountKey),
+				searchOptions(fetchImpl),
+			);
+			assert.equal(result.text, "Route: model (subscription:openai/gpt-6.2-sol)\nCustom model answer.");
+		}
+		{
+			const untagged = "Search results: https://example.com/cuba";
+			const { fetchImpl } = makeFetch(() => jsonResponse({ output: untagged }));
+			const result = await qdiv0WebSearchResult(
+				{ query: "Cuba travel guide" },
+				makeCtx(fakePersonalKey),
+				searchOptions(fetchImpl),
+			);
+			assert.equal(result.text, `Route: raw\n${untagged}`);
+		}
+	});
+
+	it("keeps the Route line on the model's honest no-results warning", async () => {
+		const { fetchImpl } = makeFetch(() =>
+			jsonResponse({ output_text: "No search results found" }),
+		);
+
+		const result = await qdiv0WebSearchResult(
+			{ query: "nothing matching" },
+			makeCtx(fakeAccountKey),
+			searchOptions(fetchImpl),
+		);
+
+		assert.equal(result.level, "warning");
+		assert.equal(result.text, `Route: model (${DEFAULT_WEB_SEARCH_MODEL})\nWarning: No search results found`);
+	});
+
+	it("adds no Route line to validation warnings or error results", async () => {
+		const { fetchImpl, calls } = makeFetch((call) => hangingResponse(call));
+
+		const invalid = await qdiv0WebSearchResult(
+			{ query: "   " },
+			makeCtx(fakePersonalKey),
+			searchOptions(fetchImpl),
+		);
+		assert.equal(invalid.level, "warning");
+		assert.ok(!invalid.text.includes("Route:"));
+
+		const missingKey = await qdiv0WebSearchResult(
+			{ query: "Cuba travel guide" },
+			makeCtx(undefined),
+			searchOptions(fetchImpl),
+		);
+		assert.equal(missingKey.level, "warning");
+		assert.ok(!missingKey.text.includes("Route:"));
+
+		const timedOut = await qdiv0WebSearchResult(
+			{ query: "Cuba travel guide" },
+			makeCtx(fakePersonalKey),
+			searchOptions(fetchImpl, { timeoutMs: 1_000 }),
+		);
+		assert.equal(timedOut.level, "error");
+		assert.equal(timedOut.text, "Could not complete qdiv0 web search: request timed out.");
+		assert.ok(calls.every((call) => call.signal?.aborted === true));
+	});
+});
+
+
+describe("qdiv0_web_search output shaping (hardening S4)", () => {
+	function cubaResults(count: number, snippetLength: number, urlPadding = 0): string {
+		return buildRawOutput(
+			Array.from({ length: count }, (_, index) => ({
+				provider: "tavily",
+				title: `Cuba result ${index + 1}`,
+				url: `https://example.com/cuba/${index + 1}${"p".repeat(urlPadding)}`,
+				snippet: `Cuba detail ${index + 1}: ${"x".repeat(snippetLength)}`,
+			})),
+		);
+	}
+
+	async function searchCuba(output: string, topn?: number): Promise<string> {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse({ output }));
+		const result = await qdiv0WebSearchResult(
+			{ query: "Cuba result", ...(topn === undefined ? {} : { topn }) },
+			makeCtx(fakePersonalKey),
+			searchOptions(fetchImpl),
+		);
+		assert.equal(result.level, "info");
+		assert.equal(calls.length, 1);
+		assert.ok(result.text.startsWith("Route: raw (tavily)\n"), result.text.slice(0, 80));
+		return bodyOf(result.text);
+	}
+
+	it("returns the raw body unchanged when it fits", async () => {
+		const output = buildRawOutput([
+			{
+				provider: "tavily",
+				title: "Cuba travel guide",
+				url: "https://tavily.example/cuba",
+				snippet: "Cuba travel guide, visas and hotels.",
+			},
+			{
+				provider: "searxng",
+				title: "Cuba travel guide (mirror)",
+				url: "https://searx.example/cuba",
+				snippet: "Cuba travel guide mirror.",
+			},
+		]);
+		const { fetchImpl } = makeFetch(() => jsonResponse({ output }));
+
+		const result = await qdiv0WebSearchResult(
+			{ query: "Cuba travel guide" },
+			makeCtx(fakePersonalKey),
+			searchOptions(fetchImpl),
+		);
+
+		assert.equal(result.text, `Route: raw (tavily, searxng)\n${output}`);
+	});
+
+	it("caps every snippet at 1600 characters and keeps every title and URL", async () => {
+		const body = await searchCuba(cubaResults(3, 2_000), 3);
+
+		for (let index = 1; index <= 3; index++) {
+			assert.ok(body.includes(`${index}. [tavily] Cuba result ${index}`), `title ${index}`);
+			assert.ok(body.includes(`   URL: https://example.com/cuba/${index}`), `URL ${index}`);
+		}
+		const snippets = body
+			.split("\n\n")
+			.map((block) => block.split("\n").at(-1) ?? "")
+			.filter((line) => line.startsWith("Cuba detail"));
+		assert.equal(snippets.length, 3);
+		for (const snippet of snippets) {
+			assert.ok(snippet.length <= MAX_WEB_SEARCH_SNIPPET_CHARS, `snippet has ${snippet.length} chars`);
+			assert.ok(snippet.endsWith(" […]"), "a cut snippet must end with a visible marker");
+			assert.ok(snippet.includes("x".repeat(1_000)), "the start of the snippet is kept");
+		}
+		assert.ok(
+			body.trimEnd().endsWith("[Truncated: showing 3 of 3 results; 3 snippets shortened.]"),
+			body.slice(-120),
+		);
+		assert.ok(!body.includes("x".repeat(MAX_WEB_SEARCH_SNIPPET_CHARS)), "no snippet exceeds the cap");
+	});
+
+	it("keeps every URL when ten long results exceed the cap and ends with a truncation note", async () => {
+		const body = await searchCuba(cubaResults(10, 2_500), 10);
+
+		assert.ok(body.length <= MAX_WEB_SEARCH_TEXT_CHARS, `body has ${body.length} chars`);
+		for (let index = 1; index <= 10; index++) {
+			assert.ok(body.includes(`${index}. [tavily] Cuba result ${index}`), `title ${index}`);
+			assert.ok(body.includes(`   URL: https://example.com/cuba/${index}`), `URL ${index}`);
+		}
+		assert.match(
+			body,
+			/\[Truncated: showing 10 of 10 results; \d+ snippets shortened; \d+ snippets removed\.\]$/,
+		);
+		assert.ok(body.includes("Cuba detail 1:"), "the first result keeps its shortened snippet");
+		assert.ok(!body.includes("Cuba detail 10:"), "trailing results lose their snippets first");
+	});
+
+	it("counts a shortened-and-removed snippet only once in the truncation note", async () => {
+		const body = await searchCuba(cubaResults(10, 2_500), 10);
+
+		const note = /\[Truncated: showing 10 of 10 results; (\d+) snippets shortened; (\d+) snippets removed\.\]$/.exec(body);
+		assert.ok(note, body.slice(-140));
+		const shortened = Number(note[1]);
+		const removed = Number(note[2]);
+		const keptSnippets = body.split("\n").filter((line) => line.startsWith("Cuba detail ")).length;
+
+		assert.equal(keptSnippets, shortened, "the note must count the shortened snippets still shown");
+		assert.equal(shortened + removed, 10, "each snippet is either shortened or removed, never both");
+		assert.ok(removed > 0, "this case must remove at least one snippet");
+		assert.ok(
+			body.trimEnd().endsWith("[Truncated: showing 10 of 10 results; 7 snippets shortened; 3 snippets removed.]"),
+			body.slice(-140),
+		);
+	});
+
+	it("applies the 12,000-character cap to the whole returned text including the Route header", async () => {
+		const cases = [
+			{ snippetLength: 2_000, urlPadding: 0 },
+			{ snippetLength: 2_500, urlPadding: 0 },
+			{ snippetLength: 2_500, urlPadding: 5 },
+			{ snippetLength: 2_500, urlPadding: 10 },
+			{ snippetLength: 2_500, urlPadding: 17 },
+			{ snippetLength: 3_000, urlPadding: 25 },
+		];
+		for (const { snippetLength, urlPadding } of cases) {
+			const output = cubaResults(10, snippetLength, urlPadding);
+			const { fetchImpl } = makeFetch(() => jsonResponse({ output }));
+
+			const result = await qdiv0WebSearchResult(
+				{ query: "Cuba result", topn: 10 },
+				makeCtx(fakePersonalKey),
+				searchOptions(fetchImpl),
+			);
+
+			const label = `snippet ${snippetLength}, url padding ${urlPadding}`;
+			assert.equal(result.level, "info", label);
+			assert.ok(result.text.startsWith("Route: raw (tavily)\n"), result.text.slice(0, 80));
+			assert.ok(
+				result.text.length <= MAX_WEB_SEARCH_TEXT_CHARS,
+				`${label}: whole result has ${result.text.length} chars`,
+			);
+			for (let index = 1; index <= 10; index++) {
+				assert.ok(
+					result.text.includes(`   URL: https://example.com/cuba/${index}${"p".repeat(urlPadding)}`),
+					`${label}: URL ${index}`,
+				);
+			}
+		}
+	});
+
+	it("drops trailing results only when the result count itself cannot fit", async () => {
+		const body = await searchCuba(cubaResults(10, 0, 2_000), 10);
+
+		assert.ok(body.length <= MAX_WEB_SEARCH_TEXT_CHARS, `body has ${body.length} chars`);
+		const shown = Number(/\[Truncated: showing (\d+) of 10 results(?:; [^\]\n]*)?\.\]$/.exec(body)?.[1]);
+		assert.ok(Number.isInteger(shown) && shown >= 1 && shown < 10, `could not read the shown count: ${body.slice(-120)}`);
+		for (let index = 1; index <= shown; index++) {
+			assert.ok(body.includes(`${index}. [tavily] Cuba result ${index}`), `title ${index}`);
+			assert.ok(body.includes(`https://example.com/cuba/${index}${"p".repeat(2_000)}`), `URL ${index}`);
+		}
+		for (let index = shown + 1; index <= 10; index++) {
+			assert.ok(!body.includes(`${index}. [tavily] Cuba result ${index}`), `result ${index} must be dropped`);
+		}
+	});
+});
+
+
+describe("qdiv0_web_search description truthfulness (hardening S6)", () => {
+	it("mentions the weak-provider guard and the single total time budget in the description, snippet and guidelines", () => {
+		const noNetwork = (() => Promise.reject(new Error("no network in this test"))) as typeof fetch;
+		const tool = registerForTest(searchOptions(noNetwork));
+
+		assert.match(tool.description, /weak provider/i);
+		assert.match(tool.description, /retr/i);
+		assert.match(tool.description, /may be unrelated/i);
+		assert.match(tool.description, /total time budget/i);
+		assert.match(tool.description, /whole search/i);
+		assert.match(tool.description, /every successful result starts with a Route line/i);
+		assert.doesNotMatch(tool.description, /every result starts with a Route line/i);
+		assert.ok(
+			/warnings? and errors? do not/i.test(tool.description),
+			"the description must say warnings and errors carry no Route line",
+		);
+
+		assert.match(tool.promptSnippet ?? "", /weak provider/i);
+		assert.match(tool.promptSnippet ?? "", /total time budget/i);
+
+		const guidelines = tool.promptGuidelines ?? [];
+		assert.ok(guidelines.some((guideline) => /weak provider/i.test(guideline)));
+		assert.ok(guidelines.some((guideline) => /may be unrelated/i.test(guideline)));
+		assert.ok(guidelines.some((guideline) => /total time budget/i.test(guideline)));
+		assert.ok(
+			guidelines.some((guideline) => /every successful result starts with a Route line/i.test(guideline)),
+		);
+		assert.ok(
+			guidelines.every((guideline) => !/Route line[^.]*every result/i.test(guideline)),
+			"no guideline may claim every result, errors included, carries a Route line",
+		);
+		assert.ok(
+			guidelines.some((guideline) => /warnings? and errors? (?:do not|keep)/i.test(guideline)),
+		);
+
+		assert.match(tool.parameters.properties.timeoutMs?.description ?? "", /whole search/i);
 	});
 });
