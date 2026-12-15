@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-15
+
+### Added
+
+- `qdiv0_web_search` now guards the raw-results lane against weak providers. When every raw result is tagged with the weak provider (`searxng`), or the returned text shares no meaningful query term (a query word of 3 characters or more, matched as a whole word after ignoring case and accents), the output is treated as suspect and is never returned silently: the raw lane is retried once with the same parameters, then the tool falls back to the inference path, and only if that also fails is the suspect raw output returned with an explicit warning naming the weak provider and saying the results may be unrelated.
+- Every successful `qdiv0_web_search` result begins with one short header line naming the route and the provider, for example `Route: raw (tavily)` or `Route: model (unlimited:qwen/qwen4-35b)`; raw output without provider tags yields `Route: raw`. When the route changed because the raw lane failed or was suspect, the line says why in a few words, for example `Route: model (unlimited:qwen/qwen4-35b) — raw lane: weak provider (searxng)`. Validation warnings and error results keep their own text and carry no Route line.
+
+### Changed
+
+- `timeoutMs` (then `QDIV0_WEB_SEARCH_TIMEOUT_MS`, then the 90 s default) is now one total time budget for the whole `qdiv0_web_search` call: raw attempts and inference retries share a single deadline, and when it passes the tool returns the existing timeout error without starting another request. Before, a search could take up to three times its timeout across lanes.
+- The 12,000-character output cap now applies to the whole returned text, Route header line included, and is shaped per result: every returned result keeps its numbered entry, title and `URL:` line, only its snippet is cut, and a visible truncation note says so. With `topn` results, no URL is lost to truncation unless the result count itself cannot fit; the note then says how many results were shown of how many.
+- `qdiv0_web_search` tool description, prompt snippet and prompt guidelines now mention the weak-provider guard and the total time budget in plain words.
+
+### Documentation
+
+- The README web-search section documents the route header, the weak-provider guard, the total time budget (including every retry), the per-result output shaping, `topn` `1`–`10`, `language` passed through, and the current limits: a single page only (no cursor pagination yet), no `site:`, date or domain filters, and service-side provider selection (results may come from a weak provider, handled by the guard).
+
+### Notes
+
+- This version is not published to npm yet; publishing waits until the version is solid and stable (owner decision).
+
 ## [0.12.0] - 2026-12-15
 
 ### Added
