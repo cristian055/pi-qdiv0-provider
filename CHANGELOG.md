@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-15
+
+### Changed
+
+- `qdiv0_read_document` now steers agents to itself. Its tool description, prompt snippet and prompt guidelines say that for local PDF, DOCX, PPTX, XLSX (including multi-sheet workbooks) and CSV this tool is the first choice: do not shell out to python, pdftotext, openpyxl, libreoffice or a parsing script while the tool is available, and when a call fails, call it again first (one file per call, a higher `timeoutMs`, a narrower prompt) and say why before falling back to another tool.
+- Every failure the model can act on now names `qdiv0_read_document` as what to retry and tells the model not to switch to another tool without explaining why: timeouts, every HTTP error (400, 401, 403, 413, 429, 5xx and other statuses), missing, unreadable, directory or empty files, invalid or empty responses, network errors, too many files and the 50 MiB total size limit. Request behaviour is unchanged: same endpoint, request body, limits, timeout math and file handling.
+
+### Documentation
+
+- The README document section tells readers (and models reading it) to use `qdiv0_read_document` rather than local scripts, and explains the retry-first rule in plain words.
+
 ## [0.13.0] - 2026-12-15
 
 ### Added
