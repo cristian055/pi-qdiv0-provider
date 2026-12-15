@@ -6,13 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-15
+
+### Added
+
+- `qdiv0_web_search` now uses a fast raw-results lane through the personal `uk_` key when available (`POST /v1/tools/web_search/try`), returning numbered results with URLs without model inference. When there is no personal key, or the raw call fails for any reason (auth, non-200, timeout, network error, empty output, or `No search results found`), it transparently falls back to `/v1/responses` with the free `unlimited:qwen/qwen4-35b` model (0 AI credits).
+- `qdiv0_web_search` accepts optional `language` (non-empty string), `topn` (integer `1`–`10`) for the raw lane, and `timeoutMs` (integer `1000`–`1800000` ms). Invalid values return a warning and make no request.
+- `qdiv0_web_search` reports token usage defensively through `pi.appendUsage` when present, matching `qdiv0_read_document`, with 0 cost for free models.
+
 ### Changed
 
+- `qdiv0_web_search` inference path now retries one transient failure (timeout, network error, HTTP 5xx, or HTTP 429, honoring `Retry-After` when it is 30 seconds or less), warns explicitly when the service answers `No search results found`, caps returned text at 12,000 characters with a visible truncation notice, and resolves the timeout as explicit `timeoutMs` > `QDIV0_WEB_SEARCH_TIMEOUT_MS` (clamped to `1000`–`1800000`) > `90000` ms default.
+- `qdiv0_web_search` tool description, prompt snippet and prompt guidelines now identify it as the default web search, explain the fast raw-results lane with URLs and the free-model fallback, and mention the timeout, `language` and `topn` options.
 - The `tools` list is sent sorted by tool name, so the same tools always reach the gateway in the same order. Before, the order followed extension loading and MCP connection timing, and a restart or `/resume` could miss the whole cached prefix.
 
 ### Documentation
 
 - The README explains when Pi actually warms the qdiv0 cache (0.05-credit threshold, no idle warming for models whose cached price is 20% of input), why `PI_CACHE_RETENTION=long` disables warming for qdiv0 models, and that the free `unlimited:` models do not cache.
+- The README web-search section documents the default tool, the personal-key raw-results lane and transparent fallback, `language`/`topn`/`timeoutMs`, `QDIV0_WEB_SEARCH_TIMEOUT_MS` and its precedence and bounds, the single retry behavior, the no-results warning, truncation, and usage reporting.
 
 ## [0.11.0] - 2026-12-14
 
