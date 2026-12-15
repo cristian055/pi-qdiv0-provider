@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-15
+
+### Added
+
+- The plugin registers Pi's `cache_warming_decision` hook and answers `warm` for qdiv0 models only, so Pi keeps their prompt cache warm during idle breaks even when its own economics check would skip it (free `unlimited:` models cost 0, and cheap paid models rarely reach Pi's 0.05 expected-saving threshold). Other providers keep Pi's decision. Pi's own limits still apply: replays stop 30 minutes after the last real request while idle and 60 minutes into an active run, and `cacheWarming: "off"` disables warming entirely. A replay costs one cache read of the prompt plus one output token (0 credits on free models).
+
+### Changed
+
+- Every qdiv0 model, including the free `unlimited:` models and paid models without a cached-input price, now declares a short prompt cache lifetime of 540 seconds (9 minutes) instead of 1800 seconds only on models with a cached-input price. Real sessions show the gateway drops a cached prefix after about 10 minutes idle, so the old 30-minute value scheduled Pi's first warm replay at 27 minutes, long after the entry was gone; Pi now replays at about 8 minutes idle. The long tier stays undeclared.
+
+### Documentation
+
+- The README prompt-cache section explains the 9-minute lifetime and the measured eviction data, the warming override and its cost, how to turn warming off, and the open questions (exact gateway lifetime, whether a 1-token replay resets it, replica affinity). It no longer says the free `unlimited:` models do not cache: they now report cache reads.
+
+### Notes
+
+- This version is not published to npm yet; publishing waits until the version is solid and stable (owner decision).
+
 ## [0.13.0] - 2026-12-15
 
 ### Added

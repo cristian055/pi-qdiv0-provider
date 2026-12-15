@@ -229,16 +229,20 @@ The gateway reuses a cached prefix only when the request bytes for the unchanged
 
 The plugin also sends the `tools` list sorted by tool name. Pi sends tools in the order they were registered, and that order follows extension loading and MCP connection timing, so the same tools can arrive in a different order after a restart or `/resume`. Tools sit at the start of the prompt, so a new order would miss the whole cached prefix. Each tool definition is sent unchanged.
 
-Models with a cached-input price declare a prompt cache lifetime of 30 minutes, the lifetime measured on the qdiv0 gateway. Pi uses that value to keep the cache warm between turns. The 1-hour tier stays undeclared until the gateway's long retention is confirmed.
+Every qdiv0 model, paid `subscription:` and free `unlimited:` alike, declares a prompt cache lifetime of 9 minutes (`promptCache.short` = 540 s). Real sessions measured on 2026-12-15 (matching the qdiv0 dashboard) show the gateway drops a cached prefix after about 10 minutes idle: breaks under 10 minutes almost never missed the cache, 10-15 minutes missed 3 of 6, 15-20 minutes 3 of 4, and over 20 minutes 4 of 4. The 1-hour tier stays undeclared until the gateway's long retention is confirmed.
 
-When Pi actually warms the cache:
+How the plugin keeps the cache warm:
 
-- Pi replays the last request with a 1-token answer at 90% of the lifetime (27 minutes), only within 60 minutes of an active session or 30 minutes of idle time, and only when the expected saving is at least `0.05` in the model's cost units. qdiv0 prices are AI credits, so that threshold is 0.05 credits.
-- During idle time Pi assumes a 15% chance that you continue. For models whose cached price is about 18% of the input price or more (the DeepSeek and GLM models, `inkling-2-small`), a warm replay never pays off at that chance, so Pi does not warm them while idle: after a break of more than 30 minutes the next turn is billed uncached. Models with a cached price of 10% of input or less (`gpt-6.*`, `kimi-k3*`, `ergo-1.0`) do warm while idle once the prompt passes roughly 130-1,300 tokens; the low-priced `gpt-6-luna` needs about 31,000. During an active session every model with a cached price warms once the prompt passes roughly 15-3,000 tokens.
+- Pi replays the last request with a 1-token answer at `min(0.9 × lifetime, lifetime − 10 s)`, so about 8 minutes after the last request, then again every 8 minutes. Pi stops 30 minutes after the last real request while idle (at most 3 replays per break) and 60 minutes into an active run. A new real request restarts the schedule.
+- On its own, Pi sends a replay only when it expects to save at least `0.05` in the model's cost units, assuming a 15% chance that you continue while idle. Free `unlimited:` models cost 0, so Pi would never warm them, and cheap paid models rarely pass the threshold. The plugin therefore registers Pi's `cache_warming_decision` hook and answers `warm` for qdiv0 models only. Other providers keep Pi's own decision.
+- Cost: a replay costs one cache read of the prompt plus one output token. On free `unlimited:` models that is 0 credits. On paid models it is the cached-input price (usually 10-20% of the input price) of the prompt, up to 3 times per idle break, against a miss that bills the whole prompt at the full input price.
+- To turn warming off, set Pi's `cacheWarming` setting to `off` (or `streaming` to warm only during active runs). Pi then never asks the plugin.
 - The gateway counts cached tokens in blocks of 256. A short prompt therefore settles below 100% (about 88% for a 2,000-token prompt); a 40,000-token prompt settles at about 99.7%.
 - Leave `PI_CACHE_RETENTION` unset (or `short`) for qdiv0 models. With `long`, Pi looks for the 1-hour lifetime, which these models do not declare, so it never warms them, and pi-ai adds `prompt_cache_key` and `prompt_cache_retention: "24h"` to the request, which the qdiv0 gateway is not confirmed to support.
 
-The free `unlimited:` models do not cache: the gateway reported `cached_tokens` 0 on two identical requests (measured 2026-12-13). They cost 0 credits, so this costs no money, but Pi shows a 0% cache hit rate for them and every turn processes the full prompt again.
+The free `unlimited:` models now cache on the gateway too: `unlimited:fusion` sessions report cache reads (observed 2026-12-15). Earlier, on 2026-12-13, the gateway reported `cached_tokens` 0 for them.
+
+Still open: the exact gateway lifetime (about 10 minutes is a measurement, not a published value), whether a 1-token replay resets that lifetime, and whether a replay reaches the same gateway replica as the real request.
 
 The cached tokens reach Pi as cache reads, so the result appears in Pi's session report as a cache hit rate.
 

@@ -1,4 +1,5 @@
 import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID } from "./catalog.ts";
+import { registerCacheWarming, type CacheWarmingHandler } from "./cache-warming.ts";
 import { registerCreditsCommand, type CreditsContext } from "./credits.ts";
 import { registerDeploymentsCommands } from "./deployments.ts";
 import { registerDocumentTools, type Qdiv0UsageRecord } from "./documents.ts";
@@ -34,6 +35,7 @@ export interface ExtensionAPI {
 	): void;
 	registerTool?(tool: Qdiv0ToolDefinition): void;
 	appendUsage?(record: Qdiv0UsageRecord): void;
+	on?(event: "cache_warming_decision", handler: CacheWarmingHandler): void;
 }
 
 export interface ExtensionDeps {
@@ -46,6 +48,8 @@ export default async function qdiv0ProviderExtension(
 	deps: ExtensionDeps = {},
 ): Promise<void> {
 	const accountId = () => qdiv0ActiveAccount.get();
+	// Registered before the provider so the legacy fallback path keeps the cache warm too.
+	registerCacheWarming(pi);
 	if (typeof pi.registerCommand === "function") {
 		const commandPi = { registerCommand: pi.registerCommand.bind(pi) };
 		registerCreditsCommand(commandPi, { fetchImpl: deps.fetchImpl });
