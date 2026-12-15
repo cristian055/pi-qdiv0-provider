@@ -49,6 +49,12 @@ const MAX_TIMEOUT_MS = 1_800_000;
 const DEFAULT_TIMEOUT_MS = 120_000;
 // Automatic timeout for the 51-byte sample PDF: 120000 + floor(300000 * 51 / 1048576) = 120014.
 const SAMPLE_PDF_AUTOMATIC_TIMEOUT_MS = 120_014;
+// Exact closing rule that every failure the model can act on carries (S1: the next attempt stays inside this tool).
+const TOOL_FIRST_RULE =
+	"Do not switch to python, pdftotext, openpyxl, libreoffice or a parsing script; tell the user why before you fall back to another tool.";
+// Exact note for a 0-byte file: nothing can extract content from it, so the model tells the user instead of routing around the tool.
+const EMPTY_FILE_NOTE =
+	"qdiv0_read_document has nothing to read in it, so tell the user instead of switching to python, pdftotext, openpyxl, libreoffice or a parsing script.";
 
 // Shared 50 MiB + 1 byte buffer allocated once at module scope for size-boundary tests.
 const shared50MiBPlus1 = Buffer.alloc(MAX_DOCUMENT_TOTAL_BYTES + 1, 0x41);
@@ -816,7 +822,7 @@ describe("qdiv0_read_document HTTP, payload, network, and abort handling", () =>
 		assert.equal(defaultRes.ok, false);
 		assert.equal(
 			defaultRes.text,
-			`qdiv0 document request timed out after 120s with 1 file sent, 0.00 MiB (${samplePdfBytes.byteLength} bytes); the limit was automatic (${SAMPLE_PDF_AUTOMATIC_TIMEOUT_MS} ms computed from this request): send one file at a time (especially heavy multi-sheet workbooks), narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files), or raise the limit with the timeoutMs parameter (up to ${MAX_TIMEOUT_MS} ms) or ${DOCUMENT_TIMEOUT_ENV}.`,
+			`qdiv0 document request timed out after 120s with 1 file sent, 0.00 MiB (${samplePdfBytes.byteLength} bytes); the limit was automatic (${SAMPLE_PDF_AUTOMATIC_TIMEOUT_MS} ms computed from this request). Retry qdiv0_read_document first: send one file at a time (especially heavy multi-sheet workbooks), narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files), or raise the limit with the timeoutMs parameter (up to ${MAX_TIMEOUT_MS} ms) or ${DOCUMENT_TIMEOUT_ENV}. ${TOOL_FIRST_RULE}`,
 		);
 
 		const { result: toolRes } = await assertEffectiveTimeout(async (fetchImpl) => {
@@ -833,7 +839,7 @@ describe("qdiv0_read_document HTTP, payload, network, and abort handling", () =>
 		const combinedBytes = samplePdfBytes.byteLength + sampleCsvBytes.byteLength;
 		assert.equal(
 			toolRes.content[0]!.text,
-			`qdiv0 document request timed out after 900s with 2 files sent, 0.00 MiB (${combinedBytes} bytes); the limit was explicit (900000 ms from timeoutMs or ${DOCUMENT_TIMEOUT_ENV}): send one file at a time (especially heavy multi-sheet workbooks), narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files), or raise the limit with the timeoutMs parameter (up to ${MAX_TIMEOUT_MS} ms) or ${DOCUMENT_TIMEOUT_ENV}.`,
+			`qdiv0 document request timed out after 900s with 2 files sent, 0.00 MiB (${combinedBytes} bytes); the limit was explicit (900000 ms from timeoutMs or ${DOCUMENT_TIMEOUT_ENV}). Retry qdiv0_read_document first: send one file at a time (especially heavy multi-sheet workbooks), narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files), or raise the limit with the timeoutMs parameter (up to ${MAX_TIMEOUT_MS} ms) or ${DOCUMENT_TIMEOUT_ENV}. ${TOOL_FIRST_RULE}`,
 		);
 		assert.doesNotMatch(toolRes.content[0]!.text, /invoice\.pdf|ledger\.csv/);
 		assert.doesNotMatch(toolRes.content[0]!.text, new RegExp(fakeAccountKey));
@@ -1093,7 +1099,7 @@ describe("qdiv0_read_document size, stat, HTTP 400, and redaction fixes", () => 
 		assert.equal(singleRes.ok, false);
 		assert.equal(
 			singleRes.text,
-			`Total document size exceeds the 50 MiB limit (${MAX_DOCUMENT_TOTAL_BYTES} bytes): ${MAX_DOCUMENT_TOTAL_BYTES + 1} bytes across 1 file.`,
+			`Total document size exceeds the 50 MiB limit (${MAX_DOCUMENT_TOTAL_BYTES} bytes): ${MAX_DOCUMENT_TOTAL_BYTES + 1} bytes across 1 file. This one file is over the limit, so qdiv0_read_document cannot send it. ${TOOL_FIRST_RULE}`,
 		);
 		assert.doesNotMatch(singleRes.text, /50\.00 MiB/);
 		assert.equal(readCalled, false);
@@ -1114,7 +1120,7 @@ describe("qdiv0_read_document size, stat, HTTP 400, and redaction fixes", () => 
 		assert.equal(twoRes.ok, false);
 		assert.equal(
 			twoRes.text,
-			`Total document size exceeds the 50 MiB limit (${MAX_DOCUMENT_TOTAL_BYTES} bytes): ${halfPlusOne * 2} bytes across 2 files.`,
+			`Total document size exceeds the 50 MiB limit (${MAX_DOCUMENT_TOTAL_BYTES} bytes): ${halfPlusOne * 2} bytes across 2 files. Call qdiv0_read_document again with fewer files per request. ${TOOL_FIRST_RULE}`,
 		);
 		assert.equal(readCalled, false);
 		assert.equal(calls.length, 0);
@@ -1134,7 +1140,7 @@ describe("qdiv0_read_document size, stat, HTTP 400, and redaction fixes", () => 
 		assert.equal(res.ok, false);
 		assert.doesNotMatch(res.text, /tk_dummy/);
 		assert.doesNotMatch(res.text, new RegExp(fakeAccountKey.slice(0, 8)));
-		assert.equal(res.text, `qdiv0 document service error (HTTP 500): ${prefix}[redacted].`);
+		assert.equal(res.text, `qdiv0 document service error (HTTP 500): ${prefix}[redacted]. Try qdiv0_read_document again. ${TOOL_FIRST_RULE}`);
 	});
 
 	it("maps HTTP 400 to an actionable context-limit message distinct from auth rejection", async () => {
@@ -1152,7 +1158,7 @@ describe("qdiv0_read_document size, stat, HTTP 400, and redaction fixes", () => 
 		assert.equal(resWithDetail.ok, false);
 		assert.equal(
 			resWithDetail.text,
-			"qdiv0 document request could not be processed (HTTP 400): responses upstream returned HTTP 400 (client error). The input may be more than the model can take in: send fewer or smaller files, or ask for a shorter answer.",
+			"qdiv0 document request could not be processed (HTTP 400): responses upstream returned HTTP 400 (client error). The input may be more than the model can take in: retry qdiv0_read_document with fewer or smaller files (one file at a time) or ask for a shorter answer. " + TOOL_FIRST_RULE,
 		);
 		assert.doesNotMatch(resWithDetail.text, /was rejected/i);
 
@@ -1165,7 +1171,7 @@ describe("qdiv0_read_document size, stat, HTTP 400, and redaction fixes", () => 
 		assert.equal(resNoDetail.ok, false);
 		assert.equal(
 			resNoDetail.text,
-			"qdiv0 document request could not be processed (HTTP 400). The input may be more than the model can take in: send fewer or smaller files, or ask for a shorter answer.",
+			"qdiv0 document request could not be processed (HTTP 400). The input may be more than the model can take in: retry qdiv0_read_document with fewer or smaller files (one file at a time) or ask for a shorter answer. " + TOOL_FIRST_RULE,
 		);
 	});
 });
@@ -1238,7 +1244,7 @@ describe("qdiv0_read_document boundaries — file count", () => {
 			{ fetchImpl, fsOps: okFs },
 		);
 		assert.equal(elevenRes.ok, false);
-		assert.equal(elevenRes.text, "Too many files: received 11, maximum is 10 files per request.");
+		assert.equal(elevenRes.text, `Too many files: received 11, maximum is 10 files per request. Split them into batches of up to 10 files and call qdiv0_read_document again. ${TOOL_FIRST_RULE}`);
 		assert.equal(statCalls, statBeforeEleven);
 		assert.equal(calls.length, 2);
 	});
@@ -1353,7 +1359,7 @@ describe("qdiv0_read_document boundaries — total size (decoded 50 MiB)", () =>
 		assert.equal(result.ok, false);
 		assert.equal(
 			result.text,
-			`qdiv0 document request timed out after 1s with 1 file sent, 0.00 MiB (1 byte); the limit was explicit (1000 ms from timeoutMs or ${DOCUMENT_TIMEOUT_ENV}): send one file at a time (especially heavy multi-sheet workbooks), narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files), or raise the limit with the timeoutMs parameter (up to ${MAX_TIMEOUT_MS} ms) or ${DOCUMENT_TIMEOUT_ENV}.`,
+			`qdiv0 document request timed out after 1s with 1 file sent, 0.00 MiB (1 byte); the limit was explicit (1000 ms from timeoutMs or ${DOCUMENT_TIMEOUT_ENV}). Retry qdiv0_read_document first: send one file at a time (especially heavy multi-sheet workbooks), narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files), or raise the limit with the timeoutMs parameter (up to ${MAX_TIMEOUT_MS} ms) or ${DOCUMENT_TIMEOUT_ENV}. ${TOOL_FIRST_RULE}`,
 		);
 	});
 });
@@ -1374,7 +1380,7 @@ describe("qdiv0_read_document boundaries — empty and irregular inputs", () => 
 			fsOps: zeroStatFs,
 		});
 		assert.equal(zeroStat.ok, false);
-		assert.equal(zeroStat.text, "File is empty (0 bytes): empty.csv");
+		assert.equal(zeroStat.text, `File is empty (0 bytes): empty.csv. ${EMPTY_FILE_NOTE}`);
 
 		const zeroReadFs: DocumentFsOps = {
 			stat: async () => ({ isDirectory: () => false, isFile: () => true, size: 12 }),
@@ -1385,7 +1391,7 @@ describe("qdiv0_read_document boundaries — empty and irregular inputs", () => 
 			fsOps: zeroReadFs,
 		});
 		assert.equal(zeroRead.ok, false);
-		assert.equal(zeroRead.text, "File is empty (0 bytes): shrunk.csv");
+		assert.equal(zeroRead.text, `File is empty (0 bytes): shrunk.csv. ${EMPTY_FILE_NOTE}`);
 
 		const dirFs: DocumentFsOps = {
 			stat: async () => ({ isDirectory: () => true, isFile: () => false, size: 4096 }),
@@ -1398,7 +1404,7 @@ describe("qdiv0_read_document boundaries — empty and irregular inputs", () => 
 			fsOps: dirFs,
 		});
 		assert.equal(dirRes.ok, false);
-		assert.equal(dirRes.text, "Path is a directory, not a file: some-dir");
+		assert.equal(dirRes.text, `Path is a directory, not a file: some-dir. Pass a document file to qdiv0_read_document. ${TOOL_FIRST_RULE}`);
 
 		const fifoFs: DocumentFsOps = {
 			stat: async () => ({ isDirectory: () => false, isFile: () => false, size: 0 }),
@@ -1411,7 +1417,7 @@ describe("qdiv0_read_document boundaries — empty and irregular inputs", () => 
 			fsOps: fifoFs,
 		});
 		assert.equal(fifoRes.ok, false);
-		assert.equal(fifoRes.text, "Path is not a regular file: named.fifo");
+		assert.equal(fifoRes.text, `Path is not a regular file: named.fifo. Pass a document file to qdiv0_read_document. ${TOOL_FIRST_RULE}`);
 
 		const enoentFs: DocumentFsOps = {
 			stat: async () => {
@@ -1426,7 +1432,7 @@ describe("qdiv0_read_document boundaries — empty and irregular inputs", () => 
 			fsOps: enoentFs,
 		});
 		assert.equal(enoentRes.ok, false);
-		assert.equal(enoentRes.text, "File not found: missing.pdf");
+		assert.equal(enoentRes.text, `File not found: missing.pdf. Check the path, then call qdiv0_read_document again. ${TOOL_FIRST_RULE}`);
 
 		const eaccesFs: DocumentFsOps = {
 			stat: async () => {
@@ -1441,7 +1447,7 @@ describe("qdiv0_read_document boundaries — empty and irregular inputs", () => 
 			fsOps: eaccesFs,
 		});
 		assert.equal(eaccesRes.ok, false);
-		assert.equal(eaccesRes.text, "File is not readable: restricted.pdf");
+		assert.equal(eaccesRes.text, `File is not readable: restricted.pdf. Check the file permissions, then call qdiv0_read_document again. ${TOOL_FIRST_RULE}`);
 		assert.doesNotMatch(eaccesRes.text, new RegExp(tempDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
 		assert.doesNotMatch(eaccesRes.text, /\bat\s+/);
 		assert.equal(calls.length, 0);
@@ -1471,7 +1477,7 @@ describe("qdiv0_read_document boundaries — empty and irregular inputs", () => 
 		);
 
 		assert.equal(res.ok, false);
-		assert.equal(res.text, "File not found: bad.pdf");
+		assert.equal(res.text, `File not found: bad.pdf. Check the path, then call qdiv0_read_document again. ${TOOL_FIRST_RULE}`);
 		assert.deepEqual(events, [
 			`stat:${resolve("/virtual/mix", "good.pdf")}`,
 			`stat:${resolve("/virtual/mix", "bad.pdf")}`,
@@ -1497,7 +1503,7 @@ describe("qdiv0_read_document boundaries — growing file (stat vs read)", () =>
 		assert.equal(res.ok, false);
 		assert.equal(
 			res.text,
-			`Total document size exceeds the 50 MiB limit (${MAX_DOCUMENT_TOTAL_BYTES} bytes): ${MAX_DOCUMENT_TOTAL_BYTES + 1} bytes across 1 file.`,
+			`Total document size exceeds the 50 MiB limit (${MAX_DOCUMENT_TOTAL_BYTES} bytes): ${MAX_DOCUMENT_TOTAL_BYTES + 1} bytes across 1 file. This one file is over the limit, so qdiv0_read_document cannot send it. ${TOOL_FIRST_RULE}`,
 		);
 		assert.equal(calls.length, 0);
 	});
@@ -1544,7 +1550,7 @@ describe("qdiv0_read_document boundaries — duplicates and naming", () => {
 		assert.equal(overRes.ok, false);
 		assert.equal(
 			overRes.text,
-			`Total document size exceeds the 50 MiB limit (${MAX_DOCUMENT_TOTAL_BYTES} bytes): ${thirtyMiB * 2} bytes across 2 files.`,
+			`Total document size exceeds the 50 MiB limit (${MAX_DOCUMENT_TOTAL_BYTES} bytes): ${thirtyMiB * 2} bytes across 2 files. Call qdiv0_read_document again with fewer files per request. ${TOOL_FIRST_RULE}`,
 		);
 		assert.equal(calls.length, 0);
 
@@ -1847,7 +1853,7 @@ describe("qdiv0_read_document boundaries — time", () => {
 			assert.equal(res.ok, false);
 			assert.equal(
 				res.text,
-				`qdiv0 document request timed out after 3s with 1 file sent, 0.00 MiB (${samplePdfBytes.byteLength} bytes); the limit was explicit (3000 ms from timeoutMs or ${DOCUMENT_TIMEOUT_ENV}): send one file at a time (especially heavy multi-sheet workbooks), narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files), or raise the limit with the timeoutMs parameter (up to ${MAX_TIMEOUT_MS} ms) or ${DOCUMENT_TIMEOUT_ENV}.`,
+				`qdiv0 document request timed out after 3s with 1 file sent, 0.00 MiB (${samplePdfBytes.byteLength} bytes); the limit was explicit (3000 ms from timeoutMs or ${DOCUMENT_TIMEOUT_ENV}). Retry qdiv0_read_document first: send one file at a time (especially heavy multi-sheet workbooks), narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files), or raise the limit with the timeoutMs parameter (up to ${MAX_TIMEOUT_MS} ms) or ${DOCUMENT_TIMEOUT_ENV}. ${TOOL_FIRST_RULE}`,
 			);
 			assert.equal(activeTimerCount(), 0);
 		});
@@ -1907,49 +1913,49 @@ describe("qdiv0_read_document boundaries — response", () => {
 			{
 				status: 401,
 				body: jsonResponse({ error: { message: `bad ${fakeAccountKey}` } }, 401),
-				expected: `qdiv0 document request was rejected (HTTP 401): bad [redacted]. Check your qdiv0 API key with \`/login qdiv0\` or ${QDIV0_API_KEY_ENV}.`,
+				expected: `qdiv0 document request was rejected (HTTP 401): bad [redacted]. Check your qdiv0 API key with \`/login qdiv0\` or ${QDIV0_API_KEY_ENV}, then retry qdiv0_read_document. ${TOOL_FIRST_RULE}`,
 			},
 			{
 				status: 403,
 				body: jsonResponse({ message: `forbidden ${fakeAccountKey}` }, 403),
-				expected: `qdiv0 document request was rejected (HTTP 403): forbidden [redacted]. Check your qdiv0 API key with \`/login qdiv0\` or ${QDIV0_API_KEY_ENV}.`,
+				expected: `qdiv0 document request was rejected (HTTP 403): forbidden [redacted]. Check your qdiv0 API key with \`/login qdiv0\` or ${QDIV0_API_KEY_ENV}, then retry qdiv0_read_document. ${TOOL_FIRST_RULE}`,
 			},
 			{
 				status: 413,
 				body: jsonResponse({ message: "request entity too large" }, 413),
 				expected:
-					"qdiv0 document request was too large (HTTP 413): request entity too large. Try fewer or smaller files.",
+					"qdiv0 document request was too large (HTTP 413): request entity too large. Retry qdiv0_read_document with fewer or smaller files, one file per call. " + TOOL_FIRST_RULE,
 			},
 			{
 				status: 422,
 				body: jsonResponse({ error: { message: "document could not be converted to text" } }, 422),
-				expected: "qdiv0 document request returned HTTP 422: document could not be converted to text.",
+				expected: "qdiv0 document request returned HTTP 422: document could not be converted to text. Retry qdiv0_read_document first (one file per call shows which file fails). " + TOOL_FIRST_RULE,
 			},
 			{
 				status: 429,
 				body: jsonResponse({ message: "too many requests" }, 429),
 				expected:
-					"qdiv0 document request was rate-limited (HTTP 429): too many requests. Try again shortly.",
+					"qdiv0 document request was rate-limited (HTTP 429): too many requests. Try qdiv0_read_document again shortly. " + TOOL_FIRST_RULE,
 			},
 			{
 				status: 500,
 				body: jsonResponse({ message: "server exploded" }, 500),
-				expected: "qdiv0 document service error (HTTP 500): server exploded.",
+				expected: "qdiv0 document service error (HTTP 500): server exploded. Try qdiv0_read_document again. " + TOOL_FIRST_RULE,
 			},
 			{
 				status: 503,
 				body: jsonResponse({ message: "upstream unavailable" }, 503),
-				expected: "qdiv0 document service error (HTTP 503): upstream unavailable.",
+				expected: "qdiv0 document service error (HTTP 503): upstream unavailable. Try qdiv0_read_document again. " + TOOL_FIRST_RULE,
 			},
 			{
 				status: 418,
 				body: jsonResponse({ message: "I am a teapot" }, 418),
-				expected: "qdiv0 document request returned HTTP 418: I am a teapot.",
+				expected: "qdiv0 document request returned HTTP 418: I am a teapot. Retry qdiv0_read_document first (one file per call shows which file fails). " + TOOL_FIRST_RULE,
 			},
 			{
 				status: 502,
 				body: new Response("<html>Bad Gateway</html>", { status: 502 }),
-				expected: "qdiv0 document service error (HTTP 502).",
+				expected: "qdiv0 document service error (HTTP 502). Try qdiv0_read_document again. " + TOOL_FIRST_RULE,
 			},
 		];
 
@@ -1972,7 +1978,7 @@ describe("qdiv0_read_document boundaries — response", () => {
 			fetchImpl: longErrFetch,
 		});
 		assert.equal(longErrRes.ok, false);
-		assert.equal(longErrRes.text, `qdiv0 document service error (HTTP 500): ${"z".repeat(200)}.`);
+		assert.equal(longErrRes.text, `qdiv0 document service error (HTTP 500): ${"z".repeat(200)}. Try qdiv0_read_document again. ${TOOL_FIRST_RULE}`);
 
 		const { fetchImpl: secret200Fetch } = makeFetch(() =>
 			jsonResponse({ output_text: `Summary mentions ${fakeAccountKey} inline.` }),
@@ -1993,21 +1999,21 @@ describe("qdiv0_read_document boundaries — response", () => {
 			fetchImpl: emptyBodyFetch,
 		});
 		assert.equal(emptyBody.ok, false);
-		assert.equal(emptyBody.text, "qdiv0 document request returned an invalid payload.");
+		assert.equal(emptyBody.text, "qdiv0 document request returned an invalid payload. Try qdiv0_read_document again. " + TOOL_FIRST_RULE);
 
 		const { fetchImpl: emptyObjFetch } = makeFetch(() => jsonResponse({}, 200));
 		const emptyObj = await qdiv0ReadDocumentResult({ paths: [samplePdfPath] }, ctx, {
 			fetchImpl: emptyObjFetch,
 		});
 		assert.equal(emptyObj.ok, false);
-		assert.equal(emptyObj.text, "qdiv0 document request returned an empty response.");
+		assert.equal(emptyObj.text, "qdiv0 document request returned an empty response. Try qdiv0_read_document again with one file per call or a narrower prompt. " + TOOL_FIRST_RULE);
 
 		const { fetchImpl: wsFetch } = makeFetch(() => jsonResponse({ output_text: "  \n\t  " }, 200));
 		const wsRes = await qdiv0ReadDocumentResult({ paths: [samplePdfPath] }, ctx, {
 			fetchImpl: wsFetch,
 		});
 		assert.equal(wsRes.ok, false);
-		assert.equal(wsRes.text, "qdiv0 document request returned an empty response.");
+		assert.equal(wsRes.text, "qdiv0 document request returned an empty response. Try qdiv0_read_document again with one file per call or a narrower prompt. " + TOOL_FIRST_RULE);
 
 		let usageCalls = 0;
 		const { fetchImpl: okUsageFetch } = makeFetch(() =>
@@ -2073,7 +2079,7 @@ describe("qdiv0_read_document boundaries — headline regressions (Tier D)", () 
 		const automaticSeconds = Math.max(1, Math.round(automaticCsvTimeoutMs / 1000));
 		assert.equal(
 			timedOutRes.text,
-			`qdiv0 document request timed out after ${automaticSeconds}s with 1 file sent, ${expectedMiB} MiB (${csvBuffer.byteLength} bytes); the limit was automatic (${automaticCsvTimeoutMs} ms computed from this request): send one file at a time (especially heavy multi-sheet workbooks), narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files), or raise the limit with the timeoutMs parameter (up to ${MAX_TIMEOUT_MS} ms) or ${DOCUMENT_TIMEOUT_ENV}.`,
+			`qdiv0 document request timed out after ${automaticSeconds}s with 1 file sent, ${expectedMiB} MiB (${csvBuffer.byteLength} bytes); the limit was automatic (${automaticCsvTimeoutMs} ms computed from this request). Retry qdiv0_read_document first: send one file at a time (especially heavy multi-sheet workbooks), narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files), or raise the limit with the timeoutMs parameter (up to ${MAX_TIMEOUT_MS} ms) or ${DOCUMENT_TIMEOUT_ENV}. ${TOOL_FIRST_RULE}`,
 		);
 
 		// 2. Raised timeoutMs (300 s) succeeds when the response arrives at 150 s
@@ -2164,7 +2170,7 @@ describe("qdiv0_read_document boundaries — headline regressions (Tier D)", () 
 		assert.equal(res.ok, false);
 		assert.equal(
 			res.text,
-			"qdiv0 document request could not be processed (HTTP 400): responses upstream returned HTTP 400 (client error). The input may be more than the model can take in: send fewer or smaller files, or ask for a shorter answer.",
+			"qdiv0 document request could not be processed (HTTP 400): responses upstream returned HTTP 400 (client error). The input may be more than the model can take in: retry qdiv0_read_document with fewer or smaller files (one file at a time) or ask for a shorter answer. " + TOOL_FIRST_RULE,
 		);
 	});
 });
@@ -2244,7 +2250,7 @@ describe("qdiv0_read_document automatic timeout and guidance (issue #18)", () =>
 		assert.equal(result.ok, false);
 		assert.equal(
 			result.text,
-			`qdiv0 document request timed out after 375s with 2 files sent, 0.75 MiB (786432 bytes); the limit was automatic (375000 ms computed from this request): send one file at a time (especially heavy multi-sheet workbooks), narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files), or raise the limit with the timeoutMs parameter (up to ${MAX_TIMEOUT_MS} ms) or ${DOCUMENT_TIMEOUT_ENV}.`,
+			`qdiv0 document request timed out after 375s with 2 files sent, 0.75 MiB (786432 bytes); the limit was automatic (375000 ms computed from this request). Retry qdiv0_read_document first: send one file at a time (especially heavy multi-sheet workbooks), narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files), or raise the limit with the timeoutMs parameter (up to ${MAX_TIMEOUT_MS} ms) or ${DOCUMENT_TIMEOUT_ENV}. ${TOOL_FIRST_RULE}`,
 		);
 	});
 
@@ -2279,7 +2285,7 @@ describe("qdiv0_read_document automatic timeout and guidance (issue #18)", () =>
 		);
 		assert.equal(
 			paramText,
-			`qdiv0 document request timed out after 5s with 2 files sent, 0.75 MiB (786432 bytes); the limit was explicit (5000 ms from timeoutMs or ${DOCUMENT_TIMEOUT_ENV}): send one file at a time (especially heavy multi-sheet workbooks), narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files), or raise the limit with the timeoutMs parameter (up to ${MAX_TIMEOUT_MS} ms) or ${DOCUMENT_TIMEOUT_ENV}.`,
+			`qdiv0 document request timed out after 5s with 2 files sent, 0.75 MiB (786432 bytes); the limit was explicit (5000 ms from timeoutMs or ${DOCUMENT_TIMEOUT_ENV}). Retry qdiv0_read_document first: send one file at a time (especially heavy multi-sheet workbooks), narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files), or raise the limit with the timeoutMs parameter (up to ${MAX_TIMEOUT_MS} ms) or ${DOCUMENT_TIMEOUT_ENV}. ${TOOL_FIRST_RULE}`,
 		);
 
 		// QDIV0_DOCUMENT_TIMEOUT_MS beats the 375000 ms automatic value.
@@ -2290,7 +2296,7 @@ describe("qdiv0_read_document automatic timeout and guidance (issue #18)", () =>
 		);
 		assert.equal(
 			envText,
-			`qdiv0 document request timed out after 7s with 2 files sent, 0.75 MiB (786432 bytes); the limit was explicit (7000 ms from timeoutMs or ${DOCUMENT_TIMEOUT_ENV}): send one file at a time (especially heavy multi-sheet workbooks), narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files), or raise the limit with the timeoutMs parameter (up to ${MAX_TIMEOUT_MS} ms) or ${DOCUMENT_TIMEOUT_ENV}.`,
+			`qdiv0 document request timed out after 7s with 2 files sent, 0.75 MiB (786432 bytes); the limit was explicit (7000 ms from timeoutMs or ${DOCUMENT_TIMEOUT_ENV}). Retry qdiv0_read_document first: send one file at a time (especially heavy multi-sheet workbooks), narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files), or raise the limit with the timeoutMs parameter (up to ${MAX_TIMEOUT_MS} ms) or ${DOCUMENT_TIMEOUT_ENV}. ${TOOL_FIRST_RULE}`,
 		);
 	});
 
@@ -2336,5 +2342,167 @@ describe("qdiv0_read_document automatic timeout and guidance (issue #18)", () =>
 		assert.match(timeoutProp.description ?? "", /capped at 30 min/);
 		assert.match(timeoutProp.description ?? "", /heavy multi-sheet workbooks/i);
 		assert.match(timeoutProp.description ?? "", /one file per call/i);
+	});
+});
+
+describe("qdiv0_read_document steering (S1: this tool first, not python)", () => {
+	const NO_SHELL_OUT =
+		/do not shell out to python, pdftotext, openpyxl or libreoffice, and do not write a parsing script/;
+	const USE_FIRST_FILES = /PDF, DOCX, PPTX, XLSX \(including multi-sheet workbooks\) and CSV/;
+
+	function registeredTool(): DocumentToolDefinition {
+		const registered: DocumentToolDefinition[] = [];
+		registerDocumentTools({
+			registerTool(tool) {
+				registered.push(tool);
+			},
+		});
+		return registered[0]!;
+	}
+
+	it("states the use-first and do-not-shell-out rule in the description, snippet and guidelines", () => {
+		const tool = registeredTool();
+		assert.match(tool.description, /Use this tool first for /i);
+		assert.match(tool.description, USE_FIRST_FILES);
+		assert.match(tool.description, NO_SHELL_OUT);
+		assert.match(tool.description, /while it is available/i);
+		assert.match(
+			tool.description,
+			/call it again with one file per call, a higher timeoutMs or a narrower prompt, and say why before falling back to another tool/i,
+		);
+
+		assert.match(tool.promptSnippet ?? "", /first choice for local PDF, DOCX, PPTX, XLSX and CSV files/i);
+		assert.match(tool.promptSnippet ?? "", /use qdiv0_read_document, not python or a parsing script/i);
+
+		assert.ok(Array.isArray(tool.promptGuidelines));
+		const [useFirst, , , retryFirst] = tool.promptGuidelines!;
+		assert.match(useFirst!, /use qdiv0_read_document first/i);
+		assert.match(useFirst!, USE_FIRST_FILES);
+		assert.match(useFirst!, NO_SHELL_OUT);
+		assert.match(useFirst!, /while this tool is available/i);
+		assert.match(retryFirst!, /call it again before any other tool/i);
+		assert.match(retryFirst!, /one file per call/);
+		assert.match(retryFirst!, /timeoutMs/);
+		assert.match(retryFirst!, /narrower prompt/i);
+		assert.match(retryFirst!, /say why before falling back to another tool/i);
+	});
+
+	it("promises nothing the tool does not do (no sheet selection, page ranges, OCR, local extraction or retries)", () => {
+		const tool = registeredTool();
+		const steering = [tool.description, tool.promptSnippet ?? "", ...(tool.promptGuidelines ?? [])].join(" ");
+		for (const unsupported of [
+			/sheet selection/i,
+			/page ranges?/i,
+			/\bOCR\b/i,
+			/local extraction/i,
+			/\bretr(?:y|ies|ied|ying)\b/i,
+		]) {
+			assert.doesNotMatch(steering, unsupported, `steering must not promise: ${unsupported}`);
+		}
+	});
+
+	it("names qdiv0_read_document as what to retry in every failure the model can act on", async () => {
+		const ctx = makeContext({ storedKey: fakeAccountKey });
+		const unusedFetch = makeFetch(() => jsonResponse({ output_text: "nope" })).fetchImpl;
+		const run = (
+			params: Record<string, unknown>,
+			options: { fetchImpl?: typeof fetch; fsOps?: DocumentFsOps } = {},
+		) => qdiv0ReadDocumentResult(params, ctx, { fetchImpl: unusedFetch, ...options });
+
+		const fsInfo = (
+			size: number,
+			kind: "file" | "directory" | "other" = "file",
+			readFile: DocumentFsOps["readFile"] = async () => samplePdfBytes,
+		): DocumentFsOps => ({
+			stat: async () => ({ isDirectory: () => kind === "directory", isFile: () => kind === "file", size }),
+			readFile,
+		});
+		const fsStatError = (error: unknown): DocumentFsOps => ({
+			stat: async () => {
+				throw error;
+			},
+			readFile: async () => {
+				throw new Error("should not read");
+			},
+		});
+		const codedError = (code: string) => Object.assign(new Error(code), { code });
+
+		const failures: Array<[label: string, text: string]> = [];
+		const record = async (
+			label: string,
+			call: () => Promise<{ ok: boolean; text: string }>,
+		) => {
+			const result = await call();
+			assert.equal(result.ok, false, `${label}: expected a failure`);
+			failures.push([label, result.text]);
+		};
+
+		for (const status of [400, 401, 403, 413, 429, 418, 422, 500, 502, 503]) {
+			await record(`HTTP ${status}`, () =>
+				run({ paths: [samplePdfPath] }, {
+					fetchImpl: makeFetch(() => jsonResponse({ error: { message: `status ${status}` } }, status)).fetchImpl,
+				}),
+			);
+		}
+		const timeout = await assertEffectiveTimeout(
+			(fetchImpl) => run({ paths: [samplePdfPath], timeoutMs: MIN_TIMEOUT_MS }, { fetchImpl }),
+			MIN_TIMEOUT_MS,
+		);
+		failures.push(["timeout", timeout.result.text]);
+		await record("network error", () =>
+			run({ paths: [samplePdfPath] }, {
+				fetchImpl: makeFetch(() => {
+					throw new TypeError("fetch failed");
+				}).fetchImpl,
+			}),
+		);
+		await record("invalid payload", () =>
+			run({ paths: [samplePdfPath] }, { fetchImpl: makeFetch(() => new Response("not json")).fetchImpl }),
+		);
+		await record("empty response", () =>
+			run({ paths: [samplePdfPath] }, { fetchImpl: makeFetch(() => jsonResponse({})).fetchImpl }),
+		);
+		await record("ENOENT", () => run({ paths: ["missing.pdf"] }, { fsOps: fsStatError(codedError("ENOENT")) }));
+		await record("EACCES", () =>
+			run({ paths: ["restricted.pdf"] }, { fsOps: fsStatError(codedError("EACCES")) }),
+		);
+		await record("EISDIR", () => run({ paths: ["some-dir"] }, { fsOps: fsStatError(codedError("EISDIR")) }));
+		await record("uncoded stat error", () =>
+			run({ paths: ["odd.pdf"] }, { fsOps: fsStatError(new Error("EIO: control error")) }),
+		);
+		await record("directory", () => run({ paths: ["some-dir"] }, { fsOps: fsInfo(4096, "directory") }));
+		await record("non-regular file", () =>
+			run({ paths: ["named.fifo"] }, { fsOps: fsInfo(0, "other") }),
+		);
+		await record("0-byte stat", () => run({ paths: ["empty.csv"] }, { fsOps: fsInfo(0) }));
+		await record("0-byte read", () =>
+			run({ paths: ["shrunk.csv"] }, { fsOps: fsInfo(12, "file", async () => Buffer.alloc(0)) }),
+		);
+		await record("too many files", () =>
+			run({ paths: Array.from({ length: MAX_DOCUMENT_FILES + 1 }, () => samplePdfPath) }),
+		);
+		await record("one file over 50 MiB", () =>
+			run({ paths: ["big.xlsx"] }, { fsOps: fsInfo(MAX_DOCUMENT_TOTAL_BYTES + 1) }),
+		);
+		await record("two files over 50 MiB", () =>
+			run(
+				{ paths: ["a.xlsx", "b.xlsx"] },
+				{ fsOps: fsInfo(MAX_DOCUMENT_TOTAL_BYTES / 2 + 1) },
+			),
+		);
+
+		assert.ok(failures.length >= 24, `expected every failure family, got ${failures.length}`);
+		for (const [label, text] of failures) {
+			assert.match(text, /qdiv0_read_document/, `${label}: must name the tool as what to retry`);
+			assert.ok(
+				text.includes(TOOL_FIRST_RULE) || text.includes(EMPTY_FILE_NOTE),
+				`${label}: must tell the model not to switch to another tool`,
+			);
+			assert.equal(
+				(text.match(/python/g) ?? []).length,
+				1,
+				`${label}: python appears only inside the prohibition`,
+			);
+		}
 	});
 });

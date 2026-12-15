@@ -27,17 +27,28 @@ const DOCUMENT_TIMEOUT_PER_MIB_MS = 300_000;
 const RESPONSES_PATH = "/responses";
 const MAX_ERROR_DETAIL_CHARS = 200;
 const REDACTED = "[redacted]";
+/**
+ * Closing rule attached to every failure the model can act on. It keeps the next attempt inside
+ * this tool instead of pushing the model to a local script or another reader.
+ */
+const TOOL_FIRST_RULE =
+	"Do not switch to python, pdftotext, openpyxl, libreoffice or a parsing script; tell the user why before you fall back to another tool.";
+/** A 0-byte file holds nothing any reader could extract, so the only honest next step is telling the user. */
+const EMPTY_FILE_NOTE =
+	"qdiv0_read_document has nothing to read in it, so tell the user instead of switching to python, pdftotext, openpyxl, libreoffice or a parsing script.";
+const INVALID_PAYLOAD_ERROR = `qdiv0 document request returned an invalid payload. Try qdiv0_read_document again. ${TOOL_FIRST_RULE}`;
 
 const DOCUMENT_TOOL_DESCRIPTION =
-	"Read and analyze local documents (PDF, DOCX, PPTX, XLSX, CSV, and other supported document formats) via QDivZero's server-side extraction and inference. Accepts 1 to 10 files (max 50 MiB total decoded size) and defaults to unlimited:qwen/qwen4-35b (0 AI credits); the whole request must finish inside the timeout, which is automatic by default (120 s base, +30 s per additional file, +300 s per MiB of input, capped at 30 min) and configurable via timeoutMs or QDIV0_DOCUMENT_TIMEOUT_MS. Several small files can be sent together, but heavy multi-sheet workbooks (for example a large XLSX with many sheets) can take minutes (a ~20-sheet workbook measured 2-4 minutes), so for those prefer one file per call and raise the timeout with timeoutMs or QDIV0_DOCUMENT_TIMEOUT_MS.";
+	"Use this tool first for local PDF, DOCX, PPTX, XLSX (including multi-sheet workbooks) and CSV; do not shell out to python, pdftotext, openpyxl or libreoffice, and do not write a parsing script, while it is available. If a call fails, call it again with one file per call, a higher timeoutMs or a narrower prompt, and say why before falling back to another tool. Reads and analyzes local documents (PDF, DOCX, PPTX, XLSX, CSV, and other supported document formats) via QDivZero's server-side extraction and inference. Accepts 1 to 10 files (max 50 MiB total decoded size) and defaults to unlimited:qwen/qwen4-35b (0 AI credits); the whole request must finish inside the timeout, which is automatic by default (120 s base, +30 s per additional file, +300 s per MiB of input, capped at 30 min) and configurable via timeoutMs or QDIV0_DOCUMENT_TIMEOUT_MS. Several small files can be sent together, but heavy multi-sheet workbooks (for example a large XLSX with many sheets) can take minutes (a ~20-sheet workbook measured 2-4 minutes), so for those prefer one file per call and raise the timeout with timeoutMs or QDIV0_DOCUMENT_TIMEOUT_MS.";
 
 const DOCUMENT_PROMPT_SNIPPET =
-	"Read and analyze local documents (PDF, DOCX, PPTX, XLSX, CSV) via qdiv0";
+	"First choice for local PDF, DOCX, PPTX, XLSX and CSV files: use qdiv0_read_document, not python or a parsing script";
 
 const DOCUMENT_PROMPT_GUIDELINES = [
-	"Use qdiv0_read_document when the user asks to read, inspect, extract, or summarize local PDF, DOCX, PPTX, XLSX, or CSV documents.",
+	"For local PDF, DOCX, PPTX, XLSX (including multi-sheet workbooks) and CSV, use qdiv0_read_document first; do not shell out to python, pdftotext, openpyxl or libreoffice, and do not write a parsing script, while this tool is available.",
 	"Pass 1 to 10 local file paths (max 50 MiB total) to qdiv0_read_document; it defaults to unlimited:qwen/qwen4-35b (0 AI credits), and the whole request must finish inside the timeout, which is automatic by default (120 s base, +30 s per additional file, +300 s per MiB of input, capped at 30 min) and configurable via timeoutMs or QDIV0_DOCUMENT_TIMEOUT_MS.",
 	"Several small files can be sent together to qdiv0_read_document, but heavy multi-sheet workbooks (for example a large XLSX with many sheets) can take minutes (a ~20-sheet workbook measured 2-4 minutes), so for those prefer one file per call and raise the timeout with timeoutMs or QDIV0_DOCUMENT_TIMEOUT_MS.",
+	"When a qdiv0_read_document call fails, call it again before any other tool: one file per call, a higher timeoutMs, or a narrower prompt; say why before falling back to another tool.",
 ];
 
 /** Pi validates tool parameters as JSON Schema; typebox is not a dependency of this package. */
@@ -176,7 +187,19 @@ function formatSize(bytes: number): string {
 
 function formatSizeLimitError(totalBytes: number, fileCount: number): string {
 	const countLabel = fileCount === 1 ? "file" : "files";
-	return `Total document size exceeds the 50 MiB limit (${formatByteCount(MAX_DOCUMENT_TOTAL_BYTES)}): ${formatByteCount(totalBytes)} across ${fileCount} ${countLabel}.`;
+	const retry =
+		fileCount === 1
+			? "This one file is over the limit, so qdiv0_read_document cannot send it."
+			: "Call qdiv0_read_document again with fewer files per request.";
+	return `Total document size exceeds the 50 MiB limit (${formatByteCount(MAX_DOCUMENT_TOTAL_BYTES)}): ${formatByteCount(totalBytes)} across ${fileCount} ${countLabel}. ${retry} ${TOOL_FIRST_RULE}`;
+}
+
+function directoryError(rawPath: string): string {
+	return `Path is a directory, not a file: ${rawPath}. Pass a document file to qdiv0_read_document. ${TOOL_FIRST_RULE}`;
+}
+
+function emptyFileError(rawPath: string): string {
+	return `File is empty (0 bytes): ${rawPath}. ${EMPTY_FILE_NOTE}`;
 }
 
 function formatTimeoutError(
@@ -191,7 +214,7 @@ function formatTimeoutError(
 		source === "explicit"
 			? `explicit (${timeoutMs} ms from timeoutMs or ${QDIV0_DOCUMENT_TIMEOUT_ENV})`
 			: `automatic (${timeoutMs} ms computed from this request)`;
-	return `qdiv0 document request timed out after ${seconds}s with ${fileCount} ${countLabel} sent, ${formatSize(totalBytes)}; the limit was ${limit}: send one file at a time (especially heavy multi-sheet workbooks), narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files), or raise the limit with the timeoutMs parameter (up to ${MAX_DOCUMENT_TIMEOUT_MS} ms) or ${QDIV0_DOCUMENT_TIMEOUT_ENV}.`;
+	return `qdiv0 document request timed out after ${seconds}s with ${fileCount} ${countLabel} sent, ${formatSize(totalBytes)}; the limit was ${limit}. Retry qdiv0_read_document first: send one file at a time (especially heavy multi-sheet workbooks), narrow the request (fewer rows or columns, a smaller ask, fewer or smaller files), or raise the limit with the timeoutMs parameter (up to ${MAX_DOCUMENT_TIMEOUT_MS} ms) or ${QDIV0_DOCUMENT_TIMEOUT_ENV}. ${TOOL_FIRST_RULE}`;
 }
 
 function normalizeDocumentTimeoutMs(value: unknown): number | undefined {
@@ -253,10 +276,14 @@ function errorCode(error: unknown): string | undefined {
 
 function formatFsError(rawPath: string, error: unknown): string {
 	const code = errorCode(error);
-	if (code === "ENOENT") return `File not found: ${rawPath}`;
-	if (code === "EACCES" || code === "EPERM") return `File is not readable: ${rawPath}`;
-	if (code === "EISDIR") return `Path is a directory, not a file: ${rawPath}`;
-	return `Could not read file ${rawPath}: ${errorText(error)}`;
+	if (code === "ENOENT") {
+		return `File not found: ${rawPath}. Check the path, then call qdiv0_read_document again. ${TOOL_FIRST_RULE}`;
+	}
+	if (code === "EACCES" || code === "EPERM") {
+		return `File is not readable: ${rawPath}. Check the file permissions, then call qdiv0_read_document again. ${TOOL_FIRST_RULE}`;
+	}
+	if (code === "EISDIR") return directoryError(rawPath);
+	return `Could not read file ${rawPath}: ${errorText(error)}. Try qdiv0_read_document again. ${TOOL_FIRST_RULE}`;
 }
 
 interface ValidatedArgs {
@@ -274,7 +301,7 @@ function validateArgs(params: Record<string, unknown>): ValidatedArgs | { error:
 	}
 	if (rawPaths.length > MAX_DOCUMENT_FILES) {
 		return {
-			error: `Too many files: received ${rawPaths.length}, maximum is ${MAX_DOCUMENT_FILES} files per request.`,
+			error: `Too many files: received ${rawPaths.length}, maximum is ${MAX_DOCUMENT_FILES} files per request. Split them into batches of up to ${MAX_DOCUMENT_FILES} files and call qdiv0_read_document again. ${TOOL_FIRST_RULE}`,
 		};
 	}
 
@@ -426,21 +453,21 @@ async function extractHttpErrorDetail(response: Response, apiKey: string): Promi
 
 function formatHttpError(status: number, detail: string): string {
 	if (status === 400) {
-		return `qdiv0 document request could not be processed (HTTP 400)${detail}. The input may be more than the model can take in: send fewer or smaller files, or ask for a shorter answer.`;
+		return `qdiv0 document request could not be processed (HTTP 400)${detail}. The input may be more than the model can take in: retry qdiv0_read_document with fewer or smaller files (one file at a time) or ask for a shorter answer. ${TOOL_FIRST_RULE}`;
 	}
 	if (status === 401 || status === 403) {
-		return `qdiv0 document request was rejected (HTTP ${status})${detail}. Check your qdiv0 API key with \`/login qdiv0\` or ${QDIV0_API_KEY_ENV}.`;
+		return `qdiv0 document request was rejected (HTTP ${status})${detail}. Check your qdiv0 API key with \`/login qdiv0\` or ${QDIV0_API_KEY_ENV}, then retry qdiv0_read_document. ${TOOL_FIRST_RULE}`;
 	}
 	if (status === 413) {
-		return `qdiv0 document request was too large (HTTP 413)${detail}. Try fewer or smaller files.`;
+		return `qdiv0 document request was too large (HTTP 413)${detail}. Retry qdiv0_read_document with fewer or smaller files, one file per call. ${TOOL_FIRST_RULE}`;
 	}
 	if (status === 429) {
-		return `qdiv0 document request was rate-limited (HTTP 429)${detail}. Try again shortly.`;
+		return `qdiv0 document request was rate-limited (HTTP 429)${detail}. Try qdiv0_read_document again shortly. ${TOOL_FIRST_RULE}`;
 	}
 	if (status >= 500) {
-		return `qdiv0 document service error (HTTP ${status})${detail}.`;
+		return `qdiv0 document service error (HTTP ${status})${detail}. Try qdiv0_read_document again. ${TOOL_FIRST_RULE}`;
 	}
-	return `qdiv0 document request returned HTTP ${status}${detail}.`;
+	return `qdiv0 document request returned HTTP ${status}${detail}. Retry qdiv0_read_document first (one file per call shows which file fails). ${TOOL_FIRST_RULE}`;
 }
 
 /**
@@ -471,16 +498,19 @@ export async function qdiv0ReadDocumentResult(
 			return { ok: false, text: formatFsError(rawPath, error) };
 		}
 		if (info.isDirectory()) {
-			return { ok: false, text: `Path is a directory, not a file: ${rawPath}` };
+			return { ok: false, text: directoryError(rawPath) };
 		}
 		if (!info.isFile()) {
-			return { ok: false, text: `Path is not a regular file: ${rawPath}` };
+			return {
+				ok: false,
+				text: `Path is not a regular file: ${rawPath}. Pass a document file to qdiv0_read_document. ${TOOL_FIRST_RULE}`,
+			};
 		}
 		if (!Number.isFinite(info.size) || info.size < 0) {
 			return { ok: false, text: `File size could not be determined: ${rawPath}` };
 		}
 		if (info.size === 0) {
-			return { ok: false, text: `File is empty (0 bytes): ${rawPath}` };
+			return { ok: false, text: emptyFileError(rawPath) };
 		}
 		totalStatBytes += info.size;
 		if (totalStatBytes > MAX_DOCUMENT_TOTAL_BYTES) {
@@ -522,7 +552,7 @@ export async function qdiv0ReadDocumentResult(
 			return { ok: false, text: scrubSecret(formatFsError(file.rawPath, error), selected.apiKey) };
 		}
 		if (data.byteLength === 0) {
-			return { ok: false, text: `File is empty (0 bytes): ${file.rawPath}` };
+			return { ok: false, text: emptyFileError(file.rawPath) };
 		}
 		totalReadBytes += data.byteLength;
 		if (totalReadBytes > MAX_DOCUMENT_TOTAL_BYTES) {
@@ -594,11 +624,11 @@ export async function qdiv0ReadDocumentResult(
 		try {
 			parsed = JSON.parse(raw);
 		} catch {
-			return { ok: false, text: "qdiv0 document request returned an invalid payload." };
+			return { ok: false, text: INVALID_PAYLOAD_ERROR };
 		}
 		const payload = asRecord(parsed);
 		if (!payload) {
-			return { ok: false, text: "qdiv0 document request returned an invalid payload." };
+			return { ok: false, text: INVALID_PAYLOAD_ERROR };
 		}
 
 		if (typeof options.appendUsage === "function") {
@@ -614,7 +644,10 @@ export async function qdiv0ReadDocumentResult(
 
 		const outputText = extractResponseText(payload);
 		if (outputText.trim().length === 0) {
-			return { ok: false, text: "qdiv0 document request returned an empty response." };
+			return {
+				ok: false,
+				text: `qdiv0 document request returned an empty response. Try qdiv0_read_document again with one file per call or a narrower prompt. ${TOOL_FIRST_RULE}`,
+			};
 		}
 
 		return { ok: true, text: scrubSecret(outputText, selected.apiKey) };
@@ -630,7 +663,7 @@ export async function qdiv0ReadDocumentResult(
 		}
 		return {
 			ok: false,
-			text: `Could not read document with qdiv0: ${scrubSecret(errorText(error), selected.apiKey)}`,
+			text: `Could not read document with qdiv0: ${scrubSecret(errorText(error), selected.apiKey)}. Try qdiv0_read_document again. ${TOOL_FIRST_RULE}`,
 		};
 	} finally {
 		clearTimeout(timer);
