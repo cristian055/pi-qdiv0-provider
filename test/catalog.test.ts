@@ -319,23 +319,29 @@ describe("qdiv0 catalog", () => {
 		assert.deepEqual(inkling.cost, { input: 276, output: 920, cacheRead: 92, cacheWrite: 0 });
 	});
 
-	it("declares a 30-minute short prompt cache only on models with a cached-input price, never the long tier", () => {
-		assert.equal(QDIV0_PROMPT_CACHE_SECONDS, 1800);
+	it("declares a 9-minute short prompt cache on every qdiv0 model, paid, unpriced and free, never the long tier", () => {
+		assert.equal(QDIV0_PROMPT_CACHE_SECONDS, 540);
 
 		const cached = mapToPiModel(
 			{ id: "subscription:z.ai/glm-5.3-flash", capabilities: ["completion"] },
 			{ model: "subscription:z.ai/glm-5.3-flash", name: "GLM 5.3 Flash", cached_input_per_million: 22, input_per_million: 110, output_per_million: 440 },
 		);
-		assert.deepEqual(cached.promptCache, { short: 1800 });
+		assert.deepEqual(cached.promptCache, { short: 540 });
+		assert.equal("long" in (cached.promptCache ?? {}), false);
 
-		const noCache = mapToPiModel(
+		const noCachePrice = mapToPiModel(
 			{ id: "subscription:example/no-cache", capabilities: ["completion"] },
 			{ model: "subscription:example/no-cache", name: "No Cache", input_per_million: 10, output_per_million: 20 },
 		);
-		assert.equal("promptCache" in noCache, false);
+		assert.deepEqual(noCachePrice.promptCache, { short: 540 });
 
 		const unlimited = mapToPiModel({ id: "unlimited:qwen/qwen-3.8-27b", capabilities: ["completion"] });
-		assert.equal("promptCache" in unlimited, false);
+		assert.deepEqual(unlimited.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+		assert.deepEqual(unlimited.promptCache, { short: 540 });
+		assert.equal("long" in (unlimited.promptCache ?? {}), false);
+
+		const fusion = mapToPiModel({ id: "unlimited:fusion", capabilities: ["completion"] });
+		assert.deepEqual(fusion.promptCache, { short: 540 });
 	});
 
 	it("declares promptCache on both the offline snapshot and the live catalog refresh", async () => {
@@ -347,10 +353,10 @@ describe("qdiv0 catalog", () => {
 		});
 		assert.equal(offline.source, "snapshot");
 		for (const model of offline.models) {
-			if (model.cost.cacheRead > 0) assert.deepEqual(model.promptCache, { short: 1800 }, `${model.id} (snapshot)`);
-			else assert.equal(model.promptCache, undefined, `${model.id} (snapshot)`);
+			assert.deepEqual(model.promptCache, { short: 540 }, `${model.id} (snapshot)`);
 		}
-		assert.ok(offline.models.some((m) => m.promptCache?.short === 1800));
+		assert.ok(offline.models.some((m) => m.id.startsWith("unlimited:")));
+		assert.ok(offline.models.some((m) => m.id.startsWith("subscription:")));
 
 		const live = await loadCatalog({
 			apiKey: "test-key-redacted",
@@ -375,9 +381,9 @@ describe("qdiv0 catalog", () => {
 		});
 		assert.equal(live.source, "live");
 		const byId = (id: string) => live.models.find((m) => m.id === id);
-		assert.deepEqual(byId("subscription:z.ai/glm-5.3-flash")?.promptCache, { short: 1800 });
-		assert.equal(byId("subscription:example/no-cache")?.promptCache, undefined);
-		assert.equal(byId("unlimited:fusion")?.promptCache, undefined);
+		assert.deepEqual(byId("subscription:z.ai/glm-5.3-flash")?.promptCache, { short: 540 });
+		assert.deepEqual(byId("subscription:example/no-cache")?.promptCache, { short: 540 });
+		assert.deepEqual(byId("unlimited:fusion")?.promptCache, { short: 540 });
 	});
 
 	it("keeps the model name stable when live credit data changes, and mapping is idempotent", () => {

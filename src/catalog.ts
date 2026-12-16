@@ -14,11 +14,17 @@ export const DEFAULT_CONTEXT_WINDOW = 131072;
 export const DEFAULT_MAX_TOKENS = 16384;
 
 /**
- * Measured lifetime of the qdiv0 prefix cache: 30 minutes (observed 30-60, planned
- * for the lower bound). Pi reads `promptCache.short` (seconds) to schedule its warm
- * replay at 90% of this TTL, so declaring it keeps the cached prefix alive.
+ * Declared lifetime of the qdiv0 prefix cache: 9 minutes. Measured on real sessions
+ * (2026-12-15, matches the qdiv0 dashboard), the gateway evicts a prefix after about
+ * 10 minutes idle: gaps under 10 minutes almost never missed, 10-15 minutes missed 3 of
+ * 6, 15-20 minutes 3 of 4, and over 20 minutes 4 of 4. The earlier 30-minute value made
+ * Pi schedule its first warm replay at 27 minutes, long after the entry was gone.
+ * Pi reads `promptCache.short` (seconds) and replays at `min(0.9 * TTL, TTL - 10 s)`,
+ * so 540 s puts the first refresh at about 8.1 minutes idle, inside the measured window
+ * with margin for a late timer. Only the short tier is declared (decision D2): the long
+ * tier would make pi-ai send `prompt_cache_retention: "24h"`, unconfirmed on qdiv0.
  */
-export const QDIV0_PROMPT_CACHE_SECONDS = 1800;
+export const QDIV0_PROMPT_CACHE_SECONDS = 540;
 
 /**
  * qdiv0 ids that accept image input even if `/v1/models` does not report the
@@ -59,10 +65,12 @@ export interface Qdiv0PiModel {
 	 */
 	rank: number;
 	/**
-	 * Prompt-cache lifetime in seconds, declared only when the model has a cached-input
-	 * price. Only the short tier is set (decision D2): long retention is unconfirmed.
+	 * Prompt-cache lifetime in seconds, declared on every qdiv0 model. The gateway caches
+	 * prefixes for paid and free `unlimited:` models alike (the free ones report cache
+	 * reads since 2026-12-15), so the lifetime does not depend on a cached-input price;
+	 * without it Pi never schedules warming. Only the short tier is set (decision D2).
 	 */
-	promptCache?: { short: number };
+	promptCache: { short: number };
 	thinkingLevelMap?: Record<"off" | "minimal" | "low" | "medium" | "high" | "xhigh", "none" | "low" | "high">;
 	contextWindow: number;
 	maxTokens: number;
@@ -133,7 +141,7 @@ export function mapToPiModel(
 		baseUrl: QDIV0_BASE_URL,
 		input,
 		cost,
-		...(cost.cacheRead > 0 ? { promptCache: { short: QDIV0_PROMPT_CACHE_SECONDS } } : {}),
+		promptCache: { short: QDIV0_PROMPT_CACHE_SECONDS },
 		reasoning: true,
 		...(isUnlimited
 			? {
