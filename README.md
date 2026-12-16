@@ -281,6 +281,8 @@ The cached tokens reach Pi as cache reads, so the result appears in Pi's session
 
 A bundled snapshot of usable chat models and credit prices is available synchronously at startup so Pi works offline. When network access is available, `refreshModels` fetches the live `/v1/models` and `/v1/billing/subscriptions/credits` endpoints and falls back to the bundled snapshot if either request fails.
 
+A successful live refresh publishes the live catalog so Pi saves it, and the next startup restores that saved catalog before any network request. A live model that is missing from the bundled snapshot is therefore listed at session start, and `getModels` keeps applying the `qdiv0.json` model filter to the restored or live list. The saved copy is always the unfiltered catalog, so changing or clearing the filter never removes models from it.
+
 The snapshot mirrors the captured live catalog: `unlimited:qwen/qwen-3.8-27b`, `unlimited:qwen/qwen3.6-35b`, `unlimited:qwen/qwen4-35b`, `unlimited:fusion`, plus the `subscription:` chat models including `gpt-6.1-sol`/`terra`/`astra`/`luna`, `gpt-6.2-sol`/`astra`, `kimi-k3`/`k3.1-pro`, GLM 5.3 / 5.3 Flash, DeepSeek V4/V4.1 variants, `ergo-1.0`, and `inkling-2-small`. All four `unlimited:` entries report the `vision` capability, matching live `/v1/models`; `qwen-3.8-27b`, `qwen4-35b`, and `fusion` carry `context_length: 262144`, while `qwen3.6-35b` has `context_length: 256000`.
 
 ## Contributing

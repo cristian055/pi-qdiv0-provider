@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-16
+
+### Fixed
+
+- Models from the live qdiv0 catalog are now saved and listed at session start, so a default model missing from the bundled snapshot is found. The saved catalog is unfiltered; the `qdiv0.json` model filter is still applied whenever the list is exposed.
+
 ## [0.16.0] - 2026-12-17
 
 ### Added

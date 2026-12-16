@@ -481,6 +481,40 @@ describe("/qdiv0:model-filter interactive menu", () => {
 		assert.deepEqual(menus[0]!.options.slice(2), ["[visible] a/x", "[visible] live/model"]);
 	});
 
+	it("offers the provider's unfiltered live catalog in the menu", async () => {
+		writeConfig({ hiddenModels: ["*kimi*"] });
+		const provider = await createQdiv0Provider({ resolveApi: async () => fakeApi, fetchImpl: liveFetch() });
+		await refresh(provider);
+		let handler: ((args: string, ctx: never) => Promise<void>) | undefined;
+		await qdiv0Extension(
+			{
+				registerProvider: () => {},
+				registerCommand: (name: string, options: { handler?: unknown }) => {
+					if (name === "qdiv0:model-filter") handler = options.handler as never;
+				},
+			} as never,
+			{ createProvider: async () => provider },
+		);
+		if (!handler) throw new Error("qdiv0:model-filter was not registered");
+		let menuOptions: string[] | undefined;
+		await handler("", {
+			hasUI: true,
+			ui: {
+				notify: () => {},
+				select: async (_title: string, options: string[]) => {
+					menuOptions = options;
+					return MODEL_FILTER_MENU_DONE;
+				},
+			},
+		} as never);
+		assert.ok(menuOptions);
+		if (!menuOptions) throw new Error("menu was not shown");
+		assert.ok(
+			menuOptions.includes("[hidden by *kimi*] subscription:moonshot/kimi-k3"),
+			"menu must include live catalog models hidden by the filter",
+		);
+	});
+
 	it("Show all models clears the file and shows the menu again", async () => {
 		writeConfig({ visibleModels: ["*qwen*"], hiddenModels: ["a/x"] });
 		const command = loadInteractive(() => ["a/x"], [MODEL_FILTER_MENU_SHOW_ALL, MODEL_FILTER_MENU_DONE]);

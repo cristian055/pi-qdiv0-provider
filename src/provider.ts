@@ -30,12 +30,26 @@ export interface OpenAICompletionsStreams {
 	streamSimple(model: unknown, context: unknown, options?: unknown): unknown;
 }
 
+export interface ModelsStoreEntry {
+	models: readonly unknown[];
+	lastModified?: number;
+	checkedAt?: number;
+	etag?: string;
+}
+
+export interface RefreshModelsPublication {
+	persist?: ModelsStoreEntry | null;
+	update?: () => void;
+}
+
 export interface RefreshModelsContext {
 	credential?: { type: string; key?: string; env?: Record<string, string> };
+	stored?: Readonly<ModelsStoreEntry>;
 	allowNetwork: boolean;
+	force?: boolean;
 	signal: AbortSignal;
 	baseUrl?: string;
-	publish(publication: { persist?: unknown; update?: () => void }): Promise<boolean>;
+	publish(publication: RefreshModelsPublication): Promise<boolean>;
 }
 
 export interface AuthContext {
@@ -95,6 +109,8 @@ export interface Qdiv0Provider {
 		};
 	};
 	getModels(): readonly Qdiv0PiModel[];
+	/** The current catalog before the user's model filter is applied. */
+	getCatalogModels?(): readonly Qdiv0PiModel[];
 	refreshModels(context: RefreshModelsContext): Promise<void>;
 	stream(model: unknown, context: unknown, options?: unknown): unknown;
 	streamSimple(model: unknown, context: unknown, options?: unknown): unknown;
@@ -107,17 +123,37 @@ export interface CreateQdiv0ProviderOptions {
 	readStoredCredential?: StoredCredentialReader;
 }
 
+/** The bundled snapshot's tier/chat models before the user's model filter is applied. */
+function snapshotCatalogModels(): Qdiv0PiModel[] {
+	return SNAPSHOT_MODELS.filter((m) => isAllowedTier(m.id) && isChatModel(m)).map((m) =>
+		mapToPiModel(m, SNAPSHOT_CREDITS.get(m.id)),
+	);
+}
+
+function isStoredQdiv0Model(value: unknown): value is Qdiv0PiModel {
+	if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+	const candidate = value as { provider?: unknown; id?: unknown; api?: unknown };
+	return (
+		candidate.provider === QDIV0_PROVIDER_ID &&
+		typeof candidate.id === "string" &&
+		isAllowedTier(candidate.id) &&
+		candidate.api === "openai-completions"
+	);
+}
+
+function storedCatalogModels(stored: Readonly<ModelsStoreEntry> | undefined): Qdiv0PiModel[] {
+	const models = stored?.models;
+	if (!Array.isArray(models)) return [];
+	return models.filter(isStoredQdiv0Model);
+}
+
 /** The snapshot's chat model ids before the user's model filter is applied. */
 export function qdiv0SnapshotModelIds(): string[] {
 	return SNAPSHOT_MODELS.filter((m) => isAllowedTier(m.id) && isChatModel(m)).map((m) => m.id);
 }
 
 export function getSnapshotModels(): Qdiv0PiModel[] {
-	return filterQdiv0Models(
-		SNAPSHOT_MODELS.filter((m) => isAllowedTier(m.id) && isChatModel(m)).map((m) =>
-			mapToPiModel(m, SNAPSHOT_CREDITS.get(m.id)),
-		),
-	);
+	return filterQdiv0Models(snapshotCatalogModels());
 }
 
 export function selectQdiv0ApiKey(options: {
@@ -353,7 +389,7 @@ export async function createQdiv0Provider(
 	const api = await resolveApi();
 	const readStoredCredential = options.readStoredCredential ?? readQdiv0StoredCredential;
 
-	let currentModels: Qdiv0PiModel[] = getSnapshotModels();
+	let currentCatalog: Qdiv0PiModel[] = snapshotCatalogModels();
 
 	const withSanitizer = (options: unknown): Record<string, unknown> => {
 		// pi-ai's StreamOptions.onPayload hook lets a provider inspect or replace the
@@ -472,8 +508,18 @@ export async function createQdiv0Provider(
 				},
 			},
 		},
-		getModels: () => currentModels,
+		getModels: () => filterQdiv0Models(currentCatalog),
+		getCatalogModels: () => currentCatalog,
 		refreshModels: async (context) => {
+			context.signal.throwIfAborted();
+			const restored = storedCatalogModels(context.stored);
+			const restoredCatalog = restored.length > 0 ? restored : snapshotCatalogModels();
+			const restoredPublished = await context.publish({
+				update: () => {
+					currentCatalog = restoredCatalog;
+				},
+			});
+			if (!restoredPublished) return;
 			if (!context.allowNetwork) return;
 			const selected = selectQdiv0ApiKey({
 				credential: context.credential,
@@ -489,10 +535,10 @@ export async function createQdiv0Provider(
 			});
 			context.signal.throwIfAborted();
 			if (result.source !== "live") return;
-			const visibleModels = filterQdiv0Models(result.models);
 			await context.publish({
+				persist: { models: result.models, checkedAt: Date.now() },
 				update: () => {
-					currentModels = visibleModels;
+					currentCatalog = result.models;
 				},
 			});
 		},

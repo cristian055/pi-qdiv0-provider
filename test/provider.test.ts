@@ -17,6 +17,7 @@ import {
 	type StoredCredentialReader,
 } from "../src/provider.ts";
 import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID } from "../src/catalog.ts";
+import { MODEL_FILTER_FILE } from "../src/model-filter.ts";
 
 const modelsFixture = {
 	data: [
@@ -155,13 +156,25 @@ function mockFetch(
 	}) as typeof fetch;
 }
 
+function storedModel(id: string) {
+	return { ...getSnapshotModels()[0]!, id };
+}
+
 describe("qdiv0 provider", () => {
 	const originalApiKey = process.env[QDIV0_API_KEY_ENV];
 	const originalUserKey = process.env[QDIV0_USER_API_KEY_ENV];
+	const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
+	let filterAgentDir = "";
+
+	function writeFilter(value: unknown): void {
+		writeFileSync(join(filterAgentDir, MODEL_FILTER_FILE), JSON.stringify(value));
+	}
 
 	beforeEach(() => {
 		delete process.env[QDIV0_API_KEY_ENV];
 		delete process.env[QDIV0_USER_API_KEY_ENV];
+		filterAgentDir = mkdtempSync(join(tmpdir(), "qdiv0-provider-filter-"));
+		process.env.PI_CODING_AGENT_DIR = filterAgentDir;
 	});
 
 	afterEach(() => {
@@ -169,6 +182,9 @@ describe("qdiv0 provider", () => {
 			const dir = tempAuthDirs.pop();
 			if (dir) rmSync(dir, { recursive: true, force: true });
 		}
+		if (filterAgentDir) rmSync(filterAgentDir, { recursive: true, force: true });
+		if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
 		if (originalApiKey === undefined) delete process.env[QDIV0_API_KEY_ENV];
 		else process.env[QDIV0_API_KEY_ENV] = originalApiKey;
 		if (originalUserKey === undefined) delete process.env[QDIV0_USER_API_KEY_ENV];
@@ -185,7 +201,7 @@ describe("qdiv0 provider", () => {
 		}
 
 		const fusion = snapshot.find((m) => m.id === "unlimited:fusion");
-		assert.ok(fusion, "unlimited:fusion should be in the bundled snapshot");
+		if (!fusion) throw new Error("unlimited:fusion should be in the bundled snapshot");
 		assert.equal(fusion.name, "Fusion");
 		assert.deepEqual(fusion.input, ["text", "image"]);
 		assert.equal(fusion.contextWindow, 262144);
@@ -485,14 +501,20 @@ describe("qdiv0 provider", () => {
 			}) as typeof fetch,
 		});
 		let failingCalls = 0;
+		let persistedCatalog: { models: readonly unknown[]; checkedAt?: number } | undefined;
+		const publishFailing = async (pub: {
+			persist?: { models: readonly unknown[]; checkedAt?: number } | null;
+			update?: () => void;
+		}) => {
+			if (pub.persist != null) persistedCatalog = pub.persist;
+			pub.update?.();
+			return true;
+		};
 		await failingProvider.refreshModels!({
 			allowNetwork: true,
 			signal: new AbortController().signal,
 			credential: { type: "api_key", key: secret },
-			publish: async (pub) => {
-				pub.update?.();
-				return true;
-			},
+			publish: publishFailing,
 		});
 		assert.ok(failingProvider.getModels().some((m) => m.id === liveOnlyId));
 
@@ -500,10 +522,8 @@ describe("qdiv0 provider", () => {
 			allowNetwork: true,
 			signal: new AbortController().signal,
 			credential: { type: "api_key", key: secret },
-			publish: async (pub) => {
-				pub.update?.();
-				return true;
-			},
+			...(persistedCatalog ? { stored: persistedCatalog } : {}),
+			publish: publishFailing,
 		});
 		assert.ok(
 			failingProvider.getModels().some((m) => m.id === liveOnlyId),
@@ -580,6 +600,328 @@ describe("qdiv0 provider", () => {
 				delete process.env.QDIV0_API_KEY;
 			}
 		}
+	});
+
+	it("persists the unfiltered live catalog so a snapshot-missing model is listed", async () => {
+		const liveOnlyId = "subscription:deepseek/deepseek-v4.1-flash-1214";
+		const fetchImpl = mockFetch({
+			"/v1/models": {
+				status: 200,
+				body: {
+					data: [
+						...modelsFixture.data,
+						{
+							id: liveOnlyId,
+							context_length: 131072,
+							capabilities: ["completion"],
+						},
+					],
+				},
+			},
+			"/v1/billing/subscriptions/credits": { status: 200, body: creditsFixture },
+		});
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => ({}) as never,
+				streamSimple: () => ({}) as never,
+			}),
+			fetchImpl,
+		});
+
+		const publications: Array<{ persist?: unknown; update?: () => void }> = [];
+		await provider.refreshModels!({
+			allowNetwork: true,
+			signal: new AbortController().signal,
+			credential: { type: "api_key", key: "tk-persist-live" },
+			publish: async (pub) => {
+				publications.push(pub);
+				pub.update?.();
+				return true;
+			},
+		});
+
+		const persisted = publications.filter(
+			(pub) => pub.persist !== undefined && pub.persist !== null,
+		);
+		assert.equal(persisted.length, 1, "live refresh must publish one persisted catalog");
+		const entry = persisted[0]!.persist as {
+			models: Array<{ id: string }>;
+			checkedAt?: number;
+		};
+		assert.ok(Array.isArray(entry.models));
+		assert.ok(entry.models.some((model) => model.id === liveOnlyId));
+		assert.equal(typeof entry.checkedAt, "number");
+		assert.ok(provider.getModels().some((model) => model.id === liveOnlyId));
+	});
+
+	it("restores stored models at startup without network access", async () => {
+		const storedOnlyId = "subscription:test/stored-only-model";
+		const calls: Array<{ url: string; init?: RequestInit }> = [];
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => ({}) as never,
+				streamSimple: () => ({}) as never,
+			}),
+			fetchImpl: mockFetch({}, calls),
+		});
+
+		let restorePublished = false;
+		await provider.refreshModels!({
+			allowNetwork: false,
+			signal: new AbortController().signal,
+			credential: { type: "api_key", key: "tk-unused" },
+			stored: { models: [storedModel(storedOnlyId)], checkedAt: 123 },
+			publish: async (pub) => {
+				assert.equal(pub.persist, undefined);
+				pub.update?.();
+				restorePublished = true;
+				return true;
+			},
+		});
+
+		assert.equal(restorePublished, true);
+		assert.equal(calls.length, 0);
+		assert.deepEqual(
+			provider.getModels().map((model) => model.id),
+			[storedOnlyId],
+		);
+	});
+
+	it("applies hiddenModels to stored and live lists while persisting the unfiltered live list", async () => {
+		writeFilter({ hiddenModels: ["*hidden*"] });
+		const hiddenStoredId = "subscription:test/hidden-stored";
+		const visibleStoredId = "subscription:test/visible-stored";
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => ({}) as never,
+				streamSimple: () => ({}) as never,
+			}),
+		});
+
+		await provider.refreshModels!({
+			allowNetwork: false,
+			signal: new AbortController().signal,
+			stored: {
+				models: [storedModel(hiddenStoredId), storedModel(visibleStoredId)],
+			},
+			publish: async (pub) => {
+				pub.update?.();
+				return true;
+			},
+		});
+		assert.deepEqual(
+			provider.getModels().map((model) => model.id),
+			[visibleStoredId],
+		);
+
+		const hiddenLiveId = "subscription:test/hidden-live";
+		const visibleLiveId = "subscription:test/visible-live";
+		const liveProvider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => ({}) as never,
+				streamSimple: () => ({}) as never,
+			}),
+			fetchImpl: mockFetch({
+				"/v1/models": {
+					status: 200,
+					body: {
+						data: [
+							{ id: hiddenLiveId, context_length: 131072, capabilities: ["completion"] },
+							{ id: visibleLiveId, context_length: 131072, capabilities: ["completion"] },
+						],
+					},
+				},
+				"/v1/billing/subscriptions/credits": { status: 200, body: creditsFixture },
+			}),
+		});
+
+		const publications: Array<{ persist?: unknown; update?: () => void }> = [];
+		await liveProvider.refreshModels!({
+			allowNetwork: true,
+			signal: new AbortController().signal,
+			credential: { type: "api_key", key: "tk-filter-live" },
+			publish: async (pub) => {
+				publications.push(pub);
+				pub.update?.();
+				return true;
+			},
+		});
+
+		assert.deepEqual(
+			liveProvider.getModels().map((model) => model.id),
+			[visibleLiveId],
+		);
+		const persist = publications.find((pub) => pub.persist != null)?.persist as {
+			models: Array<{ id: string }>;
+		};
+		assert.ok(persist.models.some((model) => model.id === hiddenLiveId));
+		assert.ok(persist.models.some((model) => model.id === visibleLiveId));
+	});
+
+	it("falls back to the snapshot for missing, empty, or malformed stored models", async () => {
+		const snapshotIds = getSnapshotModels().map((model) => model.id);
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => ({}) as never,
+				streamSimple: () => ({}) as never,
+			}),
+		});
+		const restore = async (stored?: { models: readonly unknown[] }): Promise<void> => {
+			let update = false;
+			await provider.refreshModels!({
+				allowNetwork: false,
+				signal: new AbortController().signal,
+				...(stored ? { stored } : {}),
+				publish: async (pub) => {
+					assert.equal(pub.persist, undefined);
+					pub.update?.();
+					update = true;
+					return true;
+				},
+			});
+			assert.equal(update, true);
+			assert.deepEqual(
+				provider.getModels().map((model) => model.id),
+				snapshotIds,
+			);
+		};
+
+		await restore();
+		await restore({ models: [] });
+		await restore({
+			models: [
+				null,
+				"not a model",
+				{ id: "subscription:test/no-provider", api: "openai-completions" },
+				{ id: "public:test/wrong-tier", provider: "qdiv0", api: "openai-completions" },
+				{ id: "subscription:test/wrong-api", provider: "qdiv0", api: "responses" },
+				{ id: 42, provider: "qdiv0", api: "openai-completions" },
+			],
+		});
+
+		const storedOnlyId = "subscription:test/valid-stored";
+		await provider.refreshModels!({
+			allowNetwork: false,
+			signal: new AbortController().signal,
+			stored: {
+				models: [
+					null,
+					{ id: "public:test/wrong-tier", provider: "qdiv0", api: "openai-completions" },
+					storedModel(storedOnlyId),
+				],
+			},
+			publish: async (pub) => {
+				pub.update?.();
+				return true;
+			},
+		});
+		assert.deepEqual(
+			provider.getModels().map((model) => model.id),
+			[storedOnlyId],
+		);
+	});
+
+	it("never persists a snapshot refresh result", async () => {
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => ({}) as never,
+				streamSimple: () => ({}) as never,
+			}),
+			fetchImpl: mockFetch({}),
+		});
+		const publications: Array<{ persist?: unknown; update?: () => void }> = [];
+		await provider.refreshModels!({
+			allowNetwork: true,
+			signal: new AbortController().signal,
+			credential: { type: "api_key", key: "tk-snapshot" },
+			publish: async (pub) => {
+				publications.push(pub);
+				pub.update?.();
+				return true;
+			},
+		});
+		assert.ok(publications.length > 0);
+		assert.ok(publications.every((pub) => pub.persist == null));
+	});
+
+	it("stops before fetching when the restore publish is rejected", async () => {
+		const calls: Array<{ url: string; init?: RequestInit }> = [];
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => ({}) as never,
+				streamSimple: () => ({}) as never,
+			}),
+			fetchImpl: mockFetch(
+				{
+					"/v1/models": { status: 200, body: modelsFixture },
+					"/v1/billing/subscriptions/credits": { status: 200, body: creditsFixture },
+				},
+				calls,
+			),
+		});
+		const snapshotIds = provider.getModels().map((model) => model.id);
+		const publications: Array<{ persist?: unknown; update?: () => void }> = [];
+		await provider.refreshModels!({
+			allowNetwork: true,
+			signal: new AbortController().signal,
+			credential: { type: "api_key", key: "tk-rejected-restore" },
+			stored: { models: [storedModel("subscription:test/rejected")] },
+			publish: async (pub) => {
+				publications.push(pub);
+				return false;
+			},
+		});
+
+		assert.equal(calls.length, 0);
+		assert.equal(publications.length, 1);
+		assert.equal(publications[0]!.persist, undefined);
+		assert.deepEqual(
+			provider.getModels().map((model) => model.id),
+			snapshotIds,
+		);
+	});
+
+	it("leaves the restored catalog unchanged when the persist publish is rejected", async () => {
+		const storedOnlyId = "subscription:test/stored-kept";
+		const liveOnlyId = "subscription:test/live-discarded";
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => ({}) as never,
+				streamSimple: () => ({}) as never,
+			}),
+			fetchImpl: mockFetch({
+				"/v1/models": {
+					status: 200,
+					body: {
+						data: [
+							{ id: liveOnlyId, context_length: 131072, capabilities: ["completion"] },
+						],
+					},
+				},
+				"/v1/billing/subscriptions/credits": { status: 200, body: creditsFixture },
+			}),
+		});
+		let persistAttempted = false;
+		await provider.refreshModels!({
+			allowNetwork: true,
+			signal: new AbortController().signal,
+			credential: { type: "api_key", key: "tk-rejected-persist" },
+			stored: { models: [storedModel(storedOnlyId)] },
+			publish: async (pub) => {
+				if (pub.persist !== undefined) {
+					persistAttempted = true;
+					return false;
+				}
+				pub.update?.();
+				return true;
+			},
+		});
+
+		assert.equal(persistAttempted, true);
+		assert.deepEqual(
+			provider.getModels().map((model) => model.id),
+			[storedOnlyId],
+		);
 	});
 
 	it("auth.apiKey.login asks which key to add, then asks only for the account key", async () => {

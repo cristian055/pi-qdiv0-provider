@@ -54,6 +54,7 @@ export default async function qdiv0ProviderExtension(
 	await initModelFilterAgentDir();
 	// Registered before the provider so the legacy fallback path keeps the cache warm too.
 	registerCacheWarming(pi);
+	let currentProvider: Qdiv0Provider | undefined;
 	if (typeof pi.registerCommand === "function") {
 		const commandPi = { registerCommand: pi.registerCommand.bind(pi) };
 		registerCreditsCommand(commandPi, { fetchImpl: deps.fetchImpl });
@@ -61,7 +62,10 @@ export default async function qdiv0ProviderExtension(
 		const opts = { fetchImpl: deps.fetchImpl, accountId };
 		registerAccountsCommands(commandPi, opts);
 		registerModelsCommands(commandPi, opts);
-		registerModelFilterCommands(commandPi, { listModelIds: qdiv0SnapshotModelIds });
+		registerModelFilterCommands(commandPi, {
+			listModelIds: () =>
+				currentProvider?.getCatalogModels?.().map((model) => model.id) ?? qdiv0SnapshotModelIds(),
+		});
 		registerServingCommands(commandPi, opts);
 		registerBillingCommands(commandPi, opts);
 		registerInstanceReadCommands(commandPi, opts);
@@ -113,5 +117,6 @@ export default async function qdiv0ProviderExtension(
 		return;
 	}
 
+	currentProvider = provider;
 	pi.registerProvider(provider);
 }
