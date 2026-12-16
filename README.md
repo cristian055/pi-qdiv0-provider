@@ -61,6 +61,7 @@ Everything except `/qdiv0:credits`, `/qdiv0:pricing`, `qdiv0_web_search` and cha
 | `/qdiv0:accounts` | `qdiv0_accounts` | List accounts. |
 | `/qdiv0:account-use <id>` | - | Select the account sent as `X-Account-Id` (in memory only). |
 | `/qdiv0:models` | `qdiv0_models` | Fixed model catalog. |
+| `/qdiv0:model-filter [hide\|show\|only <pattern>...\|all]` | - | Choose which qdiv0 models Pi lists; no key needed. See [Choosing which models Pi lists](#choosing-which-models-pi-lists). |
 | `/qdiv0:serving` | `qdiv0_serving` | List serving endpoints. |
 | `/qdiv0:serving-create` | `qdiv0_serving_create` | Create a serving endpoint (confirmed). |
 | `/qdiv0:balance` | `qdiv0_balance` | Billing balance. |
@@ -201,6 +202,34 @@ Other options: `--name <n>`, `--serving-name <n>`, `--serverless`, `--idle-timeo
 
 - **Included:** `unlimited:` and `subscription:` chat models (models with `completion` capability). Note: `qdiv0` `unlimited:` models reject `reasoning_effort` `"medium"` / `"minimal"`, so the plugin maps Pi thinking levels to accepted values (`none`, `low`, `high`).
 - **Excluded:** `public:` models and non-chat models (e.g., embeddings, audio transcription, decision models).
+
+### Choosing which models Pi lists
+
+The plugin lists every included model by default. To list fewer, save a filter in `qdiv0.json` inside Pi's agent directory (`~/.pi/agent/qdiv0.json`, or `$PI_CODING_AGENT_DIR/qdiv0.json` when that variable is set), next to Pi's `auth.json`:
+
+```json
+{
+  "visibleModels": ["unlimited:*", "*kimi*"],
+  "hiddenModels": ["*deepseek*flash*"]
+}
+```
+
+- **Matching:** each entry is an exact model id or a pattern with `*` wildcards (`kimi*`, `*glm*`, `*deepseek*flash*`), compared without case. Entries that are not strings or are empty are ignored, and so are unknown keys.
+- **Precedence:** `hiddenModels` always wins. When `visibleModels` is not empty, only models that match one of its entries, and no hidden entry, are listed. Both lists empty lists everything.
+- **No filter:** a missing file, an unreadable file or invalid JSON applies no filter, so every model is listed as before.
+- **When it applies:** the file is read again each time the model list is built, so a change applies the next time the model picker opens or after `/reload`.
+
+`/qdiv0:model-filter` edits the file for you:
+
+| Command | Effect |
+| --- | --- |
+| `/qdiv0:model-filter` | Show the file path, both lists and the effective state (invalid JSON is reported as a warning). |
+| `/qdiv0:model-filter hide <pattern>...` | Add patterns to `hiddenModels`. |
+| `/qdiv0:model-filter show <pattern>...` | Remove those exact patterns from `hiddenModels`. |
+| `/qdiv0:model-filter only <pattern>...` | Replace `visibleModels` with these patterns. |
+| `/qdiv0:model-filter all` (or `clear`) | Clear both lists, so every model is listed. |
+
+The command never overwrites a file that is not valid JSON; fix or delete it first. `/qdiv0:models` still shows the raw catalog from the API, unfiltered.
 
 ### Model labels & ranking (Pi 1.10.0+)
 
