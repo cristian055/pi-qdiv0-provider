@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-16
+
+### Added
+
+- A per-user model filter: `visibleModels` and `hiddenModels` in `qdiv0.json` inside Pi's agent directory choose which qdiv0 models Pi lists. Entries are exact ids or `*` wildcard patterns, matched without case; hidden entries always win, and a non-empty visible list keeps only the models it matches. The filter applies to the bundled snapshot, to the live catalog refresh and to the legacy fallback registration, and is read again each time, so a change applies the next time the model picker opens or after `/reload`. A missing, unreadable or invalid file lists every model as before.
+- `/qdiv0:model-filter` shows the filter, and `hide`, `show`, `only` and `all` (or `clear`) edit it. `/qdiv0:models` still shows the raw API catalog.
+
 ## [0.14.0] - 2026-12-15
 
 ### Added

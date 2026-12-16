@@ -10,6 +10,7 @@ import { registerInstanceCreateCommands, registerInstanceCreateTools } from "./i
 import { registerInstanceLifecycleCommands, registerInstanceLifecycleTools } from "./instance-lifecycle.ts";
 import { registerInstanceReadCommands, registerInstanceReadTools } from "./instance-read.ts";
 import { registerInstanceUpdateCommands, registerInstanceUpdateTools } from "./instance-update.ts";
+import { initModelFilterAgentDir, registerModelFilterCommands } from "./model-filter.ts";
 import { registerModelsCommands, registerModelsTools } from "./models.ts";
 import { registerScaleCommands, registerScaleTools } from "./scale.ts";
 import { registerServingCommands, registerServingTools } from "./serving.ts";
@@ -48,6 +49,8 @@ export default async function qdiv0ProviderExtension(
 	deps: ExtensionDeps = {},
 ): Promise<void> {
 	const accountId = () => qdiv0ActiveAccount.get();
+	// Resolves the agent directory the model filter file lives in before any model list is built.
+	await initModelFilterAgentDir();
 	// Registered before the provider so the legacy fallback path keeps the cache warm too.
 	registerCacheWarming(pi);
 	if (typeof pi.registerCommand === "function") {
@@ -57,6 +60,7 @@ export default async function qdiv0ProviderExtension(
 		const opts = { fetchImpl: deps.fetchImpl, accountId };
 		registerAccountsCommands(commandPi, opts);
 		registerModelsCommands(commandPi, opts);
+		registerModelFilterCommands(commandPi);
 		registerServingCommands(commandPi, opts);
 		registerBillingCommands(commandPi, opts);
 		registerInstanceReadCommands(commandPi, opts);

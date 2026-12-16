@@ -9,6 +9,7 @@ import {
 	mapToPiModel,
 	type Qdiv0PiModel,
 } from "./catalog.ts";
+import { filterQdiv0Models } from "./model-filter.ts";
 import { SNAPSHOT_CREDITS, SNAPSHOT_MODELS } from "./snapshot.ts";
 import { sanitizeQdiv0Payload } from "./sanitizer.ts";
 import {
@@ -107,8 +108,10 @@ export interface CreateQdiv0ProviderOptions {
 }
 
 export function getSnapshotModels(): Qdiv0PiModel[] {
-	return SNAPSHOT_MODELS.filter((m) => isAllowedTier(m.id) && isChatModel(m)).map((m) =>
-		mapToPiModel(m, SNAPSHOT_CREDITS.get(m.id)),
+	return filterQdiv0Models(
+		SNAPSHOT_MODELS.filter((m) => isAllowedTier(m.id) && isChatModel(m)).map((m) =>
+			mapToPiModel(m, SNAPSHOT_CREDITS.get(m.id)),
+		),
 	);
 }
 
@@ -481,9 +484,10 @@ export async function createQdiv0Provider(
 			});
 			context.signal.throwIfAborted();
 			if (result.source !== "live") return;
+			const visibleModels = filterQdiv0Models(result.models);
 			await context.publish({
 				update: () => {
-					currentModels = result.models;
+					currentModels = visibleModels;
 				},
 			});
 		},
