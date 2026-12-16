@@ -21,6 +21,7 @@ import {
 	QDIV0_API_KEY_ENV,
 	createQdiv0Provider,
 	getSnapshotModels,
+	qdiv0SnapshotModelIds,
 	type Qdiv0Provider,
 } from "./provider.ts";
 
@@ -60,7 +61,7 @@ export default async function qdiv0ProviderExtension(
 		const opts = { fetchImpl: deps.fetchImpl, accountId };
 		registerAccountsCommands(commandPi, opts);
 		registerModelsCommands(commandPi, opts);
-		registerModelFilterCommands(commandPi);
+		registerModelFilterCommands(commandPi, { listModelIds: qdiv0SnapshotModelIds });
 		registerServingCommands(commandPi, opts);
 		registerBillingCommands(commandPi, opts);
 		registerInstanceReadCommands(commandPi, opts);

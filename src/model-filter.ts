@@ -10,6 +10,14 @@ const COMMAND_NAME = "qdiv0:model-filter";
 const USAGE =
 	"Usage: /qdiv0:model-filter [hide <pattern>... | show <pattern>... | only <pattern>... | all | clear]";
 const APPLY_NOTE = "Changes apply the next time the model picker opens or after /reload.";
+const SUBCOMMAND_HINT =
+	"Subcommands: hide <pattern>... | show <pattern>... | only <pattern>... | all | clear. Run it with no arguments in Pi to pick models from a menu.";
+
+/** Menu entry that closes the interactive menu. */
+export const MODEL_FILTER_MENU_DONE = "Done" as const;
+/** Menu entry that clears both lists so every qdiv0 model is listed. */
+export const MODEL_FILTER_MENU_SHOW_ALL = "Show all models" as const;
+const MENU_TITLE = "qdiv0 models: pick one to hide or show it";
 
 export interface Qdiv0ModelFilterConfig {
 	visibleModels: string[];
@@ -177,6 +185,7 @@ function statusText(read: Qdiv0ModelFilterRead): Qdiv0ModelFilterResultText {
 	if (read.status === "invalid" || read.status === "unreadable") {
 		const problem = read.status === "invalid" ? "is not valid JSON" : "could not be read";
 		lines.push(`Warning: the filter file ${problem}; all qdiv0 models are listed.`);
+		lines.push(SUBCOMMAND_HINT);
 		return { text: lines.join("\n"), level: "warning" };
 	}
 	lines.push(
@@ -184,6 +193,7 @@ function statusText(read: Qdiv0ModelFilterRead): Qdiv0ModelFilterResultText {
 			? "Effective: all qdiv0 models are listed."
 			: `Effective: ${active} filter${active === 1 ? "" : "s"} active (${config.visibleModels.length} visible, ${config.hiddenModels.length} hidden).`,
 	);
+	lines.push(SUBCOMMAND_HINT);
 	return { text: lines.join("\n"), level: "info" };
 }
 
@@ -236,21 +246,162 @@ export function qdiv0ModelFilterResult(args: string): Qdiv0ModelFilterResultText
 	return { text: `${summary} ${APPLY_NOTE}\n${statusText({ ...read, config: next, status: "ok" }).text}`, level: "info" };
 }
 
-export function registerModelFilterCommands(pi: {
-	registerCommand(
-		name: string,
-		options: {
-			description: string;
-			handler: (
-				args: string,
-				ctx: { ui: { notify(message: string, type?: "info" | "warning" | "error"): void } },
-			) => Promise<void>;
-		},
-	): void;
-}): void {
+export interface ModelFilterMenuEntry {
+	id: string;
+	label: string;
+	/** Only `visible` and `hidden` entries change on a toggle; other states name their filter. */
+	state: "visible" | "hidden" | "hidden-by-pattern" | "hidden-by-visible-list";
+	pattern?: string;
+}
+
+/** The ids the menu offers: `modelIds` first, then hidden entries not already listed. */
+export function modelFilterMenuIds(
+	modelIds: readonly string[],
+	config: Qdiv0ModelFilterConfig,
+): string[] {
+	return dedupe([...modelIds, ...config.hiddenModels]);
+}
+
+function exactHiddenIndex(config: Qdiv0ModelFilterConfig, id: string): number {
+	const key = id.toLowerCase();
+	return config.hiddenModels.findIndex((pattern) => pattern.toLowerCase() === key);
+}
+
+/** One labelled entry per id, showing its effective state under `config`. */
+export function modelFilterMenuEntries(
+	ids: readonly string[],
+	config: Qdiv0ModelFilterConfig,
+): ModelFilterMenuEntry[] {
+	return ids.map((id) => {
+		if (exactHiddenIndex(config, id) >= 0) return { id, label: `[hidden] ${id}`, state: "hidden" };
+		const pattern = config.hiddenModels.find((candidate) => matchesModelPattern(id, candidate));
+		if (pattern !== undefined) {
+			return { id, label: `[hidden by ${pattern}] ${id}`, state: "hidden-by-pattern", pattern };
+		}
+		if (config.visibleModels.length > 0 && !matchesAny(id, config.visibleModels)) {
+			return { id, label: `[hidden by visibleModels] ${id}`, state: "hidden-by-visible-list" };
+		}
+		return { id, label: `[visible] ${id}`, state: "visible" };
+	});
+}
+
+/** Adds `id` to hiddenModels, or removes it when it is already there (case-insensitive). */
+export function toggleHiddenModel(config: Qdiv0ModelFilterConfig, id: string): Qdiv0ModelFilterConfig {
+	const index = exactHiddenIndex(config, id);
+	const hiddenModels =
+		index >= 0
+			? config.hiddenModels.filter((_, position) => position !== index)
+			: [...config.hiddenModels, id];
+	return { visibleModels: [...config.visibleModels], hiddenModels };
+}
+
+/** The config that lists every qdiv0 model again. */
+export function showAllModels(): Qdiv0ModelFilterConfig {
+	return emptyConfig();
+}
+
+interface ModelFilterCommandContext {
+	hasUI?: boolean;
+	ui: {
+		notify(message: string, type?: "info" | "warning" | "error"): void;
+		select?(title: string, options: string[]): Promise<string | undefined>;
+	};
+	/** Pi's model registry; only an optional `getAll()` is read, defensively. */
+	modelRegistry?: object;
+}
+
+export interface ModelFilterCommandOptions {
+	/** The qdiv0 model ids to offer, before the user's filter is applied. */
+	listModelIds?: () => readonly string[];
+}
+
+function liveRegistryIds(ctx: ModelFilterCommandContext): string[] {
+	try {
+		const registry = ctx.modelRegistry as
+			| { getAll?: () => ReadonlyArray<{ provider?: unknown; id?: unknown }> }
+			| undefined;
+		const models = typeof registry?.getAll === "function" ? registry.getAll() : [];
+		if (!Array.isArray(models)) return [];
+		return models
+			.filter((model) => model.provider === "qdiv0" && typeof model.id === "string")
+			.map((model) => model.id as string);
+	} catch {
+		return [];
+	}
+}
+
+/** Shows the menu until the user picks Done or dismisses it; saves after every change. */
+async function runModelFilterMenu(
+	ctx: ModelFilterCommandContext,
+	select: (title: string, options: string[]) => Promise<string | undefined>,
+	listModelIds: () => readonly string[],
+): Promise<void> {
+	let read = readModelFilterConfig();
+	if (read.status === "invalid" || read.status === "unreadable") {
+		const result = statusText(read);
+		ctx.ui.notify(`${result.text}\nFix or delete the file before using the menu.`, "warning");
+		return;
+	}
+	const modelIds = dedupe([...listModelIds(), ...liveRegistryIds(ctx)]);
+	let changed = false;
+	for (;;) {
+		const entries = modelFilterMenuEntries(modelFilterMenuIds(modelIds, read.config), read.config);
+		const choice = await select(MENU_TITLE, [
+			MODEL_FILTER_MENU_DONE,
+			MODEL_FILTER_MENU_SHOW_ALL,
+			...entries.map((entry) => entry.label),
+		]);
+		if (choice === undefined || choice === MODEL_FILTER_MENU_DONE) break;
+		let next: Qdiv0ModelFilterConfig | undefined;
+		if (choice === MODEL_FILTER_MENU_SHOW_ALL) {
+			next = showAllModels();
+		} else {
+			const entry = entries.find((candidate) => candidate.label === choice);
+			if (!entry) continue;
+			if (entry.state === "hidden-by-pattern") {
+				ctx.ui.notify(
+					`${entry.id} is hidden by the pattern ${entry.pattern}. Remove it with /qdiv0:model-filter show ${entry.pattern} or pick ${MODEL_FILTER_MENU_SHOW_ALL}.`,
+					"warning",
+				);
+				continue;
+			}
+			if (entry.state === "hidden-by-visible-list") {
+				ctx.ui.notify(
+					`${entry.id} is outside visibleModels (${listText(read.config.visibleModels)}). Change it with /qdiv0:model-filter only <pattern>... or pick ${MODEL_FILTER_MENU_SHOW_ALL}.`,
+					"warning",
+				);
+				continue;
+			}
+			next = toggleHiddenModel(read.config, entry.id);
+		}
+		saveModelFilterConfig(read.path, next);
+		read = { ...read, config: next, status: "ok" };
+		changed = true;
+	}
+	const result = statusText(read);
+	ctx.ui.notify(changed ? `${APPLY_NOTE}\n${result.text}` : result.text, result.level);
+}
+
+export function registerModelFilterCommands(
+	pi: {
+		registerCommand(
+			name: string,
+			options: {
+				description: string;
+				handler: (args: string, ctx: ModelFilterCommandContext) => Promise<void>;
+			},
+		): void;
+	},
+	options: ModelFilterCommandOptions = {},
+): void {
 	pi.registerCommand(COMMAND_NAME, {
-		description: "Choose which qdiv0 models Pi lists (hide, show, only, all)",
+		description: "Choose which qdiv0 models Pi lists: menu with no arguments, or hide, show, only, all",
 		handler: async (args, ctx) => {
+			const select = ctx.ui.select?.bind(ctx.ui);
+			if (args.trim().length === 0 && ctx.hasUI === true && select) {
+				await runModelFilterMenu(ctx, select, options.listModelIds ?? (() => []));
+				return;
+			}
 			const result = qdiv0ModelFilterResult(args);
 			ctx.ui.notify(result.text, result.level);
 		},

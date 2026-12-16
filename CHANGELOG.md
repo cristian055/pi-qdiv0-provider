@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-17
+
+### Added
+
+- `/qdiv0:model-filter` with no arguments in an interactive Pi session opens a menu. It lists the qdiv0 models (the bundled snapshot, the live catalog models Pi already knows, and every id in `hiddenModels`) with their state, such as `[visible] deepseek-ai/DeepSeek-V4-Flash` or `[hidden] moonshotai/Kimi-K2`. Picking a model hides or shows that exact id and saves `qdiv0.json` at once; `Show all models` clears both lists; `Done` closes the menu and shows the effective state. A model hidden by a wildcard pattern or left out by `visibleModels` is labelled with that filter and is not changed by a pick. An invalid filter file is reported and the menu does not open.
+
+### Changed
+
+- The `/qdiv0:model-filter` status text now ends with a line that lists the subcommands. Subcommands, and the status text in non-interactive runs, work as before.
+
 ## [0.15.0] - 2026-12-16
 
 ### Added
