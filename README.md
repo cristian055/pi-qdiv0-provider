@@ -61,7 +61,7 @@ Everything except `/qdiv0:credits`, `/qdiv0:pricing`, `qdiv0_web_search` and cha
 | `/qdiv0:accounts` | `qdiv0_accounts` | List accounts. |
 | `/qdiv0:account-use <id>` | - | Select the account sent as `X-Account-Id` (in memory only). |
 | `/qdiv0:models` | `qdiv0_models` | Fixed model catalog. |
-| `/qdiv0:model-filter [hide\|show\|only <pattern>...\|all]` | - | Choose which qdiv0 models Pi lists; no key needed. See [Choosing which models Pi lists](#choosing-which-models-pi-lists). |
+| `/qdiv0:model-filter [hide\|show\|only <pattern>...\|all]` | - | Choose which qdiv0 models Pi lists; with no arguments in Pi it opens a menu. No key needed. See [Choosing which models Pi lists](#choosing-which-models-pi-lists). |
 | `/qdiv0:serving` | `qdiv0_serving` | List serving endpoints. |
 | `/qdiv0:serving-create` | `qdiv0_serving_create` | Create a serving endpoint (confirmed). |
 | `/qdiv0:balance` | `qdiv0_balance` | Billing balance. |
@@ -223,7 +223,7 @@ The plugin lists every included model by default. To list fewer, save a filter i
 
 | Command | Effect |
 | --- | --- |
-| `/qdiv0:model-filter` | Show the file path, both lists and the effective state (invalid JSON is reported as a warning). |
+| `/qdiv0:model-filter` | In an interactive Pi session: open a menu of qdiv0 models with their state (`[visible]`, `[hidden]`, or `[hidden by <pattern>]`). Pick a model to hide or show it (saved at once), `Show all models` to clear both lists, or `Done` to close. Without a UI: show the file path, both lists, the effective state and the subcommands (invalid JSON is reported as a warning). |
 | `/qdiv0:model-filter hide <pattern>...` | Add patterns to `hiddenModels`. |
 | `/qdiv0:model-filter show <pattern>...` | Remove those exact patterns from `hiddenModels`. |
 | `/qdiv0:model-filter only <pattern>...` | Replace `visibleModels` with these patterns. |

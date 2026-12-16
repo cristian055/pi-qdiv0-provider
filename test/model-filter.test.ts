@@ -7,12 +7,23 @@ import qdiv0Extension from "../src/index.ts";
 import {
 	MODEL_FILTER_FILE,
 	applyModelFilter,
+	MODEL_FILTER_MENU_DONE,
+	MODEL_FILTER_MENU_SHOW_ALL,
 	matchesModelPattern,
+	modelFilterMenuEntries,
+	modelFilterMenuIds,
 	parseModelFilterConfig,
+	showAllModels,
+	toggleHiddenModel,
 	readModelFilterConfig,
 	registerModelFilterCommands,
 } from "../src/model-filter.ts";
-import { QDIV0_API_KEY_ENV, createQdiv0Provider, getSnapshotModels } from "../src/provider.ts";
+import {
+	QDIV0_API_KEY_ENV,
+	createQdiv0Provider,
+	getSnapshotModels,
+	qdiv0SnapshotModelIds,
+} from "../src/provider.ts";
 
 const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
 const originalApiKey = process.env[QDIV0_API_KEY_ENV];
@@ -330,5 +341,191 @@ describe("/qdiv0:model-filter", () => {
 		const [notice] = await loadCommand().run("hide kimi*");
 		assert.equal(notice?.type, "warning");
 		assert.equal(readConfigFile(), "{ nope");
+	});
+});
+
+type MenuCall = { title: string; options: string[] };
+
+function loadInteractive(
+	listModelIds: () => readonly string[],
+	answers: (string | undefined)[],
+	registryModels?: { provider: string; id: string }[],
+): { run(args?: string): Promise<{ notices: Notice[]; menus: MenuCall[] }> } {
+	let handler: ((args: string, ctx: never) => Promise<void>) | undefined;
+	registerModelFilterCommands(
+		{
+			registerCommand(_name, options) {
+				handler = options.handler as never;
+			},
+		},
+		{ listModelIds },
+	);
+	return {
+		async run(args = "") {
+			const notices: Notice[] = [];
+			const menus: MenuCall[] = [];
+			if (!handler) throw new Error("qdiv0:model-filter was not registered");
+			await handler(args, {
+				hasUI: true,
+				modelRegistry: registryModels ? { getAll: () => registryModels } : undefined,
+				ui: {
+					notify: (message: string, type?: string) => notices.push({ message, type }),
+					select: async (title: string, options: string[]) => {
+						menus.push({ title, options });
+						return answers.shift();
+					},
+				},
+			} as never);
+			return { notices, menus };
+		},
+	};
+}
+
+describe("model filter menu helpers", () => {
+	it("offers the listed ids plus hidden ids that are not listed, without duplicates", () => {
+		assert.deepEqual(
+			modelFilterMenuIds(["a/x", "b/y", "A/X"], { visibleModels: [], hiddenModels: ["c/z", "b/y"] }),
+			["a/x", "b/y", "c/z"],
+		);
+	});
+
+	it("labels each id with its effective state", () => {
+		const entries = modelFilterMenuEntries(["a/x", "b/y", "c/glm"], {
+			visibleModels: [],
+			hiddenModels: ["b/y", "*glm*"],
+		});
+		assert.deepEqual(
+			entries.map((e) => e.label),
+			["[visible] a/x", "[hidden] b/y", "[hidden by *glm*] c/glm"],
+		);
+		assert.deepEqual(
+			entries.map((e) => e.id),
+			["a/x", "b/y", "c/glm"],
+		);
+	});
+
+	it("labels ids outside a non-empty visibleModels list as hidden by the visible list", () => {
+		const [entry] = modelFilterMenuEntries(["a/x"], { visibleModels: ["*qwen*"], hiddenModels: [] });
+		assert.equal(entry?.label, "[hidden by visibleModels] a/x");
+	});
+
+	it("toggles one exact id in hiddenModels", () => {
+		const base = { visibleModels: ["*"], hiddenModels: ["kimi*"] };
+		const hidden = toggleHiddenModel(base, "deepseek/v4");
+		assert.deepEqual(hidden, { visibleModels: ["*"], hiddenModels: ["kimi*", "deepseek/v4"] });
+		assert.deepEqual(toggleHiddenModel(hidden, "DeepSeek/V4"), base);
+		assert.deepEqual(base.hiddenModels, ["kimi*"]);
+	});
+
+	it("show all clears both lists", () => {
+		assert.deepEqual(showAllModels(), { visibleModels: [], hiddenModels: [] });
+	});
+
+	it("lists snapshot model ids without applying the user filter", () => {
+		writeConfig({ hiddenModels: ["*"] });
+		const ids = qdiv0SnapshotModelIds();
+		assert.ok(ids.length > 0);
+		assert.equal(getSnapshotModels().length, 0);
+	});
+});
+
+describe("/qdiv0:model-filter interactive menu", () => {
+	it("hides and un-hides a model, saving after each toggle, then reports on Done", async () => {
+		const ids = () => ["moonshotai/Kimi-K2", "deepseek-ai/DeepSeek-V4-Flash"];
+		const command = loadInteractive(ids, [
+			"[visible] moonshotai/Kimi-K2",
+			"[hidden] moonshotai/Kimi-K2",
+			"[visible] deepseek-ai/DeepSeek-V4-Flash",
+			MODEL_FILTER_MENU_DONE,
+		]);
+		const { notices, menus } = await command.run();
+		assert.equal(menus.length, 4);
+		assert.deepEqual(menus[0]!.options, [
+			MODEL_FILTER_MENU_DONE,
+			MODEL_FILTER_MENU_SHOW_ALL,
+			"[visible] moonshotai/Kimi-K2",
+			"[visible] deepseek-ai/DeepSeek-V4-Flash",
+		]);
+		assert.deepEqual(menus[1]!.options.slice(2), [
+			"[hidden] moonshotai/Kimi-K2",
+			"[visible] deepseek-ai/DeepSeek-V4-Flash",
+		]);
+		assert.deepEqual(menus[2]!.options.slice(2), [
+			"[visible] moonshotai/Kimi-K2",
+			"[visible] deepseek-ai/DeepSeek-V4-Flash",
+		]);
+		assert.deepEqual(JSON.parse(readConfigFile()), {
+			visibleModels: [],
+			hiddenModels: ["deepseek-ai/DeepSeek-V4-Flash"],
+		});
+		assert.equal(notices.length, 1);
+		assert.equal(notices[0]!.type, "info");
+		assert.match(notices[0]!.message, /hiddenModels: deepseek-ai\/DeepSeek-V4-Flash/);
+		assert.match(notices[0]!.message, /1 filter active/);
+	});
+
+	it("offers a hidden id that is not in the model list so it can be un-hidden", async () => {
+		writeConfig({ hiddenModels: ["old/model"] });
+		const command = loadInteractive(() => ["a/x"], ["[hidden] old/model", MODEL_FILTER_MENU_DONE]);
+		const { menus } = await command.run();
+		assert.ok(menus[0]!.options.includes("[hidden] old/model"));
+		assert.deepEqual(JSON.parse(readConfigFile()).hiddenModels, []);
+	});
+
+	it("adds qdiv0 models from the live registry and ignores other providers", async () => {
+		const command = loadInteractive(() => ["a/x"], [undefined], [
+			{ provider: "qdiv0", id: "live/model" },
+			{ provider: "openai", id: "gpt-x" },
+		]);
+		const { menus } = await command.run();
+		assert.deepEqual(menus[0]!.options.slice(2), ["[visible] a/x", "[visible] live/model"]);
+	});
+
+	it("Show all models clears the file and shows the menu again", async () => {
+		writeConfig({ visibleModels: ["*qwen*"], hiddenModels: ["a/x"] });
+		const command = loadInteractive(() => ["a/x"], [MODEL_FILTER_MENU_SHOW_ALL, MODEL_FILTER_MENU_DONE]);
+		const { menus, notices } = await command.run();
+		assert.equal(menus.length, 2);
+		assert.deepEqual(menus[1]!.options.slice(2), ["[visible] a/x"]);
+		assert.deepEqual(JSON.parse(readConfigFile()), { visibleModels: [], hiddenModels: [] });
+		assert.match(notices[0]!.message, /all qdiv0 models are listed/);
+	});
+
+	it("explains a model hidden by a pattern and writes nothing when it is picked", async () => {
+		writeConfig({ hiddenModels: ["*glm*"] });
+		const before = readConfigFile();
+		const command = loadInteractive(() => ["z/glm-5"], ["[hidden by *glm*] z/glm-5", MODEL_FILTER_MENU_DONE]);
+		const { notices, menus } = await command.run();
+		assert.equal(menus.length, 2);
+		assert.equal(readConfigFile(), before);
+		assert.equal(notices[0]!.type, "warning");
+		assert.match(notices[0]!.message, /\*glm\*/);
+	});
+
+	it("closes without writing when the menu is dismissed", async () => {
+		const { notices } = await loadInteractive(() => ["a/x"], [undefined]).run();
+		assert.ok(!existsSync(configPath()));
+		assert.equal(notices.length, 1);
+		assert.match(notices[0]!.message, /all qdiv0 models are listed/);
+	});
+
+	it("does not open the menu over an invalid filter file", async () => {
+		writeConfig("{ nope");
+		const { notices, menus } = await loadInteractive(() => ["a/x"], ["[visible] a/x"]).run();
+		assert.equal(menus.length, 0);
+		assert.equal(notices[0]!.type, "warning");
+		assert.equal(readConfigFile(), "{ nope");
+	});
+
+	it("keeps subcommands working in an interactive session without opening the menu", async () => {
+		const { notices, menus } = await loadInteractive(() => ["a/x"], []).run("hide kimi*");
+		assert.equal(menus.length, 0);
+		assert.deepEqual(JSON.parse(readConfigFile()).hiddenModels, ["kimi*"]);
+		assert.match(notices[0]!.message, /Hidden: kimi\*/);
+	});
+
+	it("prints the status with a subcommand hint when there is no UI", async () => {
+		const [notice] = await loadCommand().run("");
+		assert.match(notice!.message, /Subcommands: hide <pattern>\.\.\. \| show <pattern>\.\.\. \| only <pattern>\.\.\. \| all \| clear/);
 	});
 });

@@ -107,6 +107,11 @@ export interface CreateQdiv0ProviderOptions {
 	readStoredCredential?: StoredCredentialReader;
 }
 
+/** The snapshot's chat model ids before the user's model filter is applied. */
+export function qdiv0SnapshotModelIds(): string[] {
+	return SNAPSHOT_MODELS.filter((m) => isAllowedTier(m.id) && isChatModel(m)).map((m) => m.id);
+}
+
 export function getSnapshotModels(): Qdiv0PiModel[] {
 	return filterQdiv0Models(
 		SNAPSHOT_MODELS.filter((m) => isAllowedTier(m.id) && isChatModel(m)).map((m) =>
