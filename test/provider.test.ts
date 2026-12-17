@@ -1901,6 +1901,79 @@ describe("qdiv0 provider", () => {
 		assert.equal(message.usage.input, 100, "cached tokens are not double-counted as input");
 		assert.equal(message.usage.output, 5);
 	});
+
+	it("forwards maxTokens 65536 and reasoning_effort xhigh for Qwen 4 models through the real pi-ai request path and keeps other models at 16384", async () => {
+		const requestBodies: Array<Record<string, unknown>> = [];
+		const chunks = [
+			{
+				id: "chatcmpl-caps",
+				object: "chat.completion.chunk",
+				created: 1,
+				model: "unlimited:qwen/qwen4-35b",
+				choices: [{ index: 0, delta: { role: "assistant", content: "hi" }, finish_reason: null }],
+			},
+			{
+				id: "chatcmpl-caps",
+				object: "chat.completion.chunk",
+				created: 1,
+				model: "unlimited:qwen/qwen4-35b",
+				choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+			},
+		];
+		const sse = `${chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("")}data: [DONE]\n\n`;
+		const fetchImpl = (async (_input: string | URL | Request, init?: RequestInit) => {
+			requestBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+			return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } });
+		}) as typeof fetch;
+
+		const completions = await import("@earendil-works/pi-ai/api/openai-completions");
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: completions.stream as (m: unknown, c: unknown, o?: unknown) => unknown,
+				streamSimple: completions.streamSimple as (m: unknown, c: unknown, o?: unknown) => unknown,
+			}),
+		});
+		if (!provider.getCatalogModels) {
+			throw new Error("the provider must expose the unfiltered catalog");
+		}
+		const catalog = provider.getCatalogModels();
+		const modelOf = (id: string) => {
+			const model = catalog.find((candidate) => candidate.id === id);
+			if (model === undefined) throw new Error(`${id} missing from the provider catalog`);
+			return model;
+		};
+		const send = async (id: string, reasoning: string) => {
+			const events = provider.streamSimple(
+				modelOf(id),
+				{ messages: [{ role: "user", content: "hello", timestamp: 1 }] },
+				{ apiKey: "tk_test", fetch: fetchImpl, reasoning },
+			) as { result(): Promise<{ stopReason: string; errorMessage?: string }> };
+			const message = await events.result();
+			assert.equal(message.stopReason, "stop", `${id} ${reasoning}: ${message.errorMessage}`);
+			const body = requestBodies.at(-1);
+			if (body === undefined) throw new Error(`${id}: no request body captured`);
+			assert.equal(body.model, id);
+			return { body, maxTokens: body.max_tokens ?? body.max_completion_tokens };
+		};
+
+		for (const id of ["unlimited:qwen/qwen4-35b", "unlimited:qwen/qwen4-35b-pi"]) {
+			const { body, maxTokens } = await send(id, "xhigh");
+			assert.equal(maxTokens, 65536, `${id} must send maxTokens 65536`);
+			assert.equal(body.reasoning_effort, "xhigh", `${id} must send reasoning_effort xhigh`);
+		}
+
+		const qwen36 = await send("unlimited:qwen/qwen3.6-35b", "medium");
+		assert.equal(qwen36.maxTokens, 16384, "non-Qwen4 models keep maxTokens 16384");
+		assert.equal(qwen36.body.reasoning_effort, "high", "non-Qwen4 unlimited models keep the previous medium -> high mapping");
+
+		const qwen36Xhigh = await send("unlimited:qwen/qwen3.6-35b", "xhigh");
+		assert.equal(qwen36Xhigh.maxTokens, 16384);
+		assert.equal(qwen36Xhigh.body.reasoning_effort, "xhigh", "all unlimited models expose the new xhigh mapping");
+
+		const subscription = await send("subscription:z.ai/glm-5.3-flash", "xhigh");
+		assert.equal(subscription.maxTokens, 16384, "subscription models keep maxTokens 16384");
+		assert.equal(subscription.body.reasoning_effort, "high", "a model without xhigh mapped keeps the previous clamped high effort");
+	});
 });
 
 describe("resolveOpenAICompletionsApiFrom", () => {

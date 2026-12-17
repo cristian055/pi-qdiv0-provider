@@ -11,6 +11,7 @@ import {
 	loadCatalog,
 	mapToPiModel,
 } from "../src/catalog.ts";
+import { SNAPSHOT_MODELS } from "../src/snapshot.ts";
 
 function jsonResponse(body: unknown, status = 200): Response {
 	return new Response(JSON.stringify(body), {
@@ -174,11 +175,15 @@ describe("qdiv0 catalog", () => {
 		const result = await loadCatalog({ apiKey: "test-key-redacted", fetch: mockFetch });
 		assert.equal(result.source, "live");
 		const glm = result.models.find((m) => m.id === "subscription:z.ai/glm-5.3-flash");
-		assert.ok(glm);
+		if (glm === undefined) {
+			throw new Error("glm-5.3-flash missing from live catalog");
+		}
 		assert.deepEqual(glm.cost, { input: 110, output: 440, cacheRead: 22, cacheWrite: 0 });
 
 		const unknown = result.models.find((m) => m.id === "subscription:unknown/new-model");
-		assert.ok(unknown);
+		if (unknown === undefined) {
+			throw new Error("unknown model missing from live catalog");
+		}
 		assert.deepEqual(unknown.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
 	});
 
@@ -204,7 +209,7 @@ describe("qdiv0 catalog", () => {
 			low: "low",
 			medium: "high",
 			high: "high",
-			xhigh: "high",
+			xhigh: "xhigh",
 		});
 	});
 
@@ -257,7 +262,7 @@ describe("qdiv0 catalog", () => {
 			low: "low",
 			medium: "high",
 			high: "high",
-			xhigh: "high",
+			xhigh: "xhigh",
 		});
 
 		const subscription = mapToPiModel({
@@ -265,6 +270,76 @@ describe("qdiv0 catalog", () => {
 			capabilities: ["completion"],
 		});
 		assert.equal(subscription.thinkingLevelMap, undefined);
+	});
+
+	it("exposes xhigh for unlimited: models, including Qwen 4 LoRA variants, and keeps every other level mapping", () => {
+		for (const id of ["unlimited:qwen/qwen4-35b", "unlimited:qwen/qwen4-35b-pi"]) {
+			const model = mapToPiModel({ id, capabilities: ["completion", "tools", "vision"] });
+			assert.equal(model.thinkingLevelMap?.xhigh, "xhigh", `${id} xhigh`);
+			assert.deepEqual(model.thinkingLevelMap, {
+				off: "none",
+				minimal: "low",
+				low: "low",
+				medium: "high",
+				high: "high",
+				xhigh: "xhigh",
+			}, `${id} thinking level map`);
+		}
+	});
+
+	it("sets maxTokens 65536 for the Qwen 4 family and keeps 16384 for every other model", () => {
+		for (const id of ["unlimited:qwen/qwen4-35b", "unlimited:qwen/qwen4-35b-pi"]) {
+			const model = mapToPiModel({ id, capabilities: ["completion", "tools", "vision"] });
+			assert.equal(model.maxTokens, 65536, `${id} maxTokens`);
+		}
+
+		for (const id of ["unlimited:qwen/qwen3.6-35b", "subscription:z.ai/glm-5.3-flash"]) {
+			const model = mapToPiModel({ id, capabilities: ["completion", "tools", "vision"] });
+			assert.equal(model.maxTokens, DEFAULT_MAX_TOKENS, `${id} maxTokens`);
+			assert.equal(model.maxTokens, 16384, `${id} maxTokens default`);
+		}
+	});
+
+	it("includes the named Qwen 4 LoRA variants in the snapshot with their display names and zero cost", async () => {
+		const variants = [
+			["unlimited:qwen/qwen4-35b-pi", "Qwen4 35B-A3B Pi"],
+			["unlimited:qwen/qwen4-35b-hermes", "Qwen4 35B-A3B Hermes"],
+			["unlimited:qwen/qwen4-35b-opencode", "Qwen4 35B-A3B OpenCode"],
+		] as const;
+
+		for (const [id, name] of variants) {
+			const entry = SNAPSHOT_MODELS.find((model) => model.id === id);
+			if (entry === undefined) {
+				throw new Error(`${id} missing from SNAPSHOT_MODELS`);
+			}
+			assert.equal(entry.object, "model", `${id} object`);
+			assert.equal(entry.created, 0, `${id} created`);
+			assert.equal(entry.owned_by, "valendra", `${id} owned_by`);
+			assert.equal(entry.context_length, 262144, `${id} context_length`);
+			assert.deepEqual(entry.capabilities, ["completion", "tools", "vision"], `${id} capabilities`);
+			assert.equal(SNAPSHOT_CREDITS.get(id)?.name, name, `${id} display name`);
+		}
+
+		const offline = await loadCatalog({
+			apiKey: "test-key-redacted",
+			fetch: async () => {
+				throw new Error("network down");
+			},
+		});
+		assert.equal(offline.source, "snapshot");
+		for (const [id, name] of variants) {
+			const model = offline.models.find((candidate) => candidate.id === id);
+			if (model === undefined) {
+				throw new Error(`${id} missing from snapshot catalog`);
+			}
+			assert.equal(model.name, name, `${id} name`);
+			assert.deepEqual(model.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, `${id} cost`);
+			assert.equal(model.contextWindow, 262144, `${id} context window`);
+			assert.deepEqual(model.input, ["text", "image"], `${id} input`);
+			assert.equal(model.maxTokens, 65536, `${id} maxTokens`);
+			assert.equal(model.thinkingLevelMap?.xhigh, "xhigh", `${id} xhigh`);
+		}
+		assert.equal(SNAPSHOT_MODELS.some((model) => model.id === "unlimited:qwen/qwen4-35b-cyber"), false, "cyber stays live-only");
 	});
 
 	it("sets tier label and rank: unlimited: models rank 0 ahead of subscription: rank 1", () => {

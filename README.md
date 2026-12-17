@@ -200,7 +200,7 @@ Other options: `--name <n>`, `--serving-name <n>`, `--serverless`, `--idle-timeo
 
 ## Tiers & Model Filtering
 
-- **Included:** `unlimited:` and `subscription:` chat models (models with `completion` capability). Note: `qdiv0` `unlimited:` models reject `reasoning_effort` `"medium"` / `"minimal"`, so the plugin maps Pi thinking levels to accepted values (`none`, `low`, `high`).
+- **Included:** `unlimited:` and `subscription:` chat models (models with `completion` capability). Note: `qdiv0` `unlimited:` models accept `reasoning_effort` values `none`, `low`, `medium`, `high` and `xhigh`; `minimal` and `max` remain rejected. The plugin maps Pi thinking levels to accepted values (`off` → `none`, `minimal` → `low`, `low` → `low`, `medium` → `high`, `high` → `high`, `xhigh` → `xhigh`), so Pi's `xhigh` thinking level is now exposed. Qwen 4 family models (`unlimited:qwen/qwen4-35b` and every `unlimited:qwen/qwen4-35b-*` variant) have an output cap (`maxTokens`) of 65536; every other model keeps 16384.
 - **Excluded:** `public:` models and non-chat models (e.g., embeddings, audio transcription, decision models).
 
 ### Choosing which models Pi lists
@@ -283,7 +283,7 @@ A bundled snapshot of usable chat models and credit prices is available synchron
 
 A successful live refresh publishes the live catalog so Pi saves it, and the next startup restores that saved catalog before any network request. A live model that is missing from the bundled snapshot is therefore listed at session start, and `getModels` keeps applying the `qdiv0.json` model filter to the restored or live list. The saved copy is always the unfiltered catalog, so changing or clearing the filter never removes models from it.
 
-The snapshot mirrors the captured live catalog: `unlimited:qwen/qwen-3.8-27b`, `unlimited:qwen/qwen3.6-35b`, `unlimited:qwen/qwen4-35b`, `unlimited:fusion`, plus the `subscription:` chat models including `gpt-6.1-sol`/`terra`/`astra`/`luna`, `gpt-6.2-sol`/`astra`, `kimi-k3`/`k3.1-pro`, GLM 5.3 / 5.3 Flash, DeepSeek V4/V4.1 variants, `ergo-1.0`, and `inkling-2-small`. All four `unlimited:` entries report the `vision` capability, matching live `/v1/models`; `qwen-3.8-27b`, `qwen4-35b`, and `fusion` carry `context_length: 262144`, while `qwen3.6-35b` has `context_length: 256000`.
+The snapshot mirrors the captured live catalog: `unlimited:qwen/qwen-3.8-27b`, `unlimited:qwen/qwen3.6-35b`, `unlimited:qwen/qwen4-35b`, the Qwen 4 LoRA harness variants `unlimited:qwen/qwen4-35b-pi` (`Qwen4 35B-A3B Pi`), `unlimited:qwen/qwen4-35b-hermes` (`Qwen4 35B-A3B Hermes`) and `unlimited:qwen/qwen4-35b-opencode` (`Qwen4 35B-A3B OpenCode`), `unlimited:fusion`, plus the `subscription:` chat models including `gpt-6.1-sol`/`terra`/`astra`/`luna`, `gpt-6.2-sol`/`astra`, `kimi-k3`/`k3.1-pro`, GLM 5.3 / 5.3 Flash, DeepSeek V4/V4.1 variants, `ergo-1.0`, and `inkling-2-small`. All seven `unlimited:` entries report the `vision` capability, matching live `/v1/models`; `qwen-3.8-27b`, `qwen4-35b` and its three named variants, and `fusion` carry `context_length: 262144`, while `qwen3.6-35b` has `context_length: 256000`. The `qwen4-35b-cyber` variant has no entry in the credits list yet, so it stays live-only.
 
 ## Contributing
 
