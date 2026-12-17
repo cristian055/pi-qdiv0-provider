@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.16.3] - 2026-12-17
+
+### Changed
+
+- `qdiv0_read_document` without a `prompt` (or with a blank one) no longer asks the model to summarize. It sends an exact-reading instruction and returns a structural map: sheets or pages, column headers and row counts where visible, with the first rows of each sheet or page quoted verbatim, never rounded or paraphrased. The backlog B4 spike measured 0 of 5 exact cell values with the old summary default. A caller that wants a summary asks for one in `prompt`; a caller's `prompt` is still sent unchanged and the answer is returned unchanged.
+- The tool description, the `prompt` parameter description, the prompt guidelines and the README now tell agents to pass their exact question and describe the no-prompt structural map.
+
+### Fixed
+
+- When the gateway reports that a document does not fit the model's context window (`context_length_exceeded`, as a top-level or nested `code`, or a context-window message), `qdiv0_read_document` now says the document does not fit, suggests splitting the file or asking a narrower question, and names the paid 1M-context model `subscription:z.ai/glm-5.3-flash` with its AI-credit cost, instead of the generic HTTP 400 message.
+
 ## [0.16.2] - 2026-12-17
 
 ### Added
