@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.16.2] - 2026-12-17
+
+### Added
+
+- The Qwen 4 LoRA harness variants `unlimited:qwen/qwen4-35b-pi` (`Qwen4 35B-A3B Pi`), `unlimited:qwen/qwen4-35b-hermes` (`Qwen4 35B-A3B Hermes`) and `unlimited:qwen/qwen4-35b-opencode` (`Qwen4 35B-A3B OpenCode`) are included in the bundled snapshot with `context_length: 262144` and the `completion`, `tools` and `vision` capabilities. `unlimited:qwen/qwen4-35b-cyber` stays live-only until it has a name in the credits list.
+- `unlimited:` models now expose the `xhigh` thinking level: Pi `xhigh` maps to provider `reasoning_effort` `xhigh`. The accepted values are `none`, `low`, `medium`, `high` and `xhigh`; `minimal` and `max` remain rejected.
+- Qwen 4 family models (`unlimited:qwen/qwen4-35b` and every `unlimited:qwen/qwen4-35b-*` variant) now use an output cap (`maxTokens`) of 65536; every other model keeps 16384.
+
 ## [0.16.1] - 2026-12-16
 
 ### Fixed

@@ -12,6 +12,7 @@ export const QDIV0_PROVIDER_ID = "qdiv0" as const;
 export const QDIV0_BASE_URL = "https://api.qdiv0.com/v1" as const;
 export const DEFAULT_CONTEXT_WINDOW = 131072;
 export const DEFAULT_MAX_TOKENS = 16384;
+export const QWEN4_MAX_TOKENS = 65536;
 
 /**
  * Declared lifetime of the qdiv0 prefix cache: 9 minutes. Measured on real sessions
@@ -71,7 +72,7 @@ export interface Qdiv0PiModel {
 	 * without it Pi never schedules warming. Only the short tier is set (decision D2).
 	 */
 	promptCache: { short: number };
-	thinkingLevelMap?: Record<"off" | "minimal" | "low" | "medium" | "high" | "xhigh", "none" | "low" | "high">;
+	thinkingLevelMap?: Record<"off" | "minimal" | "low" | "medium" | "high" | "xhigh", "none" | "low" | "high" | "xhigh">;
 	contextWindow: number;
 	maxTokens: number;
 }
@@ -102,6 +103,10 @@ export function deriveModelName(id: string): string {
 	const withoutTier = id.replace(/^(?:unlimited|subscription):/, "");
 	const slug = withoutTier.includes("/") ? withoutTier.split("/").slice(1).join("/") : withoutTier;
 	return slug || id;
+}
+
+function isQwen4Family(id: string): boolean {
+	return id === "unlimited:qwen/qwen4-35b" || id.startsWith("unlimited:qwen/qwen4-35b-");
 }
 
 export function mapToPiModel(
@@ -151,12 +156,12 @@ export function mapToPiModel(
 						low: "low",
 						medium: "high",
 						high: "high",
-						xhigh: "high",
+						xhigh: "xhigh",
 					} as const,
 				}
 			: {}),
 		contextWindow,
-		maxTokens: DEFAULT_MAX_TOKENS,
+		maxTokens: isQwen4Family(entry.id) ? QWEN4_MAX_TOKENS : DEFAULT_MAX_TOKENS,
 	};
 }
 
