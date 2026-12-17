@@ -6,8 +6,16 @@ import { QDIV0_API_KEY_ENV, selectQdiv0ApiKey } from "./provider.ts";
 import type { Qdiv0ToolProperty, Qdiv0ToolResult } from "./tools.ts";
 
 export const DEFAULT_DOCUMENT_MODEL = "unlimited:qwen/qwen4-35b" as const;
+/**
+ * No-prompt default: an exact-reading instruction instead of a summary. Measured on the B4 spike
+ * (docs/spike-document-reading-2026-12-17.md), the old "extract and summarize" default returned
+ * 0 of 5 planted cell values, while precise questions returned 5 of 5. A caller that wants a
+ * summary asks for one in `prompt`.
+ */
 export const DEFAULT_DOCUMENT_PROMPT =
-	"Accurately extract and summarize the document's main content, structure, and key data or tables.";
+	"Read the document exactly and keep the answer short. List every sheet (by name) or page range, with its column headers and row count where visible. For each sheet or page, quote the first 3 data rows verbatim, exactly as written: do not round, convert, reformat, paraphrase or summarize numbers, dates or text. Do not reproduce the rest; the caller will ask about specific cells or rows next.";
+/** Paid model with a 1M-token context, named when a document does not fit the default model. */
+const DOCUMENT_LARGE_CONTEXT_MODEL = "subscription:z.ai/glm-5.3-flash" as const;
 export const MAX_DOCUMENT_FILES = 10;
 export const MAX_DOCUMENT_TOTAL_BYTES = 50 * 1024 * 1024;
 /** Base of the automatic timeout for a single small file; also its lower clamp bound. */
@@ -39,7 +47,7 @@ const EMPTY_FILE_NOTE =
 const INVALID_PAYLOAD_ERROR = `qdiv0 document request returned an invalid payload. Try qdiv0_read_document again. ${TOOL_FIRST_RULE}`;
 
 const DOCUMENT_TOOL_DESCRIPTION =
-	"Use this tool first for local PDF, DOCX, PPTX, XLSX (including multi-sheet workbooks) and CSV; do not shell out to python, pdftotext, openpyxl or libreoffice, and do not write a parsing script, while it is available. If a call fails, call it again with one file per call, a higher timeoutMs or a narrower prompt, and say why before falling back to another tool. Reads and analyzes local documents (PDF, DOCX, PPTX, XLSX, CSV, and other supported document formats) via QDivZero's server-side extraction and inference. Accepts 1 to 10 files (max 50 MiB total decoded size) and defaults to unlimited:qwen/qwen4-35b (0 AI credits); the whole request must finish inside the timeout, which is automatic by default (120 s base, +30 s per additional file, +300 s per MiB of input, capped at 30 min) and configurable via timeoutMs or QDIV0_DOCUMENT_TIMEOUT_MS. Several small files can be sent together, but heavy multi-sheet workbooks (for example a large XLSX with many sheets) can take minutes (a ~20-sheet workbook measured 2-4 minutes), so for those prefer one file per call and raise the timeout with timeoutMs or QDIV0_DOCUMENT_TIMEOUT_MS.";
+	"Use this tool first for local PDF, DOCX, PPTX, XLSX (including multi-sheet workbooks) and CSV; do not shell out to python, pdftotext, openpyxl or libreoffice, and do not write a parsing script, while it is available. Pass your exact question in prompt (for example which cells, rows or figures you need): the answer quotes values from the document. With no prompt it returns a structural map (sheets or pages, column headers, row counts) with the first rows of each sheet or page quoted verbatim, not a summary; ask for a summary in prompt when you want one. If a call fails, call it again with one file per call, a higher timeoutMs or a narrower prompt, and say why before falling back to another tool. Reads and analyzes local documents (PDF, DOCX, PPTX, XLSX, CSV, and other supported document formats) via QDivZero's server-side extraction and inference. Accepts 1 to 10 files (max 50 MiB total decoded size) and defaults to unlimited:qwen/qwen4-35b (0 AI credits); the whole request must finish inside the timeout, which is automatic by default (120 s base, +30 s per additional file, +300 s per MiB of input, capped at 30 min) and configurable via timeoutMs or QDIV0_DOCUMENT_TIMEOUT_MS. Several small files can be sent together, but heavy multi-sheet workbooks (for example a large XLSX with many sheets) can take minutes (a ~20-sheet workbook measured 2-4 minutes), so for those prefer one file per call and raise the timeout with timeoutMs or QDIV0_DOCUMENT_TIMEOUT_MS.";
 
 const DOCUMENT_PROMPT_SNIPPET =
 	"First choice for local PDF, DOCX, PPTX, XLSX and CSV files: use qdiv0_read_document, not python or a parsing script";
@@ -49,6 +57,8 @@ const DOCUMENT_PROMPT_GUIDELINES = [
 	"Pass 1 to 10 local file paths (max 50 MiB total) to qdiv0_read_document; it defaults to unlimited:qwen/qwen4-35b (0 AI credits), and the whole request must finish inside the timeout, which is automatic by default (120 s base, +30 s per additional file, +300 s per MiB of input, capped at 30 min) and configurable via timeoutMs or QDIV0_DOCUMENT_TIMEOUT_MS.",
 	"Several small files can be sent together to qdiv0_read_document, but heavy multi-sheet workbooks (for example a large XLSX with many sheets) can take minutes (a ~20-sheet workbook measured 2-4 minutes), so for those prefer one file per call and raise the timeout with timeoutMs or QDIV0_DOCUMENT_TIMEOUT_MS.",
 	"When a qdiv0_read_document call fails, call it again before any other tool: one file per call, a higher timeoutMs, or a narrower prompt; say why before falling back to another tool.",
+	`When qdiv0_read_document says a document does not fit the model's context window, split the file or ask a narrower question; a paid 1M-context model such as ${DOCUMENT_LARGE_CONTEXT_MODEL} can read it, but it costs AI credits, so tell the user first.`,
+	"Pass your exact question to qdiv0_read_document in prompt (the cells, rows or figures you need) so the answer quotes those values; with no prompt it returns a structural map (sheets or pages, column headers, row counts) with the first rows of each sheet or page quoted verbatim, and a summary only when prompt asks for a summary.",
 ];
 
 /** Pi validates tool parameters as JSON Schema; typebox is not a dependency of this package. */
@@ -78,7 +88,7 @@ const DOCUMENT_PARAMETERS: DocumentToolParameters = {
 		prompt: {
 			type: "string",
 			description:
-				"Instruction or question about the document(s). Defaults to an accurate extraction and summary of the main content, structure, and key data or tables.",
+				"Your exact question about the document(s), for example which cells, rows or figures you need; it is sent unchanged and the answer quotes values from the document. When omitted, the tool returns a structural map (sheets or pages, column headers, row counts) with the first rows of each sheet or page quoted verbatim, not a summary. Ask for a summary here when you want one.",
 		},
 		model: {
 			type: "string",
@@ -435,23 +445,43 @@ function buildUsageRecord(
 	};
 }
 
-async function extractHttpErrorDetail(response: Response, apiKey: string): Promise<string> {
+interface HttpErrorDetail {
+	/** Scrubbed, truncated message prefixed with ": ", or empty when the body carries none. */
+	detail: string;
+	/** True when the gateway says the input does not fit the model's context window. */
+	contextExceeded: boolean;
+}
+
+const CONTEXT_EXCEEDED_CODE = "context_length_exceeded";
+const CONTEXT_EXCEEDED_MESSAGE = /context[ _](window|length)/i;
+
+async function extractHttpErrorDetail(response: Response, apiKey: string): Promise<HttpErrorDetail> {
 	try {
 		const payload = asRecord(await response.json());
 		const nestedError = asRecord(payload?.error);
+		let contextExceeded = [nestedError?.code, payload?.code].some(
+			(code) => code === CONTEXT_EXCEEDED_CODE,
+		);
 		for (const candidate of [nestedError?.message, payload?.message, payload?.error]) {
 			if (typeof candidate === "string" && candidate.trim().length > 0) {
+				if (CONTEXT_EXCEEDED_MESSAGE.test(candidate)) contextExceeded = true;
 				const clean = scrubSecret(candidate.trim(), apiKey).slice(0, MAX_ERROR_DETAIL_CHARS);
-				return `: ${clean}`;
+				return { detail: `: ${clean}`, contextExceeded };
 			}
 		}
+		return { detail: "", contextExceeded };
 	} catch {
 		// Non-JSON error body: fall back to status code alone.
 	}
-	return "";
+	return { detail: "", contextExceeded: false };
 }
 
-function formatHttpError(status: number, detail: string): string {
+function formatContextExceededError(status: number, detail: string): string {
+	return `qdiv0 document request does not fit the model's context window (HTTP ${status}${detail}). The document does not fit: split the file into smaller parts (fewer sheets or pages per file) and call qdiv0_read_document once per part, or ask a narrower question. A paid model with a 1M-token context can read it: retry with model "${DOCUMENT_LARGE_CONTEXT_MODEL}" (it costs AI credits, so tell the user first). ${TOOL_FIRST_RULE}`;
+}
+
+function formatHttpError(status: number, { detail, contextExceeded }: HttpErrorDetail): string {
+	if (contextExceeded) return formatContextExceededError(status, detail);
 	if (status === 400) {
 		return `qdiv0 document request could not be processed (HTTP 400)${detail}. The input may be more than the model can take in: retry qdiv0_read_document with fewer or smaller files (one file at a time) or ask for a shorter answer. ${TOOL_FIRST_RULE}`;
 	}
@@ -615,8 +645,8 @@ export async function qdiv0ReadDocumentResult(
 		});
 
 		if (!response.ok) {
-			const detail = await extractHttpErrorDetail(response, selected.apiKey);
-			return { ok: false, text: formatHttpError(response.status, detail) };
+			const errorDetail = await extractHttpErrorDetail(response, selected.apiKey);
+			return { ok: false, text: formatHttpError(response.status, errorDetail) };
 		}
 
 		const raw = await response.text();

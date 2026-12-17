@@ -1176,6 +1176,143 @@ describe("qdiv0_read_document size, stat, HTTP 400, and redaction fixes", () => 
 	});
 });
 
+describe("qdiv0_read_document question-first default (Option B)", () => {
+	const OLD_SUMMARY_PROMPT =
+		"Accurately extract and summarize the document's main content, structure, and key data or tables.";
+	const PAID_1M_MODEL = "subscription:z.ai/glm-5.3-flash";
+
+	function sentText(call: RecordedCall): string | undefined {
+		const body = call.body as { input: Array<{ content: Array<{ type: string; text?: string }> }> };
+		const parts = body.input[0]!.content.filter((part) => part.type === "input_text");
+		assert.equal(parts.length, 1, "exactly one input_text part is sent");
+		return parts[0]!.text;
+	}
+
+	it("sends an exact-reading instruction, not a summary request, when no prompt is given", async () => {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse({ output_text: "Sheet1: date, amount (1 row)" }));
+		const result = await qdiv0ReadDocumentResult(
+			{ paths: [sampleCsvPath] },
+			makeContext({ storedKey: fakeAccountKey }),
+			{ fetchImpl },
+		);
+		assert.equal(result.ok, true);
+		const text = sentText(calls[0]!) ?? "";
+		assert.equal(text, DEFAULT_DOCUMENT_PROMPT);
+		assert.notEqual(text, OLD_SUMMARY_PROMPT);
+		assert.doesNotMatch(text, /extract and summarize/i);
+		assert.match(text, /sheet/i);
+		assert.match(text, /page/i);
+		assert.match(text, /column headers/i);
+		assert.match(text, /row count/i);
+		assert.match(text, /verbatim/i);
+		assert.match(text, /do not round/i);
+		assert.match(text, /paraphrase/i);
+	});
+
+	it("treats a blank prompt like no prompt and sends the exact-reading instruction", async () => {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse({ output_text: "ok" }));
+		await qdiv0ReadDocumentResult(
+			{ paths: [sampleCsvPath], prompt: "   " },
+			makeContext({ storedKey: fakeAccountKey }),
+			{ fetchImpl },
+		);
+		assert.equal(sentText(calls[0]!), DEFAULT_DOCUMENT_PROMPT);
+	});
+
+	it("passes the caller's question through unchanged and returns the answer without rewriting it", async () => {
+		const question =
+			"What is the exact value in column amount for date 2026-01-01? Quote it verbatim.\nAlso give row 2, column C.";
+		const answer = "amount for 2026-01-01: 100.00\nrow 2, column C: 4815.1623";
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse({ output_text: answer }));
+		const result = await qdiv0ReadDocumentResult(
+			{ paths: [sampleCsvPath], prompt: question },
+			makeContext({ storedKey: fakeAccountKey }),
+			{ fetchImpl },
+		);
+		assert.equal(result.ok, true);
+		assert.equal(result.text, answer);
+		assert.equal(sentText(calls[0]!), question);
+		assert.doesNotMatch(JSON.stringify(calls[0]!.body), /verbatim without rounding|exact-reading/i);
+	});
+
+	it("keeps the summary reachable when the caller asks for one in its prompt", async () => {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse({ output_text: "A one-line ledger." }));
+		const result = await qdiv0ReadDocumentResult(
+			{ paths: [sampleCsvPath], prompt: OLD_SUMMARY_PROMPT },
+			makeContext({ storedKey: fakeAccountKey }),
+			{ fetchImpl },
+		);
+		assert.equal(result.ok, true);
+		assert.equal(result.text, "A one-line ledger.");
+		assert.equal(sentText(calls[0]!), OLD_SUMMARY_PROMPT);
+	});
+
+	it("tells the agent to pass its question and describes the no-prompt structural map", () => {
+		const registered: DocumentToolDefinition[] = [];
+		registerDocumentTools({
+			registerTool(tool) {
+				registered.push(tool);
+			},
+		});
+		const tool = registered[0]!;
+		const promptDescription = tool.parameters.properties.prompt?.description ?? "";
+		for (const text of [tool.description, promptDescription, tool.promptGuidelines!.join("\n")]) {
+			assert.match(text, /question/i);
+			assert.match(text, /verbatim/i);
+			assert.match(text, /summary/i);
+		}
+		assert.doesNotMatch(promptDescription, /Defaults to an accurate extraction and summary/i);
+	});
+
+	const CONTEXT_MESSAGE =
+		"The input and requested output exceed the model's context window. Shorten the conversation or reduce the output token limit.";
+	function expectedContextError(detail: string): string {
+		return (
+			`qdiv0 document request does not fit the model's context window${detail}. ` +
+			"The document does not fit: split the file into smaller parts (fewer sheets or pages per file) and call qdiv0_read_document once per part, or ask a narrower question. " +
+			`A paid model with a 1M-token context can read it: retry with model "${PAID_1M_MODEL}" (it costs AI credits, so tell the user first). ` +
+			TOOL_FIRST_RULE
+		);
+	}
+
+	it("maps the gateway's top-level context_length_exceeded body to the does-not-fit message", async () => {
+		const { fetchImpl } = makeFetch(() =>
+			jsonResponse({ code: "context_length_exceeded", message: CONTEXT_MESSAGE }, 400),
+		);
+		const result = await qdiv0ReadDocumentResult(
+			{ paths: [sampleCsvPath] },
+			makeContext({ storedKey: fakeAccountKey }),
+			{ fetchImpl },
+		);
+		assert.equal(result.ok, false);
+		assert.equal(result.text, expectedContextError(` (HTTP 400: ${CONTEXT_MESSAGE})`));
+	});
+
+	it("maps a nested error.code context_length_exceeded body to the does-not-fit message", async () => {
+		const { fetchImpl } = makeFetch(() =>
+			jsonResponse({ error: { code: "context_length_exceeded", message: "too long" } }, 400),
+		);
+		const result = await qdiv0ReadDocumentResult(
+			{ paths: [sampleCsvPath] },
+			makeContext({ storedKey: fakeAccountKey }),
+			{ fetchImpl },
+		);
+		assert.equal(result.ok, false);
+		assert.equal(result.text, expectedContextError(" (HTTP 400: too long)"));
+	});
+
+	it("recognizes a context-window message without a code", async () => {
+		const { fetchImpl } = makeFetch(() => jsonResponse({ error: { message: CONTEXT_MESSAGE } }, 400));
+		const result = await qdiv0ReadDocumentResult(
+			{ paths: [sampleCsvPath] },
+			makeContext({ storedKey: fakeAccountKey }),
+			{ fetchImpl },
+		);
+		assert.equal(result.ok, false);
+		assert.equal(result.text, expectedContextError(` (HTTP 400: ${CONTEXT_MESSAGE})`));
+	});
+});
+
 describe("qdiv0_read_document boundaries — file count", () => {
 	it("rejects empty array and non-array paths before any stat or fetch", async () => {
 		const { fetchImpl, calls } = makeFetch(() => jsonResponse({ output_text: "nope" }));
