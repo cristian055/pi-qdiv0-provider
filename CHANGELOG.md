@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Documentation
+
+- The README now opens with what the plugin gives you and a copy-paste quick start, then covers models, commands, plans and costs, configuration, troubleshooting and the offline fallback. Detailed reference material moved to `docs/`: documents, web search, deployments, credits and account, models, prompt cache and migration from `qdivzero-cli`.
+
 ## [0.16.4] - 2026-12-18
 
 ### Added

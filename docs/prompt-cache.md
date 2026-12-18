@@ -1,0 +1,43 @@
+# Prompt cache and warming
+
+qdiv0 caches prompt prefixes automatically and bills cached input at the `cached_input_per_million` rate.
+
+## Mid-session system notes
+
+When Pi adds a `system` message mid-session (a prompt amendment or a tool change), the plugin rewrites it before it reaches pi-ai: every system message after the first non-system message becomes its own user message marked `[System note]`, at the same position, while the leading system prompt (safety rules, tools) stays untouched.
+
+An in-place or merged system message is treated as part of the head by the measured qdiv0 models, so both shapes rewrite the request prefix that the cache keys on and the note turn loses the whole conversation cache; sending the note as a user message keeps that prefix stable (measured on 2026-12-13: glm-5.3-flash and deepseek-v4.1-flash kept full cache hits on the note turn through the plugin's real request path). The rewrite is deliberately universal: the gateway itself moves mid-conversation system messages to the start for at least some models (the Qwen family, per the gateway owner, 2026-12-13) for chat-template compatibility, so a user message is used because it never depends on where the gateway places a system message.
+
+qdiv0 now returns `usage.prompt_tokens_details.cached_tokens`, which pi-ai maps to cache reads without extra plugin code.
+
+## Keeping the prompt cache warm
+
+The gateway reuses a cached prefix only when the request bytes for the unchanged part of the conversation are identical, so the plugin keeps every request stable. Before a request is sent, it removes fields that can differ between two sends of the same conversation (`store`, `reasoning_details`, unknown content parts, an empty `tools` list) and gives empty tool-call ids a fixed id built from their position. The model name comes from the bundled snapshot, so a catalog refresh no longer changes the system prompt in the middle of a session.
+
+The plugin also sends the `tools` list sorted by tool name. Pi sends tools in the order they were registered, and that order follows extension loading and MCP connection timing, so the same tools can arrive in a different order after a restart or `/resume`. Tools sit at the start of the prompt, so a new order would miss the whole cached prefix. Each tool definition is sent unchanged.
+
+Every qdiv0 model, paid `subscription:` and free `unlimited:` alike, declares a prompt cache lifetime of 9 minutes (`promptCache.short` = 540 s). Real sessions measured on 2026-12-15 (matching the qdiv0 dashboard) show the gateway drops a cached prefix after about 10 minutes idle: breaks under 10 minutes almost never missed the cache, 10–15 minutes missed 3 of 6, 15–20 minutes 3 of 4, and over 20 minutes 4 of 4. The 1-hour tier stays undeclared until the gateway's long retention is confirmed.
+
+How the plugin keeps the cache warm:
+
+- Pi replays the last request with a 1-token answer at `min(0.9 × lifetime, lifetime − 10 s)`, so about 8 minutes after the last request, then again every 8 minutes. Pi stops 30 minutes after the last real request while idle (at most 3 replays per break) and 60 minutes into an active run. A new real request restarts the schedule.
+- On its own, Pi sends a replay only when it expects to save at least `0.05` in the model's cost units, assuming a 15% chance that you continue while idle. Free `unlimited:` models cost 0, so Pi would never warm them, and cheap paid models rarely pass the threshold. The plugin therefore registers Pi's `cache_warming_decision` hook and answers `warm` for qdiv0 models only. Other providers keep Pi's own decision.
+- The hook answers `stop` while another qdiv0 request from this process is in flight (a chat turn, a subagent, a document read or a web-search model call), so a warm replay never takes a request slot a real request needs.
+- To turn warming off, set Pi's `cacheWarming` setting to `off` (or `streaming` to warm only during active runs). Pi then never asks the plugin.
+- Leave `PI_CACHE_RETENTION` unset (or `short`) for qdiv0 models. With `long`, Pi looks for the 1-hour lifetime, which these models do not declare, so it never warms them, and pi-ai adds `prompt_cache_key` and `prompt_cache_retention: "24h"` to the request, which the qdiv0 gateway is not confirmed to support.
+
+## Cost of a warm replay
+
+A replay costs one cache read of the prompt plus one output token. On free `unlimited:` models that is 0 credits. On paid models it is the cached-input price (usually 10–20% of the input price) of the prompt, up to 3 times per idle break, against a miss that bills the whole prompt at the full input price.
+
+## Does it really cache?
+
+The free `unlimited:` models now cache on the gateway too: `unlimited:fusion` sessions report cache reads (observed 2026-12-15). Earlier, on 2026-12-13, the gateway reported `cached_tokens` 0 for them.
+
+The cached tokens reach Pi as cache reads, so the result appears in Pi's session report as a cache hit rate.
+
+## What is not known yet
+
+- The exact gateway lifetime (about 10 minutes is a measurement, not a published value).
+- Whether a 1-token replay resets that lifetime.
+- Whether a replay reaches the same gateway replica as the real request.
