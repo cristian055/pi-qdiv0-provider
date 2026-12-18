@@ -1,4 +1,4 @@
-import { after, afterEach, beforeEach, describe, it } from "node:test";
+import { after, afterEach, beforeEach, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -130,6 +130,9 @@ describe("qdiv0_transcribe registration", () => {
 		assert.ok(tool.parameters.properties.language);
 		assert.ok(tool.parameters.properties.response_format);
 		assert.ok(tool.parameters.properties.outputPath);
+		assert.equal((tool.parameters.properties.timeoutMs as { type?: string } | undefined)?.type, "integer");
+		assert.equal((tool.parameters.properties.timeoutMs as { minimum?: number } | undefined)?.minimum, 5000);
+		assert.equal((tool.parameters.properties.timeoutMs as { maximum?: number } | undefined)?.maximum, 1800000);
 		assert.equal(tool.parameters.additionalProperties, false);
 	});
 });
@@ -189,7 +192,7 @@ describe("qdiv0 transcription", () => {
 		const { fetchImpl, calls } = makeFetch(() => jsonResponse({ text: "Hello from the recording." }));
 		const output = join(tempRoot, "transcript.txt");
 		const result = await qdiv0TranscribeResult(
-			`whisper-large-v3 "${sampleAudio}" --language es --format verbose_json --output "${output}"`,
+			`subscription:openai/whisper-large-v3 "${sampleAudio}" --language es --format verbose_json --output "${output}"`,
 			fakeCtx(),
 			{ fetchImpl, readStoredCredential: noStoredCredential, accountId: () => "acct_1" },
 		);
@@ -201,7 +204,7 @@ describe("qdiv0 transcription", () => {
 		assert.equal(calls[0]!.headers.get("authorization"), `Bearer ${fakeUserKey}`);
 		assert.equal(calls[0]!.headers.get("x-account-id"), "acct_1");
 		const form = calls[0]!.form!;
-		assert.equal(form.get("model"), "whisper-large-v3");
+		assert.equal(form.get("model"), "subscription:openai/whisper-large-v3");
 		assert.equal(form.get("language"), "es");
 		assert.equal(form.get("response_format"), "verbose_json");
 		const file = form.get("file");
@@ -216,7 +219,7 @@ describe("qdiv0 transcription", () => {
 
 	it("prints only the transcript when no output path is given", async () => {
 		const { fetchImpl } = makeFetch(() => jsonResponse({ text: "just text" }));
-		const result = await qdiv0TranscribeResult(`whisper-large-v3 "${sampleAudio}"`, fakeCtx(), {
+		const result = await qdiv0TranscribeResult(`subscription:openai/whisper-large-v3 "${sampleAudio}"`, fakeCtx(), {
 			fetchImpl,
 			readStoredCredential: noStoredCredential,
 		});
@@ -227,7 +230,7 @@ describe("qdiv0 transcription", () => {
 
 	it("explains the personal key requirement on 403", async () => {
 		const { fetchImpl } = makeFetch(() => jsonResponse({ message: "forbidden" }, 403));
-		const result = await qdiv0TranscribeResult(`whisper-large-v3 "${sampleAudio}"`, fakeCtx(), {
+		const result = await qdiv0TranscribeResult(`subscription:openai/whisper-large-v3 "${sampleAudio}"`, fakeCtx(), {
 			fetchImpl,
 			readStoredCredential: noStoredCredential,
 		});
@@ -238,7 +241,7 @@ describe("qdiv0 transcription", () => {
 	it("treats a payload without text as an error", async () => {
 		for (const payload of [{}, { text: 5 }, { nope: true }]) {
 			const { fetchImpl } = makeFetch(() => jsonResponse(payload));
-			const result = await qdiv0TranscribeResult(`whisper-large-v3 "${sampleAudio}"`, fakeCtx(), {
+			const result = await qdiv0TranscribeResult(`subscription:openai/whisper-large-v3 "${sampleAudio}"`, fakeCtx(), {
 				fetchImpl,
 				readStoredCredential: noStoredCredential,
 			});
@@ -270,7 +273,7 @@ describe("qdiv0 transcription", () => {
 		const tool = makeTool({ fetchImpl, readStoredCredential: noStoredCredential });
 		const toolResult = await tool.execute(
 			"call-1",
-			{ model: "whisper-large-v3", file: sampleAudio, language: "en" },
+			{ model: "subscription:openai/whisper-large-v3", file: sampleAudio, language: "en" },
 			undefined,
 			undefined,
 			fakeCtx(),
@@ -285,7 +288,106 @@ describe("qdiv0 transcription", () => {
 		);
 		const notes: string[] = [];
 		const commandCtx = { ...fakeCtx(), ui: { notify: (message: string) => notes.push(message) } };
-		await commands.get("qdiv0:transcribe")?.handler(`whisper-large-v3 "${sampleAudio}"`, commandCtx);
+		await commands.get("qdiv0:transcribe")?.handler(`subscription:openai/whisper-large-v3 "${sampleAudio}"`, commandCtx);
 		assert.match(notes[0]!, /tool transcript/);
+	});
+});
+
+describe("qdiv0 transcription model aliases and timeouts", () => {
+	it("resolves a short model alias to the subscription endpoint before transcribing", async () => {
+		const { fetchImpl, calls } = makeFetch((call) => {
+			if (call.url === servingUrl) return jsonResponse(catalogFixture);
+			if (call.url === transcribeUrl) return jsonResponse({ text: "alias transcript" });
+			throw new Error(`unexpected request ${call.method} ${call.url}`);
+		});
+		const result = await qdiv0TranscribeResult(`whisper-large-v3 "${sampleAudio}"`, fakeCtx(), {
+			fetchImpl,
+			readStoredCredential: noStoredCredential,
+		});
+		assert.equal(result.level, "info");
+		assert.match(result.text, /alias transcript/);
+		assert.equal(calls.length, 2);
+		assert.equal(calls[0]!.url, servingUrl);
+		assert.equal(calls[0]!.method, "GET");
+		assert.equal(calls[1]!.url, transcribeUrl);
+		assert.equal(calls[1]!.form!.get("model"), "subscription:openai/whisper-large-v3");
+	});
+
+	it("fails with candidate names when no endpoint matches the alias", async () => {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse(catalogFixture));
+		const result = await qdiv0TranscribeResult(`no-such-whisper "${sampleAudio}"`, fakeCtx(), {
+			fetchImpl,
+			readStoredCredential: noStoredCredential,
+		});
+		assert.equal(result.level, "warning");
+		assert.match(result.text, /no-such-whisper/);
+		assert.ok(result.text.includes("subscription:openai/whisper-large-v3"), result.text);
+		assert.match(result.text, /Nothing was sent/);
+		assert.equal(calls.length, 1);
+		assert.equal(calls[0]!.url, servingUrl);
+	});
+
+	it("validates timeoutMs before any request", async () => {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse({ text: "hi" }));
+		const tool = makeTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		const out = await tool.execute(
+			"bad_timeout",
+			{ model: "subscription:openai/whisper-large-v3", file: sampleAudio, timeoutMs: "fast" },
+			undefined,
+			undefined,
+			fakeCtx(),
+		);
+		assert.match(out.content[0]!.text, /timeoutMs/);
+		assert.match(out.content[0]!.text, /Nothing was sent/);
+		assert.equal(calls.length, 0);
+
+		for (const args of [
+			`subscription:openai/whisper-large-v3 "${sampleAudio}" --timeout-ms abc`,
+			`subscription:openai/whisper-large-v3 "${sampleAudio}" --timeout-ms -5`,
+		]) {
+			const result = await qdiv0TranscribeResult(args, fakeCtx(), {
+				fetchImpl,
+				readStoredCredential: noStoredCredential,
+			});
+			assert.equal(result.level, "warning", args);
+			assert.match(result.text, /Usage: \/qdiv0:transcribe/, args);
+			assert.equal(calls.length, 0, args);
+		}
+	});
+
+	it("clamps timeoutMs and names the elapsed time when transcription times out", async () => {
+		const cases: Array<{ flag: string; expected: number }> = [
+			{ flag: "", expected: 120000 },
+			{ flag: " --timeout-ms 1", expected: 5000 },
+			{ flag: " --timeout-ms 9999999", expected: 1800000 },
+		];
+		for (const entry of cases) {
+			mock.timers.enable({ apis: ["setTimeout"] });
+			try {
+				let calledResolve: (() => void) | undefined;
+				const called = new Promise<void>((resolve) => {
+					calledResolve = resolve;
+				});
+				const hangingFetch = ((_input: unknown, init?: RequestInit) =>
+					new Promise<Response>((_resolve, reject) => {
+						calledResolve?.();
+						init?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+					})) as typeof fetch;
+				const pending = qdiv0TranscribeResult(
+					`subscription:openai/whisper-large-v3 "${sampleAudio}"${entry.flag}`,
+					fakeCtx(),
+					{ fetchImpl: hangingFetch, readStoredCredential: noStoredCredential },
+				);
+				await called;
+				await new Promise<void>((resolve) => setImmediate(resolve));
+				mock.timers.tick(entry.expected);
+				await new Promise<void>((resolve) => setImmediate(resolve));
+				const result = await pending;
+				assert.equal(result.level, "error", entry.flag);
+				assert.match(result.text, new RegExp(`timed out after ${entry.expected} ms`), entry.flag);
+			} finally {
+				mock.timers.reset();
+			}
+		}
 	});
 });

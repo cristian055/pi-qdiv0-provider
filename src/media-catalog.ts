@@ -187,7 +187,7 @@ function endpointFamilies(endpoint: JsonObject): string[] {
 	return values.map(normalizeModelFamily);
 }
 
-function flattenServingPayload(payload: unknown): JsonObject[] {
+export function flattenServingPayload(payload: unknown): JsonObject[] {
 	if (!payload || typeof payload !== "object" || Array.isArray(payload)) return [];
 	const endpoints: JsonObject[] = [];
 	for (const value of Object.values(payload as JsonObject)) {

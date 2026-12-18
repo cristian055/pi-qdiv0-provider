@@ -14,6 +14,7 @@ import {
 	resolveQdiv0UserKey,
 	type Qdiv0KeyContext,
 } from "./http.ts";
+import { resolveMediaModelAlias } from "./model-alias.ts";
 import { readQdiv0StoredCredential, type StoredCredentialReader } from "./provider.ts";
 import type { Qdiv0ToolResult } from "./tools.ts";
 
@@ -1144,6 +1145,19 @@ async function runSubmit(
 	const apiKey = await resolveKey(ctx, options);
 	if (!apiKey) return warn(MISSING_KEY_MESSAGE);
 	const accountId = options.accountId?.();
+
+	const resolvedModel = await resolveMediaModelAlias({
+		model: prepared.model,
+		mediaKind: "video",
+		apiKey,
+		accountId,
+		fetchImpl: options.fetchImpl,
+		signal,
+	});
+	if (!resolvedModel.ok) {
+		return withReferenceWarnings(warn(`${resolvedModel.error} Nothing was sent.`), prepared.warnings);
+	}
+	prepared.model = resolvedModel.model;
 
 	const submitted = await submitVideoJob(prepared, apiKey, accountId, options, signal);
 	if (!submitted.ok || !submitted.job) {

@@ -16,6 +16,7 @@ import type {
 
 const fakeUserKey = "uk_dummy_video_key_do_not_leak_111";
 const jobsUrl = `${QDIV0_BASE_URL}/video-jobs`;
+const servingUrl = `${QDIV0_BASE_URL}/serving-endpoints`;
 const missingReferenceMessage = /Nothing was sent/;
 
 interface RecordedCall {
@@ -30,7 +31,27 @@ interface RecordedCall {
 	contentType: string | null;
 }
 
-function makeFetch(respond: (call: RecordedCall) => Response | Promise<Response>): {
+const defaultVideoCatalog = {
+	endpoints: [
+		{
+			name: "h3-release-video",
+			state: "running",
+			enabled: true,
+			workload_kind: "video-generation",
+			model_ids: ["h3-release-video"],
+		},
+	],
+};
+
+interface MakeFetchOptions {
+	servingCatalog?: unknown | "pass";
+	recordCatalog?: boolean;
+}
+
+function makeFetch(
+	respond: (call: RecordedCall) => Response | Promise<Response>,
+	options: MakeFetchOptions = {},
+): {
 	fetchImpl: typeof fetch;
 	calls: RecordedCall[];
 } {
@@ -49,6 +70,10 @@ function makeFetch(respond: (call: RecordedCall) => Response | Promise<Response>
 			idempotencyKey: headers.get("idempotency-key"),
 			contentType: headers.get("content-type"),
 		};
+		if (call.url === servingUrl && options.servingCatalog !== "pass") {
+			if (options.recordCatalog) calls.push(call);
+			return jsonResponse(options.servingCatalog ?? defaultVideoCatalog);
+		}
 		calls.push(call);
 		return respond(call);
 	}) as typeof fetch;
@@ -1476,5 +1501,194 @@ describe("qdiv0_video audio mixing", () => {
 		assert.equal(notes[0]!.type, "info");
 		assert.equal(calls.length, 1);
 		assert.equal(ffmpegCalls.length, 0);
+	});
+});
+
+const videoAliasCatalog = {
+	endpoints: [
+		{
+			name: "public:h3-lite",
+			state: "running",
+			enabled: true,
+			endpoint_type: "public_model",
+			workload_kind: "video-generation",
+			model_ids: ["h3-lite"],
+		},
+		{
+			name: "subscription:minimax/h3-lite",
+			state: "running",
+			enabled: true,
+			endpoint_type: "subscription",
+			workload_kind: "video-generation",
+			model_ids: ["subscription:minimax/h3-lite"],
+		},
+	],
+};
+
+describe("qdiv0_video model aliases", () => {
+	it("resolves a short alias to the subscription endpoint before submitting", async () => {
+		const { fetchImpl, calls } = makeFetch(
+			(call) => {
+				if (call.method === "POST" && call.url === jobsUrl) {
+					return jsonResponse({ ...queuedJob, id: "vj_alias", model: "subscription:minimax/h3-lite" }, 202);
+				}
+				throw new Error(`unexpected request ${call.method} ${call.url}`);
+			},
+			{ servingCatalog: videoAliasCatalog, recordCatalog: true },
+		);
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		const out = await tool.execute(
+			"alias",
+			{ model: "h3-lite", prompt: "a cat", wait: false },
+			undefined,
+			undefined,
+			toolCtx as never,
+		);
+		const text = out.content[0]?.text ?? "";
+		assert.equal(calls.length, 2);
+		assert.equal(calls[0]!.method, "GET");
+		assert.equal(calls[0]!.url, servingUrl);
+		assert.equal(calls[0]!.auth, `Bearer ${fakeUserKey}`);
+		assert.equal(calls[1]!.method, "POST");
+		assert.equal(fieldOf(calls[1]!.form!, "model"), "subscription:minimax/h3-lite");
+		assert.match(text, /vj_alias/);
+	});
+
+	it("prefers an unprefixed deployment over public: after the subscription endpoint", async () => {
+		const catalog = {
+			endpoints: [
+				{
+					name: "public:h3-lite",
+					state: "running",
+					enabled: true,
+					endpoint_type: "public_model",
+					workload_kind: "video-generation",
+					model_ids: ["h3-lite"],
+				},
+				{
+					name: "my-h3-lite",
+					state: "running",
+					enabled: true,
+					workload_kind: "video-generation",
+					model_ids: ["my-h3-lite"],
+				},
+			],
+		};
+		const { fetchImpl, calls } = makeFetch(
+			(call) => {
+				if (call.method === "POST" && call.url === jobsUrl) {
+					return jsonResponse({ ...queuedJob, id: "vj_unprefixed" }, 202);
+				}
+				throw new Error(`unexpected request ${call.method} ${call.url}`);
+			},
+			{ servingCatalog: catalog, recordCatalog: true },
+		);
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		await tool.execute("alias_unprefixed", { model: "h3-lite", prompt: "a cat", wait: false }, undefined, undefined, toolCtx as never);
+		assert.equal(fieldOf(calls[1]!.form!, "model"), "my-h3-lite");
+	});
+
+	it("falls back to the public: endpoint when no subscription or unprefixed match exists", async () => {
+		const catalog = { endpoints: [videoAliasCatalog.endpoints[0]!] };
+		const { fetchImpl, calls } = makeFetch(
+			(call) => {
+				if (call.method === "POST" && call.url === jobsUrl) {
+					return jsonResponse({ ...queuedJob, id: "vj_public" }, 202);
+				}
+				throw new Error(`unexpected request ${call.method} ${call.url}`);
+			},
+			{ servingCatalog: catalog, recordCatalog: true },
+		);
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		await tool.execute("alias_public", { model: "h3-lite", prompt: "a cat", wait: false }, undefined, undefined, toolCtx as never);
+		assert.equal(fieldOf(calls[1]!.form!, "model"), "public:h3-lite");
+	});
+
+	it("uses an exact serving endpoint name as-is even when a subscription variant exists", async () => {
+		const catalog = {
+			endpoints: [
+				{ name: "h3-release-video", workload_kind: "video-generation" },
+				{ name: "subscription:minimax/h3-release-video", endpoint_type: "subscription", workload_kind: "video-generation" },
+			],
+		};
+		const { fetchImpl, calls } = makeFetch(
+			(call) => {
+				if (call.method === "POST" && call.url === jobsUrl) {
+					return jsonResponse({ ...queuedJob, id: "vj_exact" }, 202);
+				}
+				throw new Error(`unexpected request ${call.method} ${call.url}`);
+			},
+			{ servingCatalog: catalog, recordCatalog: true },
+		);
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		await tool.execute("alias_exact", { model: "h3-release-video", prompt: "a cat", wait: false }, undefined, undefined, toolCtx as never);
+		assert.equal(calls.length, 2);
+		assert.equal(fieldOf(calls[1]!.form!, "model"), "h3-release-video");
+	});
+
+	it("fails with the candidate names when an alias is ambiguous and sends nothing paid", async () => {
+		const catalog = {
+			endpoints: [
+				{ name: "subscription:minimax/h3-lite", endpoint_type: "subscription", workload_kind: "video-generation" },
+				{ name: "subscription:other/h3-lite", endpoint_type: "subscription", workload_kind: "video-generation" },
+			],
+		};
+		const { fetchImpl, calls } = makeFetch(
+			() => {
+				throw new Error("no paid request expected");
+			},
+			{ servingCatalog: catalog, recordCatalog: true },
+		);
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		const out = await tool.execute("alias_ambiguous", { model: "h3-lite", prompt: "a cat" }, undefined, undefined, toolCtx as never);
+		const text = out.content[0]?.text ?? "";
+		assert.match(text, /several serving endpoints|ambiguous/i);
+		assert.ok(text.includes("subscription:minimax/h3-lite"), text);
+		assert.ok(text.includes("subscription:other/h3-lite"), text);
+		assert.match(text, /Nothing was sent/);
+		assert.equal(calls.length, 1);
+		assert.equal(calls[0]!.method, "GET");
+		assert.ok(!calls.some((call) => call.method === "POST"));
+	});
+
+	it("fails with the candidate names when no serving endpoint matches the alias", async () => {
+		const { fetchImpl, calls } = makeFetch(
+			() => {
+				throw new Error("no paid request expected");
+			},
+			{ servingCatalog: videoAliasCatalog, recordCatalog: true },
+		);
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		const out = await tool.execute("alias_none", { model: "unknown-video", prompt: "a cat" }, undefined, undefined, toolCtx as never);
+		const text = out.content[0]?.text ?? "";
+		assert.match(text, /unknown-video/);
+		assert.ok(text.includes("public:h3-lite"), text);
+		assert.ok(text.includes("subscription:minimax/h3-lite"), text);
+		assert.match(text, /Nothing was sent/);
+		assert.equal(calls.length, 1);
+		assert.ok(!calls.some((call) => call.method === "POST"));
+	});
+
+	it("uses a prefixed serving name as-is without a catalog lookup", async () => {
+		const { fetchImpl, calls } = makeFetch(
+			(call) => {
+				if (call.method === "POST" && call.url === jobsUrl) {
+					return jsonResponse({ ...queuedJob, id: "vj_prefixed" }, 202);
+				}
+				throw new Error(`unexpected request ${call.method} ${call.url}`);
+			},
+			{ servingCatalog: videoAliasCatalog, recordCatalog: true },
+		);
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		await tool.execute(
+			"alias_prefixed",
+			{ model: "public:h3-lite", prompt: "a cat", wait: false },
+			undefined,
+			undefined,
+			toolCtx as never,
+		);
+		assert.equal(calls.length, 1);
+		assert.equal(calls[0]!.url, jobsUrl);
+		assert.equal(fieldOf(calls[0]!.form!, "model"), "public:h3-lite");
 	});
 });
