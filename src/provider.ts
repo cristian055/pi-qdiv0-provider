@@ -440,19 +440,32 @@ function watchQdiv0Stream(stream: unknown): object {
 		finished = true;
 		endQdiv0Request();
 	};
+	if (hasResult) {
+		// result() settles when the real request ends, even after an early iterator exit.
+		void Promise.resolve()
+			.then(() => (candidate.result as () => Promise<StreamErrorMessageLike>).call(candidate))
+			.then(finish, finish);
+	}
 	return new Proxy(candidate, {
 		get(target, property) {
 			if (property === Symbol.asyncIterator && hasIterator) {
 				return async function* () {
+					let iterator: AsyncIterator<AssistantStreamEventLike> | undefined;
 					try {
-						const iterator = (target[Symbol.asyncIterator] as () => AsyncIterator<AssistantStreamEventLike>).call(target);
+						iterator = (target[Symbol.asyncIterator] as () => AsyncIterator<AssistantStreamEventLike>).call(target);
 						while (true) {
 							const step = await iterator.next();
 							if (step.done === true) return;
 							yield rewriteStreamEvent(step.value);
 						}
 					} finally {
-						finish();
+						try {
+							await iterator?.return?.();
+						} catch {
+							// Closing an abandoned stream is best effort.
+						} finally {
+							if (!hasResult) finish();
+						}
 					}
 				};
 			}

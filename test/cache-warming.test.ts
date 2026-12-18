@@ -108,6 +108,47 @@ describe("qdiv0 cache warming decision override", () => {
 		assert.equal(qdiv0RequestsInFlight(), 0);
 	});
 
+	it("closes the wrapped iterator on early exit and stays in flight until the stream settles", async () => {
+		let closed = false;
+		let release!: (message: { stopReason: string }) => void;
+		const resultPromise = new Promise<{ stopReason: string }>((resolve) => {
+			release = resolve;
+		});
+		const fakeStream = {
+			[Symbol.asyncIterator]: () => {
+				let sent = false;
+				return {
+					async next() {
+						if (sent) return { done: true, value: undefined };
+						sent = true;
+						return { done: false, value: { type: "start" } };
+					},
+					async return() {
+						closed = true;
+						return { done: true, value: undefined };
+					},
+				};
+			},
+			result: () => resultPromise,
+		};
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => fakeStream as never,
+				streamSimple: () => fakeStream as never,
+			}),
+		});
+		const stream = provider.stream({ id: "unlimited:fusion" }, { messages: [] }) as AsyncIterable<{ type: string }>;
+		for await (const event of stream) {
+			assert.equal(event.type, "start");
+			break;
+		}
+		assert.equal(closed, true, "early exit must close the wrapped iterator");
+		assert.equal(qdiv0RequestsInFlight(), 1, "the request stays in flight until the stream settles");
+		release({ stopReason: "stop" });
+		await new Promise((resolve) => setImmediate(resolve));
+		assert.equal(qdiv0RequestsInFlight(), 0);
+	});
+
 	it("the extension entry point registers the hook, also on the legacy provider fallback", async () => {
 		for (const createProvider of [
 			async () => ({ id: "qdiv0" }) as unknown as Qdiv0Provider,
