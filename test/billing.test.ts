@@ -85,8 +85,9 @@ describe("qdiv0 balance", () => {
 
 		assert.equal(result.level, "info");
 		assert.equal(result.text, "qdiv0 balance: 12.5 (account acc_1)");
-		assert.equal(calls.length, 1);
+		assert.equal(calls.length, 2);
 		assert.equal(callAt(calls, 0).url, balanceUrl);
+		assert.equal(callAt(calls, 1).url, `${QDIV0_BASE_URL}/billing/subscriptions`);
 		assert.equal(callAt(calls, 0).init.method, "GET");
 		assert.equal(
 			(callAt(calls, 0).init.headers as Record<string, string>).Authorization,
@@ -408,8 +409,8 @@ describe("qdiv0 billing commands and tools", () => {
 
 		const balance = tools.get("qdiv0_balance");
 		const pricing = tools.get("qdiv0_pricing");
-		assert.ok(balance, "qdiv0_balance should be registered");
-		assert.ok(pricing, "qdiv0_pricing should be registered");
+		if (!balance) throw new Error("qdiv0_balance should be registered");
+		if (!pricing) throw new Error("qdiv0_pricing should be registered");
 
 		const balanceOut = await balance.execute("1", {}, undefined, undefined, fakeCtx());
 		assert.equal(balanceOut.content[0]?.text, "qdiv0 balance: 7 (account acc_2)");

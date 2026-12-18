@@ -44,6 +44,8 @@ export interface Qdiv0RequestOptions {
 	noun?: string;
 	/** False for public endpoints: no Authorization header is sent. */
 	auth?: boolean;
+	/** True when the caller ignores the response body (for example a redeem POST with unknown shape). */
+	ignoreBody?: boolean;
 }
 
 export const MISSING_KEY_MESSAGE = `No qdiv0 API key configured. Run \`/login qdiv0\` (add your personal uk_ key) or set ${QDIV0_USER_API_KEY_ENV}.`;
@@ -122,7 +124,7 @@ export async function qdiv0Request(o: Qdiv0RequestOptions): Promise<unknown> {
 				`qdiv0 ${noun} request returned HTTP ${response.status}${detail}`,
 			);
 		}
-		if (response.status === 204) return undefined;
+		if (o.ignoreBody || response.status === 204) return undefined;
 		const raw = await response.text();
 		if (raw.trim().length === 0) return undefined;
 		try {
