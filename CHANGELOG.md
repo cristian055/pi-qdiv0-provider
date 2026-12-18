@@ -4,6 +4,17 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.19.0] - 2026-12-18
+
+### Added
+
+- `qdiv0_video` agent tool and `/qdiv0:video` command generate video through QDivZero's video-jobs API. With `model` (a video serving name such as `h3-release-video` or `public:h3-lite`) and `prompt` the tool submits a multipart job with one fresh `Idempotency-Key` UUID per submit, waits for it, downloads the MP4 and reports its size and saved path (`outputPath`, or a temp folder when omitted). Options: `task` (`t2va` default, `fl2va`, `ref2va`), `duration` (integer 4–15, default 5), `aspect_ratio` (default `16:9`), `short_edge` (`480` or `768`, only valid with `adaptive`), `references` (local images attached in order as `input_reference`, each readable and at most 30 MB), `wait` (default true) and `timeoutMs` (default 600000, clamped 5000–1800000). For an existing job, `jobId` with `action` `status`, `cancel` or `download`. Validation failures warn and send nothing. A failed job reports its `error` and never claims success, and a wait timeout reports the still-running job id and how to check it later without cancelling or resubmitting. Needs a personal `uk_` key resolved through the shared helper and sends the active account as `X-Account-Id`.
+- `docs/video.md` documents the video tool and command, the API fields and limits, task meanings, `short_edge` with `adaptive`, the transparent-PNG pitfall, observed timings and the idle-timeout note, serving-name model ids, listing them with `/qdiv0:serving` and `/qdiv0:deployments`, and per-second billing while a deployment is active.
+
+### Changed
+
+- README agent-tool and command tables, the documentation index, the `QDIV0_USER_API_KEY` row, troubleshooting rows and the tool description and prompt guidelines now cover `qdiv0_video`.
+
 ## [0.18.1] - 2026-12-18
 
 ### Changed

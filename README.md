@@ -113,6 +113,7 @@ On Pi builds that support `pi.registerTool`, the plugin registers these read and
 | --- | --- |
 | `qdiv0_read_document` | Read and analyze local documents (PDF, DOCX, PPTX, XLSX, CSV and other supported formats) through QDivZero. [docs/documents.md](docs/documents.md) |
 | `qdiv0_web_search` | Default web search: raw results via the personal key when available, otherwise the free `unlimited:qwen/qwen4-35b` model. [docs/web-search.md](docs/web-search.md) |
+| `qdiv0_video` | Generate video through QDivZero's video-jobs API: submits the job, waits, downloads the MP4 and reports the saved path. Needs a personal `uk_` key. [docs/video.md](docs/video.md) |
 | `qdiv0_deployments`, `qdiv0_gpus` | List your GPU deployments and the GPU catalog. [docs/deployments.md](docs/deployments.md) |
 | `qdiv0_deployment`, `qdiv0_usage` | Show one deployment and its usage (24h, 7d or 30d). |
 | `qdiv0_create` | Create a deployment from a Hugging Face repo (confirmed). |
@@ -162,6 +163,8 @@ Banked resets use `GET /v1/billing/subscriptions` and `POST /v1/billing/subscrip
 | `/qdiv0:key-create` | Create an API key (confirmed; shown once). |
 | `/qdiv0:key-revoke <id>` | Revoke an API key (confirmed, irreversible). |
 | `/qdiv0:wait <id> [--for running\|stopped] [--timeout-seconds N]` | Poll until the state is reached, failed or timed out (default 600 s, 10–3600). |
+| `/qdiv0:video <model> <prompt> [--task t2va\|fl2va\|ref2va] [--duration 4-15] [--aspect-ratio adaptive\|21:9\|16:9\|4:3\|1:1\|3:4\|9:16] [--short-edge 480\|768] [--reference <path>]... [--output <path>] [--no-wait] [--timeout-ms <ms>]` | Generate video through QDivZero, wait for it, download the MP4 and report its size and path (personal key; the serving deployment bills per second while active). [docs/video.md](docs/video.md) |
+| `/qdiv0:video --job <id> [--action status\|cancel\|download] [--output <path>]` | Check, cancel or download an existing video job. |
 
 ## Plans and costs
 
@@ -181,7 +184,7 @@ In Pi, costs are shown with a `$` prefix, but for `qdiv0` these numbers are **AI
 | Variable | What it does |
 | --- | --- |
 | `QDIV0_API_KEY` | Account key (`tk_…`), used when `/login qdiv0` has not stored one. Chat, model refresh, `qdiv0_read_document`, `/qdiv0:credits` and the web-search fallback use it. |
-| `QDIV0_USER_API_KEY` | Personal key (`uk_…`) for `/qdiv0:deployments`, `/qdiv0:gpus` and the `qdiv0_web_search` raw-results lane; it wins over the personal key stored by `/login qdiv0`. |
+| `QDIV0_USER_API_KEY` | Personal key (`uk_…`) for `/qdiv0:deployments`, `/qdiv0:gpus`, `/qdiv0:video` / `qdiv0_video` and the `qdiv0_web_search` raw-results lane; it wins over the personal key stored by `/login qdiv0`. |
 | `QDIV0_DOCUMENT_TIMEOUT_MS` | Optional timeout in milliseconds for `qdiv0_read_document`. Whole digits only, clamped to `1000`–`1800000`; invalid values fall back to the automatic timeout. |
 | `QDIV0_WEB_SEARCH_TIMEOUT_MS` | Optional total time budget in milliseconds for `qdiv0_web_search`. Whole digits only, clamped to `1000`–`1800000`; invalid values fall back to the `90 s` default; an explicit `timeoutMs` wins. |
 | `PI_CODING_AGENT_DIR` | Pi's agent directory; the model filter lives there as `qdiv0.json` (default `~/.pi/agent`). |
@@ -214,9 +217,11 @@ Or add `qdiv0.json` with `visibleModels` and `hiddenModels`; see [Choosing which
 | `Could not start deployment …: insufficient balance (HTTP 402)` | Add balance in QDivZero; check `/qdiv0:balance` with a personal key. |
 | A write tool refuses: "needs an interactive Pi session to confirm" or "requires explicit confirmation (confirmed=true)" | Write tools act only in an interactive Pi session after the confirm dialog, and need `confirmed: true` from the agent. |
 | API-key create or revoke returns 401/403 | It needs a personal `uk_` key; an account key is rejected. |
+| `qdiv0_video` reports a job is still running after a timeout | The wait limit (`timeoutMs`, default 600000 ms) passed. The job was not cancelled or resubmitted; check it later with `/qdiv0:video --job <id> status` or `qdiv0_video` with `jobId` and `action: "status"`. A 15 s job can outlive a 900 s deployment idle timeout. |
+| `qdiv0_video` fails with `Video generation failed at the runtime` | Check the job error with `/qdiv0:video --job <id> status`. A transparent PNG reference is a known cause: flatten it onto an opaque JPEG frame, and keep the serving deployment active while the job runs. |
 | A saved session uses `qwen-3.8-27b` | qdiv0 routes it to Qwen 4 35B-A3B; the id stays registered and labelled `Qwen 3.8 27B (alias of Qwen4 35B-A3B)`. |
 
-More detail: [docs/documents.md](docs/documents.md), [docs/web-search.md](docs/web-search.md), [docs/deployments.md](docs/deployments.md), [docs/models.md](docs/models.md), [docs/prompt-cache.md](docs/prompt-cache.md).
+More detail: [docs/documents.md](docs/documents.md), [docs/web-search.md](docs/web-search.md), [docs/video.md](docs/video.md), [docs/deployments.md](docs/deployments.md), [docs/models.md](docs/models.md), [docs/prompt-cache.md](docs/prompt-cache.md).
 
 ## Offline fallback
 
@@ -228,6 +233,7 @@ A successful live refresh publishes the live catalog so Pi saves it, and the nex
 
 - [docs/documents.md](docs/documents.md) — `qdiv0_read_document`: parameters, timeout formula, workbooks, context limit.
 - [docs/web-search.md](docs/web-search.md) — `qdiv0_web_search`: lanes, quality guard, timeouts, retries, output limits.
+- [docs/video.md](docs/video.md) — `qdiv0_video` and `/qdiv0:video`: video jobs, parameters, API limits, tasks, timings and serving endpoints.
 - [docs/deployments.md](docs/deployments.md) — deployments, GPUs, serving endpoints and confirmation.
 - [docs/credits-and-account.md](docs/credits-and-account.md) — credits, balance, pricing, accounts and API keys.
 - [docs/models.md](docs/models.md) — tiers, labels, Fusion, Qwen 3.8 27B alias, filter details and the offline snapshot.
