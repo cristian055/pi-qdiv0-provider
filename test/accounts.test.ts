@@ -14,6 +14,8 @@ import { QDIV0_API_KEY_ENV, QDIV0_USER_API_KEY_ENV } from "../src/provider.ts";
 
 const meUrl = `${QDIV0_BASE_URL}/auth/me`;
 const accountsUrl = `${QDIV0_BASE_URL}/accounts`;
+const currentAccountUrl = `${QDIV0_BASE_URL}/accounts/current`;
+const currentMembersUrl = `${QDIV0_BASE_URL}/accounts/current/members`;
 
 const fakeUserKey = "uk_dummy_do_not_leak_accounts_111";
 const fakeAccountKey = "env-dummy-account-key-do-not-leak-222";
@@ -38,6 +40,15 @@ const accountsPayload = {
 		},
 	],
 };
+const currentAccountPayload = { id: "acc_1", name: "Alpha", created_at_unix: 1700000000 };
+const currentMembersPayload = {
+	members: [
+		{ account_id: "acc_1", user_id: "usr_42", email: "owner@example.test", role: "owner" },
+	],
+};
+const limitedAccountsHeader =
+	"qdiv0 accounts: 1 · showing the current account only; the full list needs the web (https://platform.qdiv0.com)";
+const limitedAccountsLine = "* Alpha · id=acc_1 · role=-";
 
 interface FetchCall {
 	url: string;
@@ -69,11 +80,15 @@ function makeFetch(respond: (call: FetchCall) => Response): { fetchImpl: typeof 
 	return { fetchImpl, calls };
 }
 
-/** Routes /auth/me and /accounts to fixtures; anything else is a test failure. */
-function routedFetch(overrides: { me?: Response; accounts?: Response } = {}) {
+/** Routes the me and accounts endpoints to fixtures; anything else is a test failure. */
+function routedFetch(
+	overrides: { me?: Response; accounts?: Response; current?: Response; members?: Response } = {},
+) {
 	return makeFetch((call) => {
 		if (call.url === meUrl) return overrides.me ?? jsonResponse(mePayload);
 		if (call.url === accountsUrl) return overrides.accounts ?? jsonResponse(accountsPayload);
+		if (call.url === currentAccountUrl) return overrides.current ?? jsonResponse(currentAccountPayload);
+		if (call.url === currentMembersUrl) return overrides.members ?? jsonResponse(currentMembersPayload);
 		return jsonResponse({ error: "unexpected route" }, 404);
 	});
 }
@@ -135,7 +150,7 @@ describe("qdiv0 accounts store", () => {
 });
 
 describe("/qdiv0:me", () => {
-	it("prints the user line with the personal key and no account header", async () => {
+	it("prints the user line and the current account with no account header", async () => {
 		const { fetchImpl, calls } = routedFetch();
 		const result = await qdiv0MeResult("", makeCtx(), {
 			fetchImpl,
@@ -143,14 +158,31 @@ describe("/qdiv0:me", () => {
 		});
 
 		assert.deepEqual(result, {
-			text: "qdiv0 user: dev@example.test · id=usr_42",
+			text: [
+				"qdiv0 user: dev@example.test · id=usr_42",
+				"qdiv0 account: Alpha · id=acc_1",
+			].join("\n"),
 			level: "info",
 		});
-		assert.equal(calls.length, 1);
+		assert.equal(calls.length, 2);
 		assert.equal(calls[0]?.url, meUrl);
 		assert.equal(calls[0]?.method, "GET");
 		assert.equal(calls[0]?.auth, `Bearer ${fakeUserKey}`);
 		assert.equal(calls[0]?.accountHeader, null);
+		assert.equal(calls[1]?.url, currentAccountUrl);
+		assert.equal(calls[1]?.auth, `Bearer ${fakeUserKey}`);
+		assert.equal(calls[1]?.accountHeader, null);
+		assertNoKeys(result.text);
+	});
+
+	it("still prints the user line when the current account cannot be fetched", async () => {
+		const { fetchImpl } = routedFetch({ current: jsonResponse({ error: "boom" }, 500) });
+		const result = await qdiv0MeResult("", makeCtx(), {
+			fetchImpl,
+			readStoredCredential: noStoredCredential,
+		});
+
+		assert.deepEqual(result, { text: "qdiv0 user: dev@example.test · id=usr_42", level: "info" });
 	});
 
 	it("returns the raw payload as JSON with the key redacted when json is requested", async () => {
@@ -164,6 +196,7 @@ describe("/qdiv0:me", () => {
 
 		assert.equal(result.level, "info");
 		assert.ok(result.text.includes('"user_id": "usr_42"'));
+		assert.ok(result.text.includes('"acc_1"'));
 		assert.ok(result.text.includes("[redacted]"));
 		assertNoKeys(result.text);
 	});
@@ -181,15 +214,82 @@ describe("/qdiv0:me", () => {
 		assert.equal(calls.length, 0);
 	});
 
-	it("explains that a personal key is needed on 401", async () => {
+	it("falls back to the current account and members when /auth/me rejects the API key", async () => {
+		const { fetchImpl, calls } = routedFetch({ me: jsonResponse({ error: "unauthorized" }, 401) });
+		const result = await qdiv0MeResult("", makeCtx(), {
+			fetchImpl,
+			readStoredCredential: noStoredCredential,
+		});
+
+		assert.equal(result.level, "info");
+		assert.equal(
+			result.text,
+			["qdiv0 user: owner@example.test · id=usr_42", "qdiv0 account: Alpha · id=acc_1"].join("\n"),
+		);
+		assert.deepEqual(calls.map((call) => call.url), [meUrl, currentAccountUrl, currentMembersUrl]);
+		assert.equal(calls[1]?.accountHeader, null);
+		assert.equal(calls[2]?.accountHeader, "acc_1");
+		assertNoKeys(result.text);
+	});
+
+	it("returns the fallback identity and account as JSON when json is requested", async () => {
 		const { fetchImpl } = routedFetch({ me: jsonResponse({ error: "unauthorized" }, 401) });
+		const result = await qdiv0MeResult("--json", makeCtx(), {
+			fetchImpl,
+			readStoredCredential: noStoredCredential,
+		});
+
+		assert.equal(result.level, "info");
+		assert.ok(result.text.includes('"email": "owner@example.test"'));
+		assert.ok(result.text.includes('"id": "acc_1"'));
+		assertNoKeys(result.text);
+	});
+
+	it("explains that a personal key is needed when both /auth/me and the current account reject it with 401", async () => {
+		const { fetchImpl, calls } = routedFetch({
+			me: jsonResponse({ error: "unauthorized" }, 401),
+			current: jsonResponse({ error: "unauthorized" }, 401),
+		});
 		const result = await qdiv0MeResult("", makeCtx(), {
 			fetchImpl,
 			readStoredCredential: noStoredCredential,
 		});
 
 		assert.deepEqual(result, { text: personalKeyMessage("accounts", 401), level: "error" });
+		assert.deepEqual(calls.map((call) => call.url), [meUrl, currentAccountUrl]);
 		assertNoKeys(result.text);
+	});
+
+	it("reports other failures with the HTTP status and no key", async () => {
+		const { fetchImpl } = routedFetch({ me: jsonResponse({ error: `boom ${fakeUserKey}` }, 500) });
+		const result = await qdiv0MeResult("", makeCtx(), {
+			fetchImpl,
+			readStoredCredential: noStoredCredential,
+		});
+
+		assert.equal(result.level, "error");
+		assert.match(result.text, /HTTP 500/);
+		assertNoKeys(result.text);
+	});
+
+	it("qdiv0_me tool uses the key-compatible fallback when /auth/me rejects the API key", async () => {
+		const tools = new Map<string, { execute: (...args: unknown[]) => Promise<{ content: Array<{ text: string }> }> }>();
+		const { fetchImpl } = routedFetch({ me: jsonResponse({ error: "unauthorized" }, 401) });
+		registerAccountsTools(
+			{
+				registerTool(tool) {
+					tools.set(tool.name, tool as never);
+				},
+			},
+			{ fetchImpl, readStoredCredential: noStoredCredential },
+		);
+
+		const out = await tools.get("qdiv0_me")?.execute("call-1", {}, undefined, undefined, makeCtx());
+		assert.equal(
+			out?.content[0]?.text,
+			["qdiv0 user: owner@example.test · id=usr_42", "qdiv0 account: Alpha · id=acc_1"].join("\n"),
+		);
+		assertNoKeys(out?.content[0]?.text ?? "");
 	});
 });
 
@@ -211,6 +311,7 @@ describe("/qdiv0:accounts", () => {
 				"* Beta · id=acc_2 · role=member",
 			].join("\n"),
 		);
+		assert.equal(calls.length, 1);
 		assert.equal(calls[0]?.url, accountsUrl);
 		assert.equal(calls[0]?.accountHeader, "acc_2");
 		assertNoKeys(result.text);
@@ -249,14 +350,81 @@ describe("/qdiv0:accounts", () => {
 		assert.ok(result.text.includes("  Beta · id=acc_2 · role=member"));
 	});
 
-	it("reports zero accounts when there are no memberships", async () => {
+	it("shows the current account and says the full list needs the web when the list rejects the API key", async () => {
+		const { fetchImpl, calls } = routedFetch({
+			accounts: jsonResponse({ error: "missing credentials" }, 401),
+		});
+		const result = await qdiv0AccountsResult("", makeCtx(), {
+			fetchImpl,
+			readStoredCredential: noStoredCredential,
+		});
+
+		assert.equal(result.level, "info");
+		assert.equal(result.text, [limitedAccountsHeader, limitedAccountsLine].join("\n"));
+		assert.deepEqual(calls.map((call) => call.url), [accountsUrl, currentAccountUrl]);
+		assert.equal(calls[1]?.auth, `Bearer ${fakeUserKey}`);
+		assertNoKeys(result.text);
+	});
+
+	it("qdiv0_accounts tool falls back to the current account when the list rejects the API key", async () => {
+		const tools = new Map<string, { execute: (...args: unknown[]) => Promise<{ content: Array<{ text: string }> }> }>();
+		const { fetchImpl } = routedFetch({
+			accounts: jsonResponse({ error: "missing credentials" }, 401),
+		});
+		registerAccountsTools(
+			{
+				registerTool(tool) {
+					tools.set(tool.name, tool as never);
+				},
+			},
+			{ fetchImpl, readStoredCredential: noStoredCredential },
+		);
+
+		const out = await tools.get("qdiv0_accounts")?.execute("call-1", {}, undefined, undefined, makeCtx());
+		assert.equal(out?.content[0]?.text, [limitedAccountsHeader, limitedAccountsLine].join("\n"));
+		assertNoKeys(out?.content[0]?.text ?? "");
+	});
+
+	it("returns the limited fallback as JSON when json is requested", async () => {
+		const { fetchImpl } = routedFetch({
+			accounts: jsonResponse({ error: "missing credentials" }, 401),
+		});
+		const result = await qdiv0AccountsResult("--json", makeCtx(), {
+			fetchImpl,
+			readStoredCredential: noStoredCredential,
+		});
+
+		assert.equal(result.level, "info");
+		assert.ok(result.text.includes('"limited": true'));
+		assert.ok(result.text.includes('"id": "acc_1"'));
+		assert.ok(result.text.includes("full list needs the web"));
+		assertNoKeys(result.text);
+	});
+
+	it("falls back to the current account when the list is empty", async () => {
 		const { fetchImpl } = routedFetch({ accounts: jsonResponse({ memberships: [] }) });
 		const result = await qdiv0AccountsResult("", makeCtx(), {
 			fetchImpl,
 			readStoredCredential: noStoredCredential,
 		});
 
-		assert.deepEqual(result, { text: "qdiv0 accounts: 0", level: "info" });
+		assert.equal(result.level, "info");
+		assert.equal(result.text, [limitedAccountsHeader, limitedAccountsLine].join("\n"));
+	});
+
+	it("warns instead of returning an empty success when no account can be found", async () => {
+		const { fetchImpl } = routedFetch({
+			accounts: jsonResponse({ memberships: [] }),
+			current: jsonResponse({ error: "not found" }, 404),
+		});
+		const result = await qdiv0AccountsResult("", makeCtx(), {
+			fetchImpl,
+			readStoredCredential: noStoredCredential,
+		});
+
+		assert.equal(result.level, "warning");
+		assert.match(result.text, /No qdiv0 accounts were found/);
+		assert.ok(!result.text.startsWith("qdiv0 accounts: 0"));
 	});
 
 	it("returns the payload as JSON with the key redacted when json is requested", async () => {
@@ -288,14 +456,19 @@ describe("/qdiv0:accounts", () => {
 		assert.equal(result.text.length, 8000 + "…(truncated)".length);
 	});
 
-	it("explains that a personal key is needed on 401", async () => {
-		const { fetchImpl } = routedFetch({ accounts: jsonResponse({ error: "unauthorized" }, 401) });
+	it("explains that a personal key is needed when both the list and current account reject it with 401", async () => {
+		const { fetchImpl, calls } = routedFetch({
+			accounts: jsonResponse({ error: "unauthorized" }, 401),
+			current: jsonResponse({ error: "unauthorized" }, 401),
+		});
 		const result = await qdiv0AccountsResult("", makeCtx(), {
 			fetchImpl,
 			readStoredCredential: noStoredCredential,
 		});
 
 		assert.deepEqual(result, { text: personalKeyMessage("accounts", 401), level: "error" });
+		assert.deepEqual(calls.map((call) => call.url), [accountsUrl, currentAccountUrl]);
+		assertNoKeys(result.text);
 	});
 
 	it("reports other failures with the HTTP status and no key", async () => {
@@ -307,6 +480,18 @@ describe("/qdiv0:accounts", () => {
 
 		assert.equal(result.level, "error");
 		assert.equal(result.text, "Could not fetch qdiv0 accounts: qdiv0 accounts request returned HTTP 500: boom");
+		assertNoKeys(result.text);
+	});
+
+	it("redacts the personal key from other failure messages", async () => {
+		const { fetchImpl } = routedFetch({ accounts: jsonResponse({ error: `boom ${fakeUserKey}` }, 500) });
+		const result = await qdiv0AccountsResult("", makeCtx(), {
+			fetchImpl,
+			readStoredCredential: noStoredCredential,
+		});
+
+		assert.equal(result.level, "error");
+		assert.match(result.text, /HTTP 500/);
 		assertNoKeys(result.text);
 	});
 });
@@ -339,6 +524,36 @@ describe("/qdiv0:account-use", () => {
 		assert.ok(!result.text.includes("acc_999"));
 	});
 
+	it("selects the current account by id when the list rejects the API key", async () => {
+		const { fetchImpl } = routedFetch({
+			accounts: jsonResponse({ error: "unauthorized" }, 401),
+		});
+		const result = await qdiv0AccountUseResult("acc_1", makeCtx(), {
+			fetchImpl,
+			readStoredCredential: noStoredCredential,
+		});
+
+		assert.deepEqual(result, { text: "qdiv0 active account: Alpha · id=acc_1", level: "info" });
+		assert.equal(qdiv0ActiveAccount.get(), "acc_1");
+	});
+
+	it("warns and explains the limited list when another id is requested with an API key", async () => {
+		qdiv0ActiveAccount.set("acc_existing");
+		const { fetchImpl } = routedFetch({
+			accounts: jsonResponse({ error: "unauthorized" }, 401),
+		});
+		const result = await qdiv0AccountUseResult("acc_999", makeCtx(), {
+			fetchImpl,
+			readStoredCredential: noStoredCredential,
+		});
+
+		assert.equal(result.level, "warning");
+		assert.ok(result.text.startsWith("Unknown account id"));
+		assert.ok(result.text.includes("full list needs the web"));
+		assert.equal(qdiv0ActiveAccount.get(), "acc_existing");
+		assert.ok(!result.text.includes("acc_999"));
+	});
+
 	it("returns the usage warning without any request when no id is given", async () => {
 		const { fetchImpl, calls } = routedFetch();
 		const result = await qdiv0AccountUseResult("   ", makeCtx(), {
@@ -366,7 +581,10 @@ describe("/qdiv0:account-use", () => {
 	});
 
 	it("explains that a personal key is needed on 403 and leaves the store unchanged", async () => {
-		const { fetchImpl } = routedFetch({ accounts: jsonResponse({ error: "forbidden" }, 403) });
+		const { fetchImpl } = routedFetch({
+			accounts: jsonResponse({ error: "forbidden" }, 403),
+			current: jsonResponse({ error: "forbidden" }, 403),
+		});
 		const result = await qdiv0AccountUseResult("acc_1", makeCtx(), {
 			fetchImpl,
 			readStoredCredential: noStoredCredential,
@@ -396,7 +614,13 @@ describe("accounts registration", () => {
 			ui: { notify: (text: string, level: string) => notifications.push({ text, level }) },
 		} as unknown as Ctx;
 		await commands.get("qdiv0:me")?.handler("", ctx);
-		assert.deepEqual(notifications.at(-1), { text: "qdiv0 user: dev@example.test · id=usr_42", level: "info" });
+		assert.deepEqual(notifications.at(-1), {
+			text: [
+				"qdiv0 user: dev@example.test · id=usr_42",
+				"qdiv0 account: Alpha · id=acc_1",
+			].join("\n"),
+			level: "info",
+		});
 	});
 
 	it("registers qdiv0_me and qdiv0_accounts tools that return the same text as the commands", async () => {
@@ -414,7 +638,10 @@ describe("accounts registration", () => {
 		assert.equal(tools.has("qdiv0_account_use"), false);
 
 		const me = await tools.get("qdiv0_me")?.execute("call-1", {}, undefined, undefined, makeCtx());
-		assert.equal(me?.content[0]?.text, "qdiv0 user: dev@example.test · id=usr_42");
+		assert.equal(
+			me?.content[0]?.text,
+			["qdiv0 user: dev@example.test · id=usr_42", "qdiv0 account: Alpha · id=acc_1"].join("\n"),
+		);
 
 		const accounts = await tools.get("qdiv0_accounts")?.execute(
 			"call-2",

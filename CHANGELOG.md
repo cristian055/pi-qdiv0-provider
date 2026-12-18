@@ -4,6 +4,19 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.23.1] - 2026-12-18
+
+### Fixed
+
+- `/qdiv0:me`, `qdiv0_me`, `/qdiv0:accounts`, `qdiv0_accounts` and `/qdiv0:account-use` now work with a personal API key when the gateway rejects keys on the session-only `GET /v1/auth/me` and `GET /v1/accounts` routes. Identity and the current account come from the key-compatible `GET /v1/accounts/current` and `GET /v1/accounts/current/members` routes, shared with `/login qdiv0` in `src/account-current.ts`. A wrong or revoked key still reports the personal-key error when both routes reject it, and secrets stay redacted.
+- `/qdiv0:accounts` shows the current account with a note that the full list needs the web when the full list is unavailable, and warns instead of reporting an empty `qdiv0 accounts: 0` success when no account can be found.
+
+### Changed
+
+- `/qdiv0:me` also shows the current account; `--json` returns `{ "user": …, "account": … }`. Limited `/qdiv0:accounts --json` returns `limited`, `source`, `note`, `current_account` and `memberships`.
+- README and `docs/credits-and-account.md` document the API-key fallback for `/qdiv0:me`, `/qdiv0:accounts` and `/qdiv0:account-use`.
+- `package.json` and `package-lock.json` are bumped to 0.23.1.
+
 ## [0.23.0] - 2026-12-18
 
 ### Added

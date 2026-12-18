@@ -129,7 +129,7 @@ On Pi builds that support `pi.registerTool`, the plugin registers these read and
 | `qdiv0_serving`, `qdiv0_serving_create` | List serving endpoints classified by kind with media billing lanes and tool pointers, or create one (confirmed). |
 | `qdiv0_balance`, `qdiv0_pricing` | Account billing balance and banked resets (personal key), and public price catalogs (no key). |
 | `qdiv0_use_reset` | Redeem one banked reset (confirmed, irreversible). Never call unless the user explicitly asks and confirms. |
-| `qdiv0_me`, `qdiv0_accounts` | User and accounts behind your personal key. |
+| `qdiv0_me`, `qdiv0_accounts` | User identity, current account and accounts behind your personal key. When the gateway rejects API keys on `GET /v1/auth/me` or `GET /v1/accounts`, they fall back to `GET /v1/accounts/current` (and its members route). |
 | `qdiv0_models` | The qdiv0 model catalog (`GET /v1/models`), sent with the personal key and active `X-Account-Id`. |
 | `qdiv0_keys`, `qdiv0_key_create`, `qdiv0_key_revoke` | List, create and revoke API keys (create and revoke confirmed). |
 
@@ -147,9 +147,9 @@ Banked resets use `GET /v1/billing/subscriptions` and `POST /v1/billing/subscrip
 | `/qdiv0:balance [--json]` | Account billing balance, banked resets and credits consumed this period (personal key). |
 | `/qdiv0:balance use-reset` | Redeem one banked reset (confirmed). |
 | `/qdiv0:pricing [gpus\|models] [query] [--json]` | Public GPU or model prices; no key needed. |
-| `/qdiv0:me` | Current user behind your personal key. |
-| `/qdiv0:accounts` | List your accounts; the active one is marked `*`. |
-| `/qdiv0:account-use <id>` | Select the account sent as `X-Account-Id` (in memory only). |
+| `/qdiv0:me` | Current user and current account behind your personal key; falls back to the key-compatible account routes when `/v1/auth/me` rejects API keys. |
+| `/qdiv0:accounts` | List your accounts; the active one is marked `*`. With an API key it shows the current account and notes the full list needs the web. |
+| `/qdiv0:account-use <id>` | Select the account sent as `X-Account-Id` (in memory only). With an API key only the current account can be selected. |
 | `/qdiv0:models [--limit N] [--json]` | Model catalog (`--limit` 1–50, default 15). |
 | `/qdiv0:model-filter [hide\|show\|only <pattern>...\|all\|clear]` | Choose which qdiv0 models Pi lists. No key needed. |
 | `/qdiv0:serving [--json]` | List serving endpoints with kind; media endpoints also show billing lane and their command/tool. |
@@ -215,6 +215,7 @@ Or add `qdiv0.json` with `visibleModels` and `hiddenModels`; see [Choosing which
 | `qdiv0 concurrency limit (HTTP 429)…` or a non-429 message such as `409: concurrency limit exceeded`, with "The plan allows only a limited number of simultaneous requests (Unlimited Lite: 2)" | Unlimited Lite allows 2 requests in flight. Another request from Pi (a subagent or a background task) may hold the slot. Wait for it or retry. |
 | `402: {"message":"insufficient AI Credits"}` | Your plan's AI credits for this period ran out. With an interactive Pi session and at least one active banked reset, the plugin shows one short modal: `Out of AI credits — use a banked reset?`, then `6 resets available · next expires Dec 20, 7:00 PM GMT-5` and, when credits were spent, `Restores up to 7,234 spent credits.` Choose `Use 1 reset` to redeem with the usual safeguards; a confirmed reset restores spent credits and resumes the interrupted task. Without an interactive UI (or when the modal cannot be shown) and with at least one active reset, the error text keeps the gateway message and adds one line: `You have 6 banked resets (next expires Dec 20, 7:00 PM GMT-5). Run /qdiv0:balance use-reset to restore spent credits.` With zero active resets or a failed or timed-out lookup the message stays unchanged. When no credits were spent this period, no modal appears and the error adds one line: `A reset would not help: no credits were spent this period.` |
 | `qdiv0 … (needs/require) a personal uk_ key … (HTTP 401)` or `(HTTP 403)` | The command or tool needs your personal `uk_` key. Run `/login qdiv0` and paste it from <https://platform.qdiv0.com/en/settings/user/api-keys>, or set `QDIV0_USER_API_KEY`. `qdiv0_models` and `qdiv0_accounts` also send the active account as `X-Account-Id`; if the 401 persists after the key is stored, select one with `/qdiv0:account-use <id>`. |
+| `/qdiv0:accounts` says the full list needs the web | The gateway rejects API keys on `GET /v1/accounts`; the plugin shows the current account from `GET /v1/accounts/current`. Manage or switch accounts in the web console at <https://platform.qdiv0.com>. |
 | `/login qdiv0` rejects the key with HTTP 401 or 403 | The key is incomplete or revoked. Copy the whole personal key from <https://platform.qdiv0.com/en/settings/user/api-keys> and run `/login qdiv0` again; nothing is stored. |
 | `/login qdiv0` says the created models key is missing its secret | QDivZero created the key but did not return it. Revoke it by the name shown in the message under <https://platform.qdiv0.com/en/account/api-keys> and run `/login qdiv0` again. |
 | `Missing qdiv0 API key. Run /login qdiv0 or set QDIV0_API_KEY.` | No account key is stored and `QDIV0_API_KEY` is unset. |

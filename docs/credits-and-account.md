@@ -67,13 +67,13 @@ Without an interactive UI (for example print or RPC mode) or when the modal cann
 
 ## User and accounts
 
-All of these need a personal `uk_` key.
+All of these need a personal `uk_` key. The gateway rejects API keys with HTTP 401 on the session-only routes `GET /v1/auth/me` and `GET /v1/accounts`, so `me` and `accounts` try those first and fall back to the key-compatible `GET /v1/accounts/current` and `GET /v1/accounts/current/members`.
 
-- `/qdiv0:me` (tool `qdiv0_me`, optional `json: true`) shows the user behind your personal key.
-- `/qdiv0:accounts` (tool `qdiv0_accounts`, optional `json: true`) lists the accounts you belong to; the active one is marked `*`.
-- `/qdiv0:account-use <id>` looks the account id up in your accounts list, then selects it in memory for later calls. It is never written to disk and does not survive a Pi restart. An unknown id returns `Unknown account id. Run /qdiv0:accounts to list your accounts.` Without an id it shows the usage line.
+- `/qdiv0:me` (tool `qdiv0_me`, optional `json: true`) shows the user behind your personal key and the current account. When `GET /v1/auth/me` succeeds it prints the email and user id; when that route rejects API keys it takes the owner (or only) member email and user id from `GET /v1/accounts/current/members` and the account from `GET /v1/accounts/current`. `--json` returns `{ "user": …, "account": … }`.
+- `/qdiv0:accounts` (tool `qdiv0_accounts`, optional `json: true`) lists the accounts you belong to; the active one is marked `*`. When the full list is unavailable with an API key it shows the current account and the line `showing the current account only; the full list needs the web (https://platform.qdiv0.com)`; `--json` returns `limited: true`, `source`, `note`, `current_account` and `memberships`. When the list is empty and the current account is unavailable it returns a warning instead of an empty success.
+- `/qdiv0:account-use <id>` looks the account id up in your accounts list, then selects it in memory for later calls. It is never written to disk and does not survive a Pi restart. An unknown id returns `Unknown account id. Run /qdiv0:accounts to list your accounts.` With an API key only the current account is known, so it can be selected; another id adds the note that the full list needs the web. Without an id it shows the usage line.
 
-The selected account is sent as the `X-Account-Id` header on later API calls.
+If both the session route and the key-compatible route reject the key with HTTP 401 or 403, the message still says a personal `uk_` key is needed (a wrong or revoked key stays a clear error). The selected account is sent as the `X-Account-Id` header on later API calls.
 
 ## API keys
 
@@ -85,4 +85,4 @@ All of these need a personal `uk_` key.
 
 Key payloads are redacted before display: `plaintext_key` is replaced with `[redacted]` and the current key is scrubbed from output. `--json` output is capped at 8000 characters with a visible `…(truncated)` suffix.
 
-An account `tk_` key on these endpoints is rejected with HTTP 401/403; add a personal `uk_` key or set `QDIV0_USER_API_KEY`.
+`/qdiv0:keys` lists keys through `GET /v1/api-keys`, which accepts personal API keys. The gateway's `GET /v1/users/me/api-keys` route is session-only and answers 401 to API keys, so the plugin does not call it. An account `tk_` key on these endpoints is rejected with HTTP 401/403; add a personal `uk_` key or set `QDIV0_USER_API_KEY`.
