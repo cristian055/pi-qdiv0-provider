@@ -15,6 +15,8 @@ import {
 	formatLocalDateTime,
 	formatNumber,
 	isActiveReset,
+	resetsAvailableLine,
+	restoresLine,
 } from "./insufficient-credits.ts";
 
 export { creditsConsumed, formatLocalDateTime, formatNumber, isActiveReset };
@@ -357,7 +359,7 @@ export async function qdiv0UseResetResult(
 	signal?: AbortSignal,
 ): Promise<UseResetResult> {
 	if (args.trim().length > 0) return withOutcome(warn(USE_RESET_USAGE), "cancelled");
-	const title = "Redeem qdiv0 banked reset";
+	const title = "Use 1 banked reset?";
 	const source = options.source ?? "command";
 	if (ctx.hasUI !== true) {
 		return withOutcome(
@@ -407,20 +409,14 @@ export async function qdiv0UseResetResult(
 			"cancelled",
 		);
 	}
-	const total = totalRemaining(usable);
-	const unit = summary.unit ?? DEFAULT_UNIT;
 	const consumed = creditsConsumed(summary);
-	const summaryLines = [
-		`Redeem 1 of ${plural(total, "banked reset")}? Each reset restores spent AI credits for this period.`,
-		`Nearest expiry: ${expiryText(nearest, nowMs)}.`,
-		consumed !== undefined && summary.allowance !== undefined
-			? `Credits consumed this period: ${formatNumber(consumed)} of ${formatNumber(summary.allowance)} ${unit} (what could be restored).`
-			: "Credits consumed this period: unknown.",
-	];
-	const periodEnd = formatLocalDateTime(summary.periodEnd);
-	if (periodEnd) summaryLines.push(`Period ends: ${periodEnd}.`);
+	const summaryLines: string[] = [];
+	const resetsLine = resetsAvailableLine(summary, nowMs);
+	if (resetsLine) summaryLines.push(resetsLine);
+	const restores = restoresLine(summary);
+	if (restores) summaryLines.push(restores);
 	const consequence: string[] = [];
-	if (consumed === 0) consequence.push("Your allowance is full. Using a reset will still spend it.");
+	if (consumed === 0) consequence.push("Nothing was spent this period; a reset would be wasted.");
 	consequence.push("Redeeming uses one banked reset now and cannot be undone.");
 
 	// The offer modal is already the explicit confirmation; all other callers still confirm here.

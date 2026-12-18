@@ -4,6 +4,18 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.18.1] - 2026-12-18
+
+### Changed
+
+- The 402 insufficient-credits reset offer is now short and plain. The modal has at most three lines: `Out of AI credits — use a banked reset?`, `6 resets available · next expires Dec 20, 7:00 PM GMT-5` (singular for one, local time with zone, year only outside the current year) and, only when credits were spent, `Restores up to 7,234 spent credits.` (whole credits with thousands separators, up to two decimals only under 100). The period-end line, the `(what a reset restores)` parenthesis and the "cannot tell whether one would cover it" paragraph are gone. `/qdiv0:balance use-reset` and `qdiv0_use_reset` use the same short confirmation titled `Use 1 banked reset?` with the warning `Nothing was spent this period; a reset would be wasted.` when consumed credits are zero; all safeguards and when a redeem is allowed are unchanged.
+- When the interactive modal will be shown, the 402 error text keeps the gateway message unchanged. Without an interactive UI and with at least one active reset, the error adds one line: `You have 6 banked resets (next expires Dec 20, 7:00 PM GMT-5). Run /qdiv0:balance use-reset to restore spent credits.` When credits consumed are zero, no modal appears and the error adds `A reset would not help: no credits were spent this period.`
+
+### Fixed
+
+- One failed 402 request now performs at most one reset lookup: the error rewrite and the modal share a short (30 s) lookup cache instead of sending two independent `GET /billing/subscriptions` with stacked waits.
+- README and `docs/credits-and-account.md` no longer say the 402 hint is appended with zero resets or a failed lookup, and the provider's stream rewrite comment now names insufficient-credits errors too.
+
 ## [Unreleased]
 
 ### Documentation
