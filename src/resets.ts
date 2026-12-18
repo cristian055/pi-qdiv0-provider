@@ -10,6 +10,14 @@ import {
 	type Qdiv0KeyContext,
 } from "./http.ts";
 import type { StoredCredentialReader } from "./provider.ts";
+import {
+	creditsConsumed,
+	formatLocalDateTime,
+	formatNumber,
+	isActiveReset,
+} from "./insufficient-credits.ts";
+
+export { creditsConsumed, formatLocalDateTime, formatNumber, isActiveReset };
 
 export const SUBSCRIPTIONS_PATH = "/billing/subscriptions";
 export const REDEEM_PATH = "/billing/subscriptions/credits/banked-resets/redeem";
@@ -17,15 +25,6 @@ const BALANCE_PATH = "/billing/balance";
 const DEFAULT_UNIT = "ai_credits";
 export const USE_RESET_USAGE = "Usage: /qdiv0:balance use-reset";
 export const REDEEM_HINT = "Redeem one reset with /qdiv0:balance use-reset (asks for confirmation).";
-
-const DATE_TIME_OPTIONS: Intl.DateTimeFormatOptions = {
-	year: "numeric",
-	month: "short",
-	day: "numeric",
-	hour: "numeric",
-	minute: "2-digit",
-	timeZoneName: "short",
-};
 
 export interface ResetsOptions {
 	fetchImpl?: typeof fetch;
@@ -36,8 +35,11 @@ export interface ResetsOptions {
 	/** Clock used for "expires in" and expiry checks; tests inject a fixed time. */
 	now?: () => number;
 	timeoutMs?: number;
-	/** "command" is typed by a human; "tool" needs confirmed === true. Defaults to "command". */
-	source?: "command" | "tool";
+	/**
+	 * "command" is typed by a human; "tool" needs confirmed === true; "offer" was
+	 * explicitly confirmed by the single reset-offer modal. Defaults to "command".
+	 */
+	source?: "command" | "tool" | "offer";
 	confirmed?: boolean;
 }
 
@@ -73,19 +75,8 @@ function numeric(value: unknown): number | undefined {
 	return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
-export function formatNumber(value: number): string {
-	return Number.isFinite(value) ? value.toFixed(2) : String(value);
-}
-
 function plural(count: number, word: string): string {
 	return `${count} ${word}${count === 1 ? "" : "s"}`;
-}
-
-export function formatLocalDateTime(iso: string | undefined): string | undefined {
-	if (!iso) return undefined;
-	const date = new Date(iso);
-	if (Number.isNaN(date.getTime())) return undefined;
-	return new Intl.DateTimeFormat("en-US", DATE_TIME_OPTIONS).format(date);
 }
 
 export function formatExpiresIn(iso: string, nowMs: number): string {
@@ -148,17 +139,6 @@ export function parseSubscriptions(payload: unknown): SubscriptionsSummary | und
 	return summary;
 }
 
-export function creditsConsumed(summary: SubscriptionsSummary): number | undefined {
-	if (
-		summary.allowance === undefined ||
-		summary.available === undefined ||
-		summary.reserved === undefined
-	) {
-		return undefined;
-	}
-	return summary.allowance - summary.available - summary.reserved;
-}
-
 export async function fetchSubscriptions(input: RequestCommon): Promise<SubscriptionsSummary> {
 	const payload = await qdiv0Request({
 		apiKey: input.apiKey,
@@ -173,11 +153,6 @@ export async function fetchSubscriptions(input: RequestCommon): Promise<Subscrip
 	const summary = parseSubscriptions(payload);
 	if (!summary) throw new Error("qdiv0 subscriptions request returned an invalid payload");
 	return summary;
-}
-
-/** One definition of a usable banked reset: remaining > 0 and expiry strictly in the future. */
-export function isActiveReset(reset: BankedReset, nowMs: number): boolean {
-	return reset.remaining > 0 && Date.parse(reset.expiresAt) > nowMs;
 }
 
 function activeResets(summary: SubscriptionsSummary, nowMs: number): BankedReset[] {
@@ -262,12 +237,23 @@ export function addResetsToJson(
 	return out;
 }
 
+export type UseResetOutcome = "confirmed" | "ambiguous" | "failed" | "cancelled";
+
+export interface UseResetResult extends Qdiv0ListResult {
+	/** "confirmed" only when the post-redeem re-read shows the reset applied. */
+	outcome: UseResetOutcome;
+}
+
 function warn(text: string): Qdiv0ListResult {
 	return { text, level: "warning" };
 }
 
 function fail(text: string): Qdiv0ListResult {
 	return { text, level: "error" };
+}
+
+function withOutcome(result: Qdiv0ListResult, outcome: UseResetOutcome): UseResetResult {
+	return { ...result, outcome };
 }
 
 function keyRefusedMessage(status: number): string {
@@ -279,7 +265,7 @@ async function reportAmbiguous(
 	beforeActiveTotal: number,
 	common: RequestCommon,
 	now: () => number,
-): Promise<Qdiv0ListResult> {
+): Promise<UseResetResult> {
 	const lines = [
 		`The redeem request outcome is unknown (${errorText(error)}). No automatic retry was sent.`,
 	];
@@ -313,11 +299,16 @@ async function reportAmbiguous(
 	} else {
 		lines.push("Could not re-read the reset state; check the QDivZero console before trying again.");
 	}
-	return warn(lines.join("\n"));
+	return withOutcome(warn(lines.join("\n")), "ambiguous");
 }
 
-async function reportRedeemed(common: RequestCommon, now: () => number): Promise<Qdiv0ListResult> {
+async function reportRedeemed(
+	common: RequestCommon,
+	now: () => number,
+	before: { activeTotal: number; available?: number },
+): Promise<UseResetResult> {
 	const lines = ["Banked reset redeemed."];
+	let outcome: UseResetOutcome = "ambiguous";
 	let after: SubscriptionsSummary | undefined;
 	try {
 		after = await fetchSubscriptions(common);
@@ -328,6 +319,11 @@ async function reportRedeemed(common: RequestCommon, now: () => number): Promise
 		const nowMs = now();
 		const active = activeResets(after, nowMs);
 		const remaining = totalRemaining(active);
+		const availableIncreased =
+			after.available !== undefined &&
+			before.available !== undefined &&
+			after.available > before.available;
+		if (remaining === before.activeTotal - 1 || availableIncreased) outcome = "confirmed";
 		const nearest = nearestReset(after.resets, nowMs);
 		const expiry = nearest ? ` (nearest expiry ${expiryText(nearest, nowMs)})` : "";
 		lines.push(`Banked resets remaining: ${remaining}${expiry}.`);
@@ -350,30 +346,38 @@ async function reportRedeemed(common: RequestCommon, now: () => number): Promise
 	} catch {
 		lines.push("Could not re-read the account balance.");
 	}
-	return { text: lines.join("\n"), level: "info" };
+	return { text: lines.join("\n"), level: "info", outcome };
 }
 
-/** Redeems one banked reset after an explicit confirmation; shared by the command and the tool. */
+/** Redeems one banked reset after an explicit confirmation; shared by command, tool and the 402 offer. */
 export async function qdiv0UseResetResult(
 	args: string,
 	ctx: ConfirmContext & Qdiv0KeyContext,
 	options: ResetsOptions = {},
 	signal?: AbortSignal,
-): Promise<Qdiv0ListResult> {
-	if (args.trim().length > 0) return warn(USE_RESET_USAGE);
+): Promise<UseResetResult> {
+	if (args.trim().length > 0) return withOutcome(warn(USE_RESET_USAGE), "cancelled");
 	const title = "Redeem qdiv0 banked reset";
 	const source = options.source ?? "command";
 	if (ctx.hasUI !== true) {
-		return warn(`${title} needs an interactive Pi session to confirm; nothing was changed.`);
+		return withOutcome(
+			warn(`${title} needs an interactive Pi session to confirm; nothing was changed.`),
+			"cancelled",
+		);
 	}
 	if (source === "tool" && options.confirmed !== true) {
-		return warn(
-			`${title} requires explicit confirmation (confirmed=true) and the user's approval; nothing was changed.`,
+		return withOutcome(
+			warn(
+				`${title} requires explicit confirmation (confirmed=true) and the user's approval; nothing was changed.`,
+			),
+			"cancelled",
 		);
 	}
 
 	const apiKey = await resolveQdiv0UserKey(ctx, options.readStoredCredential);
-	if (!apiKey || apiKey.startsWith("tk_")) return { text: MISSING_KEY_MESSAGE, level: "warning" };
+	if (!apiKey || apiKey.startsWith("tk_")) {
+		return withOutcome({ text: MISSING_KEY_MESSAGE, level: "warning" }, "failed");
+	}
 
 	const now = options.now ?? Date.now;
 	const nowMs = now();
@@ -390,15 +394,18 @@ export async function qdiv0UseResetResult(
 		summary = await fetchSubscriptions(common);
 	} catch (error) {
 		if (error instanceof Qdiv0HttpError && (error.status === 401 || error.status === 403)) {
-			return fail(keyRefusedMessage(error.status));
+			return withOutcome(fail(keyRefusedMessage(error.status)), "failed");
 		}
-		return fail(`Could not read qdiv0 banked resets: ${errorText(error)}`);
+		return withOutcome(fail(`Could not read qdiv0 banked resets: ${errorText(error)}`), "failed");
 	}
 
 	const usable = activeResets(summary, nowMs);
 	const nearest = nearestReset(usable, nowMs);
 	if (usable.length === 0 || !nearest) {
-		return warn("No banked resets available for this account; nothing was changed.");
+		return withOutcome(
+			warn("No banked resets available for this account; nothing was changed."),
+			"cancelled",
+		);
 	}
 	const total = totalRemaining(usable);
 	const unit = summary.unit ?? DEFAULT_UNIT;
@@ -416,19 +423,25 @@ export async function qdiv0UseResetResult(
 	if (consumed === 0) consequence.push("Your allowance is full. Using a reset will still spend it.");
 	consequence.push("Redeeming uses one banked reset now and cannot be undone.");
 
-	const decision = await confirmAction(ctx, {
-		title,
-		summary: summaryLines.join("\n"),
-		consequence: consequence.join("\n"),
-		signal,
-		source,
-		confirmed: options.confirmed,
-	});
-	if (!decision.ok) return { text: decision.text, level: decision.level };
+	// The offer modal is already the explicit confirmation; all other callers still confirm here.
+	if (source !== "offer") {
+		const decision = await confirmAction(ctx, {
+			title,
+			summary: summaryLines.join("\n"),
+			consequence: consequence.join("\n"),
+			signal,
+			source,
+			confirmed: options.confirmed,
+		});
+		if (!decision.ok) return withOutcome({ text: decision.text, level: decision.level }, "cancelled");
+	}
 
 	const activeBeforePost = activeResets(summary, now());
 	if (activeBeforePost.length === 0) {
-		return warn("The banked resets expired while confirming; nothing was changed.");
+		return withOutcome(
+			warn("The banked resets expired while confirming; nothing was changed."),
+			"cancelled",
+		);
 	}
 	const beforeActiveTotal = totalRemaining(activeBeforePost);
 
@@ -446,13 +459,21 @@ export async function qdiv0UseResetResult(
 	} catch (error) {
 		if (error instanceof Qdiv0HttpError) {
 			if (error.status === 409) {
-				return warn("No banked resets available for this account (HTTP 409); nothing was changed.");
+				return withOutcome(
+					warn("No banked resets available for this account (HTTP 409); nothing was changed."),
+					"failed",
+				);
 			}
-			if (error.status === 401 || error.status === 403) return fail(keyRefusedMessage(error.status));
+			if (error.status === 401 || error.status === 403) {
+				return withOutcome(fail(keyRefusedMessage(error.status)), "failed");
+			}
 			if (error.status >= 500) return reportAmbiguous(error, beforeActiveTotal, common, now);
-			return fail(`Could not redeem qdiv0 banked reset: ${errorText(error)}`);
+			return withOutcome(fail(`Could not redeem qdiv0 banked reset: ${errorText(error)}`), "failed");
 		}
 		return reportAmbiguous(error, beforeActiveTotal, common, now);
 	}
-	return reportRedeemed(common, now);
+	return reportRedeemed(common, now, {
+		activeTotal: beforeActiveTotal,
+		available: summary.available,
+	});
 }

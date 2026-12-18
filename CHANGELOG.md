@@ -10,6 +10,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - The README now opens with what the plugin gives you and a copy-paste quick start, then covers models, commands, plans and costs, configuration, troubleshooting and the offline fallback. Detailed reference material moved to `docs/`: documents, web search, deployments, credits and account, models, prompt cache and migration from `qdivzero-cli`.
 
+## [0.18.0] - 2026-12-18
+
+### Added
+
+- Chat requests on `qdiv0` models that fail with HTTP 402 "insufficient AI Credits" now tell you about your banked resets. With an interactive Pi session and at least one active reset, one modal shown after the run settles asks `Insufficient AI credits — use a banked reset now?` and shows the active reset count, the nearest expiry in local time with zone, the credits consumed this period (what a reset can restore), the period end, and an honest line when a reset will not help (consumed is 0) or cannot tell (required amount not exposed). Choosing `Use 1 reset` runs the existing redeem flow immediately with all its safeguards and no second dialog; a redeem confirmed by the post-redeem re-read resumes the interrupted task with an English message, while an ambiguous or failed redeem never resumes. `Not now` stays silent until the next turn and no offer repeats on retries within one minute; new signals are ignored for two minutes after a confirmed reset.
+- Without an interactive UI, with zero active resets, or when the optional reset lookup fails or times out (about 3 seconds, personal `uk_` key only, never blocking the error), the 402 error text keeps the gateway message and adds the reset count, nearest expiry, the honesty line and `Run /qdiv0:balance use-reset to restore spent credits, or pick an included unlimited: model.` Other 402 reasons (such as insufficient euro balance) and other errors stay unchanged. `/qdiv0:balance use-reset` and the `qdiv0_use_reset` tool keep their current confirmation. The hook pattern (`after_provider_response`, `agent_end`, `turn_start`, `agent_settled`) mirrors `cristian055/pi-zai-reset`; the exact 402 body beyond the message is unverified.
+
 ## [0.17.1] - 2026-12-18
 
 ### Fixed

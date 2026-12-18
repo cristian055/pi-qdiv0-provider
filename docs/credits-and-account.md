@@ -32,6 +32,16 @@ The redeem endpoint is not in qdiv0's public API reference and could change with
 
 Agents must never call `qdiv0_use_reset` unless the user explicitly asks to redeem a reset, and must set `confirmed: true` only after the user agreed in chat. Pi still shows its own confirmation dialog.
 
+## When credits run out
+
+When a chat request on a qdiv0 model fails with HTTP 402 and the error says insufficient AI credits (case-insensitive, JSON or plain text), the plugin looks up your banked resets with a best-effort read of `GET /billing/subscriptions` (personal `uk_` key only, about 3 seconds maximum). Account-key-only setups and any lookup failure or timeout skip the lookup silently, and the gateway error stays unchanged. Other 402 reasons, such as insufficient euro balance, are not treated as AI-credit exhaustion.
+
+With an interactive Pi session and at least one active reset, one modal appears after the failed run settles: `Insufficient AI credits — use a banked reset now?` It shows the number of active resets, the nearest expiry in local time with zone, the credits consumed this period (what a reset can restore), the period end, and an honest line: when credits consumed this period is 0 it says `A reset will not help: credits consumed this period is 0, so this request needs more than your plan allowance. Pick another model.`; when the 402 body does not expose the required amount it says it cannot tell whether one reset would cover the request; when the body does expose it (a known `required` field), it says whether available-plus-spent may cover it, without promising success. The options are `Use 1 reset` and `Not now`.
+
+`Use 1 reset` is the explicit confirmation of this action and runs the existing redeem path immediately, with no second dialog: a fresh read right before, a fresh clock, no request when zero active resets remain, the active account as `X-Account-Id`, one fresh UUID `Idempotency-Key`, the same 409/401/403 messages, no retry on an ambiguous outcome, and a re-read after success. When the re-read confirms the reset (available credits increased or the active reset count decreased by one), the plugin resumes the interrupted task with the message `One qdiv0 banked reset was applied. Continuing the interrupted task.`; an ambiguous or failed redeem never resumes. `Not now` redeems nothing and stays silent until your next turn; retries within one minute never re-ask, and after a confirmed reset new signals are ignored for two minutes. One offer is shown per settled run, and a user abort never prompts.
+
+Without an interactive UI (for example print or RPC mode), with zero active resets, or when the lookup is skipped or fails, the 402 error text keeps the original gateway message and adds the reset count, the nearest expiry, the honesty line, and `Run /qdiv0:balance use-reset to restore spent credits, or pick an included unlimited: model.` `/qdiv0:balance use-reset` and the `qdiv0_use_reset` tool keep their own confirmation dialog and are unchanged.
+
 ## User and accounts
 
 
