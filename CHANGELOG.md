@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.16.4] - 2026-12-18
+
+### Added
+
+- Plain-language error for qdiv0's simultaneous-request limit (Unlimited Lite: 2): HTTP 429 and concurrency-style errors now say the plan allows only a limited number of simultaneous requests, that another request (a subagent or a background task) may be using the slot, and to wait for it or retry. Other errors are unchanged. Cache warming stops while another qdiv0 request from this process is in flight, so a warm replay never takes a slot a real request needs. The exact gateway response shape for the limit is unverified.
+
+### Changed
+
+- `unlimited:fusion` is now displayed as `Fusion (paid specialists cost AI Credits)`. The README Fusion section explains that paid specialists consume AI Credits at their own rates, and to ask Fusion to use included models only to avoid that.
+- `unlimited:qwen/qwen-3.8-27b` stays registered as an alias served by Qwen 4 35B-A3B and is labelled `Qwen 3.8 27B (alias of Qwen4 35B-A3B)`.
+
 ## [0.16.3] - 2026-12-17
 
 ### Changed

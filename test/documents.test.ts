@@ -726,7 +726,7 @@ describe("qdiv0_read_document HTTP, payload, network, and abort handling", () =>
 		const cases: Array<[number, unknown, RegExp]> = [
 			[401, { error: { message: "unauthorized" } }, /rejected.*HTTP 401.*unauthorized/i],
 			[413, { message: "payload too large" }, /too large.*HTTP 413.*payload too large/i],
-			[429, { error: { message: "slow down" } }, /rate-limited.*HTTP 429.*slow down/i],
+			[429, { error: { message: "slow down" } }, /concurrency limit.*HTTP 429.*slow down.*simultaneous requests/i],
 			[500, { message: "internal failure" }, /service error.*HTTP 500.*internal failure/i],
 		];
 
@@ -2072,7 +2072,7 @@ describe("qdiv0_read_document boundaries — response", () => {
 				status: 429,
 				body: jsonResponse({ message: "too many requests" }, 429),
 				expected:
-					"qdiv0 document request was rate-limited (HTTP 429): too many requests. Try qdiv0_read_document again shortly. " + TOOL_FIRST_RULE,
+					"qdiv0 concurrency limit (HTTP 429): too many requests. The plan allows only a limited number of simultaneous requests (Unlimited Lite: 2). Another request from Pi (a subagent or a background task) may be using the slot. Wait for it to finish or retry. Retry qdiv0_read_document when the other request finishes. " + TOOL_FIRST_RULE,
 			},
 			{
 				status: 500,

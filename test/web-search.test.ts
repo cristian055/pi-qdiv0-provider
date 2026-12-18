@@ -582,6 +582,8 @@ describe("qdiv0WebSearchResult errors, abort & secret safety", () => {
 			assert.equal(result.level, "error");
 			assert.match(result.text, /429/);
 			assert.match(result.text, /120s/);
+			assert.match(result.text, /simultaneous requests/);
+			assert.match(result.text, /Unlimited Lite: 2/);
 			assert.equal(calls.length, 1, "Retry-After above 30 s must not retry");
 		}
 

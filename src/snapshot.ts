@@ -197,7 +197,7 @@ export const SNAPSHOT_MODELS: readonly Qdiv0ModelEntry[] = [
 export const SNAPSHOT_CREDITS: ReadonlyMap<string, Qdiv0CreditEntry> = new Map<string, Qdiv0CreditEntry>([
 	[
 		"unlimited:qwen/qwen-3.8-27b",
-		{ model: "unlimited:qwen/qwen-3.8-27b", name: "Qwen 3.8 27B", input_per_million: 0, output_per_million: 0 },
+		{ model: "unlimited:qwen/qwen-3.8-27b", name: "Qwen 3.8 27B (alias of Qwen4 35B-A3B)", input_per_million: 0, output_per_million: 0 },
 	],
 	[
 		"unlimited:qwen/qwen3.6-35b",
@@ -221,7 +221,7 @@ export const SNAPSHOT_CREDITS: ReadonlyMap<string, Qdiv0CreditEntry> = new Map<s
 	],
 	[
 		"unlimited:fusion",
-		{ model: "unlimited:fusion", name: "Fusion", input_per_million: 0, output_per_million: 0 },
+		{ model: "unlimited:fusion", name: "Fusion (paid specialists cost AI Credits)", input_per_million: 0, output_per_million: 0 },
 	],
 	[
 		"subscription:z.ai/glm-5.3-flash",

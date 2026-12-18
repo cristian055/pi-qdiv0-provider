@@ -1,4 +1,5 @@
 import { QDIV0_PROVIDER_ID } from "./catalog.ts";
+import { qdiv0RequestsInFlight } from "./in-flight.ts";
 
 /**
  * Mirror of Pi's `CacheWarmingDecisionEvent`
@@ -56,9 +57,15 @@ export interface CacheWarmingHost {
  *
  * Only qdiv0 models are touched. For every other provider, or without a model in the
  * context, the handler returns nothing, so Pi's (or a later extension's) decision stands.
+ *
+ * While another qdiv0 request from this process is in flight (a chat turn, a subagent, a
+ * document read or a web-search model call), the handler answers `stop`: Lite allows only
+ * two simultaneous requests, so a warm replay must not take a slot a real request needs.
  */
 export const qdiv0CacheWarmingDecision: CacheWarmingHandler = (_event, ctx) => {
 	if (ctx.model?.provider !== QDIV0_PROVIDER_ID) return undefined;
+	// A warm replay must never take a request slot that a real request still needs.
+	if (qdiv0RequestsInFlight() > 0) return { action: "stop" };
 	return { action: "warm" };
 };
 

@@ -202,7 +202,7 @@ describe("qdiv0 provider", () => {
 
 		const fusion = snapshot.find((m) => m.id === "unlimited:fusion");
 		if (!fusion) throw new Error("unlimited:fusion should be in the bundled snapshot");
-		assert.equal(fusion.name, "Fusion");
+		assert.equal(fusion.name, "Fusion (paid specialists cost AI Credits)");
 		assert.deepEqual(fusion.input, ["text", "image"]);
 		assert.equal(fusion.contextWindow, 262144);
 	});
@@ -1727,6 +1727,44 @@ describe("qdiv0 provider", () => {
 			console.warn = origWarn;
 			console.error = origError;
 		}
+	});
+
+	it("rewrites concurrency and rate-limit stream errors into a plain Lite message and leaves other errors unchanged", async () => {
+		const completions = await import("@earendil-works/pi-ai/api/openai-completions");
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: completions.stream as (m: unknown, c: unknown, o?: unknown) => unknown,
+				streamSimple: completions.streamSimple as (m: unknown, c: unknown, o?: unknown) => unknown,
+			}),
+		});
+		const model = getSnapshotModels()[0]!;
+		const run = async (status: number, body: unknown) => {
+			const fetchImpl = (async () =>
+				new Response(JSON.stringify(body), {
+					status,
+					headers: { "content-type": "application/json" },
+				})) as typeof fetch;
+			const events = provider.stream(
+				model,
+				{ messages: [{ role: "user", content: "hello", timestamp: 1 }] },
+				{ apiKey: "tk_test", fetch: fetchImpl, maxRetries: 0 },
+			) as { result(): Promise<{ stopReason: string; errorMessage?: string }> };
+			return events.result();
+		};
+
+		const limited = await run(429, { error: { message: "Too many concurrent requests; limit is 2" } });
+		assert.equal(limited.stopReason, "error");
+		assert.match(limited.errorMessage ?? "", /simultaneous requests/);
+		assert.match(limited.errorMessage ?? "", /Unlimited Lite: 2/);
+		assert.match(limited.errorMessage ?? "", /subagent/);
+		assert.match(limited.errorMessage ?? "", /background task/);
+		assert.match(limited.errorMessage ?? "", /retry/i);
+
+		const concurrent = await run(409, { message: "Too many concurrent requests" });
+		assert.match(concurrent.errorMessage ?? "", /simultaneous requests/);
+
+		const other = await run(400, { error: { message: "bad request" } });
+		assert.equal(other.errorMessage, '400: {"message":"bad request"}');
 	});
 
 	// --- T1: deterministic request payload (sanitizer wiring) ---
