@@ -163,6 +163,11 @@ describe("model filter matching", () => {
 		assert.ok(!matchesModelPattern("unlimited:fusion", "fusion"));
 	});
 
+	it("still matches the Qwen 3.8 27B alias by its unchanged id", () => {
+		assert.ok(matchesModelPattern("unlimited:qwen/qwen-3.8-27b", "unlimited:qwen/qwen-3.8-27b"));
+		assert.ok(matchesModelPattern("unlimited:qwen/qwen-3.8-27b", "*3.8-27b*"));
+	});
+
 	it("matches * wildcards anywhere", () => {
 		assert.ok(matchesModelPattern("kimi-k3", "kimi*"));
 		assert.ok(!matchesModelPattern("subscription:moonshot/kimi-k3", "kimi*"));

@@ -1,7 +1,9 @@
 import { readFile, stat } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID, SNAPSHOT_CREDITS } from "./catalog.ts";
+import { concurrencyLimitMessage, isConcurrencyLimitFailure } from "./concurrency.ts";
 import { errorText, type Qdiv0KeyContext } from "./http.ts";
+import { beginQdiv0Request, endQdiv0Request } from "./in-flight.ts";
 import { QDIV0_API_KEY_ENV, selectQdiv0ApiKey } from "./provider.ts";
 import type { Qdiv0ToolProperty, Qdiv0ToolResult } from "./tools.ts";
 
@@ -482,6 +484,9 @@ function formatContextExceededError(status: number, detail: string): string {
 
 function formatHttpError(status: number, { detail, contextExceeded }: HttpErrorDetail): string {
 	if (contextExceeded) return formatContextExceededError(status, detail);
+	if (isConcurrencyLimitFailure({ status, message: detail })) {
+		return `${concurrencyLimitMessage({ status, detail })} Retry qdiv0_read_document when the other request finishes. ${TOOL_FIRST_RULE}`;
+	}
 	if (status === 400) {
 		return `qdiv0 document request could not be processed (HTTP 400)${detail}. The input may be more than the model can take in: retry qdiv0_read_document with fewer or smaller files (one file at a time) or ask for a shorter answer. ${TOOL_FIRST_RULE}`;
 	}
@@ -490,9 +495,6 @@ function formatHttpError(status: number, { detail, contextExceeded }: HttpErrorD
 	}
 	if (status === 413) {
 		return `qdiv0 document request was too large (HTTP 413)${detail}. Retry qdiv0_read_document with fewer or smaller files, one file per call. ${TOOL_FIRST_RULE}`;
-	}
-	if (status === 429) {
-		return `qdiv0 document request was rate-limited (HTTP 429)${detail}. Try qdiv0_read_document again shortly. ${TOOL_FIRST_RULE}`;
 	}
 	if (status >= 500) {
 		return `qdiv0 document service error (HTTP ${status})${detail}. Try qdiv0_read_document again. ${TOOL_FIRST_RULE}`;
@@ -610,6 +612,7 @@ export async function qdiv0ReadDocumentResult(
 	}, timeoutMs);
 	const onOuterAbort = () => controller.abort();
 	options.signal?.addEventListener("abort", onOuterAbort, { once: true });
+	let tracked = false;
 
 	try {
 		const requestBody = {
@@ -633,6 +636,8 @@ export async function qdiv0ReadDocumentResult(
 			],
 		};
 
+		beginQdiv0Request();
+		tracked = true;
 		const response = await fetchFn(`${baseUrl}${RESPONSES_PATH}`, {
 			method: "POST",
 			headers: {
@@ -696,6 +701,7 @@ export async function qdiv0ReadDocumentResult(
 			text: `Could not read document with qdiv0: ${scrubSecret(errorText(error), selected.apiKey)}. Try qdiv0_read_document again. ${TOOL_FIRST_RULE}`,
 		};
 	} finally {
+		if (tracked) endQdiv0Request();
 		clearTimeout(timer);
 		options.signal?.removeEventListener("abort", onOuterAbort);
 	}

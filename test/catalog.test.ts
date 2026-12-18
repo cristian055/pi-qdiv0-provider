@@ -134,7 +134,7 @@ describe("qdiv0 catalog", () => {
 			{ id: "unlimited:qwen/qwen-3.8-27b", context_length: 131072, capabilities: ["completion"] },
 			{ model: "unlimited:qwen/qwen-3.8-27b", name: "Qwen 3.8 27B", input_per_million: 99, output_per_million: 99 },
 		);
-		assert.equal(unlimited.name, "Qwen 3.8 27B");
+		assert.equal(unlimited.name, "Qwen 3.8 27B (alias of Qwen4 35B-A3B)");
 		assert.deepEqual(unlimited.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
 
 		const subWithCache = mapToPiModel(
@@ -199,7 +199,8 @@ describe("qdiv0 catalog", () => {
 			},
 			{ model: "unlimited:fusion", name: "Fusion", input_per_million: 0, output_per_million: 0 },
 		);
-		assert.equal(fusion.name, "Fusion");
+		assert.equal(fusion.name, "Fusion (paid specialists cost AI Credits)");
+		assert.match(fusion.name, /AI Credits/);
 		assert.deepEqual(fusion.input, ["text", "image"]);
 		assert.deepEqual(fusion.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
 		assert.equal(fusion.contextWindow, 262144);
@@ -234,9 +235,12 @@ describe("qdiv0 catalog", () => {
 		}
 
 		const fusion = result.models.find((m) => m.id === "unlimited:fusion");
-		assert.equal(fusion?.name, "Fusion");
+		assert.equal(fusion?.name, "Fusion (paid specialists cost AI Credits)");
 		assert.deepEqual(fusion?.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
 		assert.equal(fusion?.contextWindow, 262144);
+
+		const qwen38 = result.models.find((m) => m.id === "unlimited:qwen/qwen-3.8-27b");
+		assert.equal(qwen38?.name, "Qwen 3.8 27B (alias of Qwen4 35B-A3B)");
 	});
 
 	it("forwards AbortSignal to fetch", async () => {

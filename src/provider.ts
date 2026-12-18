@@ -9,6 +9,8 @@ import {
 	mapToPiModel,
 	type Qdiv0PiModel,
 } from "./catalog.ts";
+import { rewriteConcurrencyErrorMessage } from "./concurrency.ts";
+import { beginQdiv0Request, endQdiv0Request } from "./in-flight.ts";
 import { filterQdiv0Models } from "./model-filter.ts";
 import { SNAPSHOT_CREDITS, SNAPSHOT_MODELS } from "./snapshot.ts";
 import { sanitizeQdiv0Payload } from "./sanitizer.ts";
@@ -382,6 +384,107 @@ function defaultResolveOpenAICompletionsApi(): Promise<OpenAICompletionsStreams>
 	});
 }
 
+interface StreamErrorMessageLike {
+	stopReason?: string;
+	errorMessage?: string;
+	[key: string]: unknown;
+}
+
+interface AssistantStreamEventLike {
+	type?: string;
+	error?: StreamErrorMessageLike;
+	message?: StreamErrorMessageLike;
+	[key: string]: unknown;
+}
+
+interface AssistantStreamLike {
+	[Symbol.asyncIterator]?: () => AsyncIterator<AssistantStreamEventLike>;
+	result?: () => Promise<StreamErrorMessageLike>;
+	[key: string]: unknown;
+}
+
+function rewriteStreamEvent(event: AssistantStreamEventLike): AssistantStreamEventLike {
+	const error = event.error;
+	if (event.type !== "error" || !error || typeof error.errorMessage !== "string") return event;
+	const rewritten = rewriteConcurrencyErrorMessage(error.errorMessage);
+	if (rewritten === error.errorMessage) return event;
+	return { ...event, error: { ...error, errorMessage: rewritten } };
+}
+
+function rewriteStreamMessage(message: StreamErrorMessageLike): StreamErrorMessageLike {
+	if (typeof message.errorMessage !== "string") return message;
+	const rewritten = rewriteConcurrencyErrorMessage(message.errorMessage);
+	if (rewritten === message.errorMessage) return message;
+	return { ...message, errorMessage: rewritten };
+}
+
+/**
+ * Keeps the in-flight counter correct for the whole stream and rewrites a concurrency or
+ * rate-limit error message. Other stream events and messages pass through unchanged.
+ */
+function watchQdiv0Stream(stream: unknown): object {
+	const candidate = stream as AssistantStreamLike | null;
+	if (!candidate || typeof candidate !== "object") {
+		endQdiv0Request();
+		return stream as object;
+	}
+	const hasIterator = typeof candidate[Symbol.asyncIterator] === "function";
+	const hasResult = typeof candidate.result === "function";
+	if (!hasIterator && !hasResult) {
+		endQdiv0Request();
+		return candidate;
+	}
+	let finished = false;
+	const finish = (): void => {
+		if (finished) return;
+		finished = true;
+		endQdiv0Request();
+	};
+	return new Proxy(candidate, {
+		get(target, property) {
+			if (property === Symbol.asyncIterator && hasIterator) {
+				return async function* () {
+					try {
+						const iterator = (target[Symbol.asyncIterator] as () => AsyncIterator<AssistantStreamEventLike>).call(target);
+						while (true) {
+							const step = await iterator.next();
+							if (step.done === true) return;
+							yield rewriteStreamEvent(step.value);
+						}
+					} finally {
+						finish();
+					}
+				};
+			}
+			if (property === "result" && hasResult) {
+				return async () => {
+					try {
+						const message = await (target.result as () => Promise<StreamErrorMessageLike>).call(target);
+						finish();
+						return rewriteStreamMessage(message);
+					} catch (error) {
+						finish();
+						throw error;
+					}
+				};
+			}
+			const value = Reflect.get(target, property, target);
+			if (typeof value === "function") return value.bind(target);
+			return value;
+		},
+	});
+}
+
+function runQdiv0Stream(invoke: () => unknown): object {
+	beginQdiv0Request();
+	try {
+		return watchQdiv0Stream(invoke());
+	} catch (error) {
+		endQdiv0Request();
+		throw error;
+	}
+}
+
 export async function createQdiv0Provider(
 	options: CreateQdiv0ProviderOptions = {},
 ): Promise<Qdiv0Provider> {
@@ -543,20 +646,24 @@ export async function createQdiv0Provider(
 			});
 		},
 		stream: (model, context, streamOptions) =>
-			api.stream(
+			runQdiv0Stream(() =>
+				api.stream(
 						model,
 						rewritesMidSessionSystemMessages((model as { id?: string }).id ?? "")
 								? rewriteMidSessionSystemMessages(context as ContextLike & Record<string, unknown>)
 								: context,
 						withSanitizer(streamOptions),
+				),
 			),
 		streamSimple: (model, context, streamOptions) =>
-			api.streamSimple(
-						model,
-						rewritesMidSessionSystemMessages((model as { id?: string }).id ?? "")
+			runQdiv0Stream(() =>
+				api.streamSimple(
+							model,
+							rewritesMidSessionSystemMessages((model as { id?: string }).id ?? "")
 								? rewriteMidSessionSystemMessages(context as ContextLike & Record<string, unknown>)
 								: context,
-						withSanitizer(streamOptions),
+							withSanitizer(streamOptions),
+				),
 			),
 	};
 }

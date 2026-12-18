@@ -10,6 +10,11 @@ import {
 	qdiv0Request,
 	resolveQdiv0UserKey,
 } from "../src/http.ts";
+import {
+	concurrencyLimitMessage,
+	isConcurrencyLimitFailure,
+	rewriteConcurrencyErrorMessage,
+} from "../src/concurrency.ts";
 import { QDIV0_API_KEY_ENV, QDIV0_USER_API_KEY_ENV } from "../src/provider.ts";
 
 const fakeKey = "uk_dummy_do_not_leak_111";
@@ -339,5 +344,53 @@ describe("resolveQdiv0UserKey", () => {
 			"tk_account",
 		);
 		assert.equal(await resolveQdiv0UserKey(ctx({}), () => undefined), undefined);
+	});
+});
+
+describe("concurrency limit handling", () => {
+	it("recognizes HTTP 429 and concurrency-style messages only", () => {
+		assert.equal(isConcurrencyLimitFailure({ status: 429 }), true);
+		assert.equal(isConcurrencyLimitFailure({ message: "429: limit reached" }), true);
+		assert.equal(isConcurrencyLimitFailure({ message: "Too many concurrent requests" }), true);
+		assert.equal(isConcurrencyLimitFailure({ message: "2 requests already in flight" }), true);
+		assert.equal(isConcurrencyLimitFailure({ status: 400, message: "400: bad request" }), false);
+		assert.equal(isConcurrencyLimitFailure({ message: "500: internal error" }), false);
+	});
+
+	it("explains the Lite limit, the slot holder and what to do", () => {
+		const message = concurrencyLimitMessage({ status: 429, detail: ": slow down" });
+		assert.match(message, /HTTP 429/);
+		assert.match(message, /slow down/);
+		assert.match(message, /limited number of simultaneous requests/);
+		assert.match(message, /Unlimited Lite: 2/);
+		assert.match(message, /subagent/);
+		assert.match(message, /background task/);
+		assert.match(message, /Wait for it to finish or retry/);
+	});
+
+	it("rewrites concurrency errors and leaves other messages unchanged", () => {
+		assert.match(rewriteConcurrencyErrorMessage("429: too many concurrent\nrequests"), /simultaneous requests/);
+		assert.match(rewriteConcurrencyErrorMessage("too many concurrent requests"), /Unlimited Lite: 2/);
+		assert.equal(rewriteConcurrencyErrorMessage("400: {\"message\":\"bad request\"}"), "400: {\"message\":\"bad request\"}");
+	});
+
+	it("maps a qdiv0Request HTTP 429 to the concurrency message", async () => {
+		await assert.rejects(
+			qdiv0Request({
+				apiKey: fakeKey,
+				method: "POST",
+				path: "/responses",
+				noun: "model",
+				fetch: fakeFetch(() => json(429, { error: "concurrent request limit" })),
+			}),
+			(error: unknown) => {
+				assert.ok(error instanceof Qdiv0HttpError);
+				assert.equal(error.status, 429);
+				assert.match(error.message, /simultaneous requests/);
+				assert.match(error.message, /Unlimited Lite: 2/);
+				assert.match(error.message, /concurrent request limit/);
+				return true;
+			},
+		);
 	});
 });

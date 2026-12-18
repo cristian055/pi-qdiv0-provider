@@ -1,6 +1,8 @@
 import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID, SNAPSHOT_CREDITS } from "./catalog.ts";
 import type { Qdiv0UsageRecord } from "./documents.ts";
+import { concurrencyLimitMessage, isConcurrencyLimitFailure } from "./concurrency.ts";
 import { errorText, resolveQdiv0UserKey, type Qdiv0KeyContext } from "./http.ts";
+import { beginQdiv0Request, endQdiv0Request } from "./in-flight.ts";
 import { QDIV0_API_KEY_ENV, type StoredCredentialReader } from "./provider.ts";
 import type { Qdiv0ToolResult } from "./tools.ts";
 
@@ -649,11 +651,9 @@ function formatRateLimitError(
 	detail: string,
 	retryInfo: RetryAfterInfo | undefined,
 ): InferenceOutcome {
-	const retryPart = retryInfo
-		? ` Retry after ${retryInfo.label}.`
-		: " Please wait before trying again.";
+	const retryPart = retryInfo ? ` Retry after ${retryInfo.label}.` : "";
 	return errorOutcome(
-		`qdiv0 web search rate limited (HTTP 429)${detail}.${retryPart}`,
+		`${concurrencyLimitMessage({ status: 429, detail })}${retryPart}`,
 		"HTTP 429",
 	);
 }
@@ -721,6 +721,7 @@ async function tryRawWebSearch(
 	outerSignal?.addEventListener("abort", onOuterAbort, { once: true });
 
 	try {
+		beginQdiv0Request();
 		const config: Record<string, unknown> = { query: params.query };
 		if (params.language !== undefined) config.language = params.language;
 		if (params.topn !== undefined) config.topn = params.topn;
@@ -756,6 +757,7 @@ async function tryRawWebSearch(
 		if (outerSignal?.aborted) return { failure: "cancelled" };
 		return { failure: timedOut ? "timeout" : "network error" };
 	} finally {
+		endQdiv0Request();
 		clearTimeout(timer);
 		outerSignal?.removeEventListener("abort", onOuterAbort);
 		spendBudget(budget, startedAt, timedOut);
@@ -812,6 +814,7 @@ async function runInferenceSearch(
 		let retryDelayMs = 0;
 
 		try {
+			beginQdiv0Request();
 			const response = await fetchFn(responsesUrl, {
 				method: "POST",
 				headers: {
@@ -845,6 +848,11 @@ async function runInferenceSearch(
 					} else {
 						return formatRateLimitError(detail, retryInfo);
 					}
+				} else if (isConcurrencyLimitFailure({ status: response.status, message: detail })) {
+					return errorOutcome(
+						concurrencyLimitMessage({ status: response.status, detail }),
+						`HTTP ${response.status}`,
+					);
 				} else if (response.status >= 500 && attempt === 0) {
 					retryable = true;
 					retryDelayMs = 0;
@@ -896,6 +904,7 @@ async function runInferenceSearch(
 				);
 			}
 		} finally {
+			endQdiv0Request();
 			clearTimeout(timer);
 			outerSignal?.removeEventListener("abort", onOuterAbort);
 			spendBudget(budget, startedAt, timedOut);
