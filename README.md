@@ -76,7 +76,7 @@ The plugin lists every chat model your key can use, from two tiers:
 - `unlimited:`: free models (cost 0 AI credits), such as `unlimited:qwen/qwen4-35b`, its Qwen 4 LoRA harness variants, and `unlimited:fusion`.
 - `subscription:`: paid models included in your QDivZero plan, billed in AI credits per million tokens.
 
-`public:` models and non-chat models (embeddings, audio transcription, decision models) are not listed. `unlimited:` models show their tier first in lists and searches; a fuzzy model match that fits several models picks the `unlimited:` one first.
+`public:` models and non-chat models (embeddings, audio transcription, decision models) are not listed. Media models (image, video, speech and transcription) are not chat models, so Pi does not list them in the model picker; the plugin still makes them available through its own commands and agent tools (`/qdiv0:image` and `qdiv0_image`, `/qdiv0:video` and `qdiv0_video`, `/qdiv0:speech` and `qdiv0_speech`, `/qdiv0:transcribe` and `qdiv0_transcribe`). `/qdiv0:serving` (tool `qdiv0_serving`) shows each media endpoint's kind, billing lane and the command and tool that use it, and `/qdiv0:video` documents video generation in [docs/video.md](docs/video.md). `unlimited:` models show their tier first in lists and searches; a fuzzy model match that fits several models picks the `unlimited:` one first.
 
 Unlimited models accept the Pi thinking levels `off`, `minimal`, `low`, `medium`, `high` and `xhigh`; the plugin maps them to the accepted provider values. Qwen 4 family models have an output cap of 65536 tokens; every other model keeps 16384.
 
@@ -114,13 +114,16 @@ On Pi builds that support `pi.registerTool`, the plugin registers these read and
 | `qdiv0_read_document` | Read and analyze local documents (PDF, DOCX, PPTX, XLSX, CSV and other supported formats) through QDivZero. [docs/documents.md](docs/documents.md) |
 | `qdiv0_web_search` | Default web search: raw results via the personal key when available, otherwise the free `unlimited:qwen/qwen4-35b` model. [docs/web-search.md](docs/web-search.md) |
 | `qdiv0_video` | Generate video through QDivZero's video-jobs API: submits the job, waits, downloads the MP4 and reports the saved path. Needs a personal `uk_` key. [docs/video.md](docs/video.md) |
+| `qdiv0_image` | Generate images through QDivZero's image generations API, save the image file(s) and report path and byte size. Needs a personal `uk_` key. [docs/media.md](docs/media.md) |
+| `qdiv0_speech` | Turn text into narration audio through QDivZero's audio speech API, save the file and report path and byte size. Needs a personal `uk_` key. [docs/media.md](docs/media.md) |
+| `qdiv0_transcribe` | Transcribe a local audio file through QDivZero's audio transcriptions API, print the transcript and optionally save it. Needs a personal `uk_` key. [docs/media.md](docs/media.md) |
 | `qdiv0_deployments`, `qdiv0_gpus` | List your GPU deployments and the GPU catalog. [docs/deployments.md](docs/deployments.md) |
 | `qdiv0_deployment`, `qdiv0_usage` | Show one deployment and its usage (24h, 7d or 30d). |
 | `qdiv0_create` | Create a deployment from a Hugging Face repo, auto-start it when it is not starting/running, and default video-generation repos to a 3600 s idle timeout (confirmed). |
 | `qdiv0_start`, `qdiv0_stop`, `qdiv0_delete` | Start, stop or delete a deployment (confirmed). |
 | `qdiv0_update`, `qdiv0_preview` | Change deployment settings (confirmed) or dry-run an update. |
 | `qdiv0_scale`, `qdiv0_wait` | Scale replicas (confirmed) or poll until a deployment reaches a state. |
-| `qdiv0_serving`, `qdiv0_serving_create` | List serving endpoints or create one (confirmed). |
+| `qdiv0_serving`, `qdiv0_serving_create` | List serving endpoints classified by kind with media billing lanes and tool pointers, or create one (confirmed). |
 | `qdiv0_balance`, `qdiv0_pricing` | Account billing balance and banked resets (personal key), and public price catalogs (no key). |
 | `qdiv0_use_reset` | Redeem one banked reset (confirmed, irreversible). Never call unless the user explicitly asks and confirms. |
 | `qdiv0_me`, `qdiv0_accounts` | User and accounts behind your personal key. |
@@ -146,7 +149,7 @@ Banked resets use `GET /v1/billing/subscriptions` and `POST /v1/billing/subscrip
 | `/qdiv0:account-use <id>` | Select the account sent as `X-Account-Id` (in memory only). |
 | `/qdiv0:models [--limit N] [--json]` | Model catalog (`--limit` 1–50, default 15). |
 | `/qdiv0:model-filter [hide\|show\|only <pattern>...\|all\|clear]` | Choose which qdiv0 models Pi lists. No key needed. |
-| `/qdiv0:serving [--json]` | List serving endpoints. |
+| `/qdiv0:serving [--json]` | List serving endpoints with kind; media endpoints also show billing lane and their command/tool. |
 | `/qdiv0:serving-create <name> --instance <id> [--display-name <text>] [--type <type>]` | Create a serving endpoint (confirmed). |
 | `/qdiv0:deployments` | List deployments. |
 | `/qdiv0:gpus [--tier <value>] [--min-vram <n>] [--limit <n>] [--refresh]` | GPU catalog, cheapest first. |
@@ -165,6 +168,9 @@ Banked resets use `GET /v1/billing/subscriptions` and `POST /v1/billing/subscrip
 | `/qdiv0:wait <id> [--for running\|stopped] [--timeout-seconds N]` | Poll until the state is reached, failed or timed out (default 600 s, 10–3600). |
 | `/qdiv0:video <model> <prompt> [--task t2va\|fl2va\|ref2va] [--duration 4-15] [--aspect-ratio adaptive\|21:9\|16:9\|4:3\|1:1\|3:4\|9:16] [--short-edge 480\|768] [--reference <path>]... [--output <path>] [--no-wait] [--timeout-ms <ms>]` | Generate video through QDivZero, wait for it, download the MP4 and report its size and path (personal key; the serving deployment bills per second while active). [docs/video.md](docs/video.md) |
 | `/qdiv0:video --job <id> [--action status\|cancel\|download] [--output <path>]` | Check, cancel or download an existing video job. |
+| `/qdiv0:image <model> <prompt> [--n <count>] [--size <WxH>] [--quality <text>] [--style <text>] [--seed <int>] [--width <int>] [--height <int>] [--steps <int>] [--guidance-scale <number>] [--output <path>]` | Generate image(s) through QDivZero, save them and report each path and byte size (personal key). [docs/media.md](docs/media.md) |
+| `/qdiv0:speech <model> <text> [--voice <voice>] [--language <lang>] [--instructions <text>] [--format <format>] [--speed <number>] [--seed <int>] [--output <path>]` | Turn text into narration audio through QDivZero, save it and report path and byte size (personal key). [docs/media.md](docs/media.md) |
+| `/qdiv0:transcribe <model> <file> [--language <lang>] [--format json\|verbose_json\|diarized_json] [--timestamps word\|segment]... [--output <path>]` | Transcribe a local audio file through QDivZero, print the transcript and optionally save it (personal key). [docs/media.md](docs/media.md) |
 
 ## Plans and costs
 
@@ -184,7 +190,7 @@ In Pi, costs are shown with a `$` prefix, but for `qdiv0` these numbers are **AI
 | Variable | What it does |
 | --- | --- |
 | `QDIV0_API_KEY` | Account key (`tk_…`), used when `/login qdiv0` has not stored one. Chat, model refresh, `qdiv0_read_document`, `/qdiv0:credits` and the web-search fallback use it. |
-| `QDIV0_USER_API_KEY` | Personal key (`uk_…`) for `/qdiv0:deployments`, `/qdiv0:gpus`, `/qdiv0:video` / `qdiv0_video` and the `qdiv0_web_search` raw-results lane; it wins over the personal key stored by `/login qdiv0`. |
+| `QDIV0_USER_API_KEY` | Personal key (`uk_…`) for `/qdiv0:deployments`, `/qdiv0:gpus`, `/qdiv0:video` / `qdiv0_video`, `/qdiv0:image` / `qdiv0_image`, `/qdiv0:speech` / `qdiv0_speech`, `/qdiv0:transcribe` / `qdiv0_transcribe` and the `qdiv0_web_search` raw-results lane; it wins over the personal key stored by `/login qdiv0`. |
 | `QDIV0_DOCUMENT_TIMEOUT_MS` | Optional timeout in milliseconds for `qdiv0_read_document`. Whole digits only, clamped to `1000`–`1800000`; invalid values fall back to the automatic timeout. |
 | `QDIV0_WEB_SEARCH_TIMEOUT_MS` | Optional total time budget in milliseconds for `qdiv0_web_search`. Whole digits only, clamped to `1000`–`1800000`; invalid values fall back to the `90 s` default; an explicit `timeoutMs` wins. |
 | `PI_CODING_AGENT_DIR` | Pi's agent directory; the model filter lives there as `qdiv0.json` (default `~/.pi/agent`). |
@@ -220,11 +226,12 @@ Or add `qdiv0.json` with `visibleModels` and `hiddenModels`; see [Choosing which
 | A write tool refuses: "needs an interactive Pi session to confirm" or "requires explicit confirmation (confirmed=true)" | Write tools act only in an interactive Pi session after the confirm dialog, and need `confirmed: true` from the agent. |
 | API-key create or revoke returns 401/403 | It needs a personal `uk_` key; an account key is rejected. |
 | `qdiv0_video` reports a job is still running after a timeout | The wait limit (`timeoutMs`, default 600000 ms) passed. The job was not cancelled or resubmitted; check it later with `/qdiv0:video --job <id> status` or `qdiv0_video` with `jobId` and `action: "status"`. A 15 s job can outlive a 900 s deployment idle timeout; video deployments created by `/qdiv0:create` default to 3600 s. |
+| An image, speech or transcription call fails for balance or credits | The error names the complementary serving endpoint of the same model when `/qdiv0:serving` reports one (for example `public:h3-image` → `subscription:minimax/h3-image`), or points to `/qdiv0:balance` and `/qdiv0:credits`. Nothing was generated or saved. |
 | A video job fails with `Insufficient balance or video billing unavailable` | `public:` video models bill against your euro balance; `subscription:` models bill against AI credits. Use the `subscription:` variant of the same model (for example `subscription:minimax/h3-lite`) when your account has credits. |
 | `qdiv0_video` fails with `Video generation failed at the runtime` | Check the job error with `/qdiv0:video --job <id> status`. A transparent PNG reference is a known cause: the tool warns when a PNG has an alpha channel, so replace it with the same logo flattened onto an opaque JPEG frame, and keep the serving deployment active while the job runs. |
 | A saved session uses `qwen-3.8-27b` | qdiv0 routes it to Qwen 4 35B-A3B; the id stays registered and labelled `Qwen 3.8 27B (alias of Qwen4 35B-A3B)`. |
 
-More detail: [docs/documents.md](docs/documents.md), [docs/web-search.md](docs/web-search.md), [docs/video.md](docs/video.md), [docs/deployments.md](docs/deployments.md), [docs/models.md](docs/models.md), [docs/prompt-cache.md](docs/prompt-cache.md).
+More detail: [docs/documents.md](docs/documents.md), [docs/web-search.md](docs/web-search.md), [docs/video.md](docs/video.md), [docs/media.md](docs/media.md), [docs/deployments.md](docs/deployments.md), [docs/models.md](docs/models.md), [docs/prompt-cache.md](docs/prompt-cache.md).
 
 ## Offline fallback
 
@@ -237,6 +244,7 @@ A successful live refresh publishes the live catalog so Pi saves it, and the nex
 - [docs/documents.md](docs/documents.md) — `qdiv0_read_document`: parameters, timeout formula, workbooks, context limit.
 - [docs/web-search.md](docs/web-search.md) — `qdiv0_web_search`: lanes, quality guard, timeouts, retries, output limits.
 - [docs/video.md](docs/video.md) — `qdiv0_video` and `/qdiv0:video`: video jobs, parameters, API limits, tasks, timings and serving endpoints.
+- [docs/media.md](docs/media.md) — serving endpoint classification and billing lanes, `qdiv0_image`, `qdiv0_speech` and `qdiv0_transcribe` with their commands and confirmed API fields.
 - [docs/deployments.md](docs/deployments.md) — deployments, GPUs, serving endpoints and confirmation.
 - [docs/credits-and-account.md](docs/credits-and-account.md) — credits, balance, pricing, accounts and API keys.
 - [docs/models.md](docs/models.md) — tiers, labels, Fusion, Qwen 3.8 27B alias, filter details and the offline snapshot.

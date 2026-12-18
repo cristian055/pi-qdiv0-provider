@@ -4,6 +4,22 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.21.0] - 2026-12-18
+
+### Added
+
+- `/qdiv0:serving` and the `qdiv0_serving` tool now classify every serving endpoint as `chat`, `embedding`, `image`, `video`, `audio` or `other` from the API type fields (`workload_kind`, model `endpoint_type`) and, when absent, from the served model name or family; unknown endpoints stay `other` and are never guessed as `chat`. Media endpoints include their billing lane when the serving name does not already state it and point at the command and tool that use them (image → `/qdiv0:image` / `qdiv0_image`, video → `/qdiv0:video` / `qdiv0_video`, speech → `/qdiv0:speech` / `qdiv0_speech`, transcription → `/qdiv0:transcribe` / `qdiv0_transcribe`). `--json` keeps every raw endpoint field and adds `kind`, plus `media_kind`, `billing_lane`, `command` and `tool` for media endpoints. Media models are still not registered as selectable chat models in Pi.
+- `qdiv0_image` agent tool and `/qdiv0:image` command generate images through QDivZero's `POST /v1/images/generations` JSON API (`model`, `prompt`, `n`, `size`, `quality`, `style`, `seed`, `width`, `height`, `num_inference_steps`, `guidance_scale`), decode the confirmed `data[].b64_json` payloads, save the files locally (`outputPath`, or numbered files when several images are returned) and report each saved path and byte size. Validation failures warn and send nothing; needs a personal `uk_` key and sends `X-Account-Id`; a failed request never claims success.
+- `qdiv0_speech` agent tool and `/qdiv0:speech` command turn text into narration audio through QDivZero's `POST /v1/audio/speech` JSON API (`model`, `text` sent as `input`, `voice`, `language`, `instructions`, `response_format` default `mp3`, `speed`, `seed`), save the returned audio bytes and report path and byte size.
+- `qdiv0_transcribe` agent tool and `/qdiv0:transcribe` command transcribe a local audio file through QDivZero's `POST /v1/audio/transcriptions` multipart API (`model`, `file`, `language`, `response_format` `json`/`verbose_json`/`diarized_json`, `timestamp_granularities`), print the transcript and optionally save it with `outputPath`.
+- Media tools name the complementary billing variant when a balance or credits failure occurs and the serving catalog reports one (for example `public:h3-image` → `subscription:minimax/h3-image`), and fall back to pointing at `/qdiv0:balance` and `/qdiv0:credits`; they never retry or claim success.
+- `docs/media.md` documents serving endpoint classification, media billing lanes and the image, speech and transcription tools with their confirmed API fields.
+
+### Changed
+
+- README documents that image, video, speech and transcription models are available through the plugin commands and tools even though Pi does not list them in the chat model picker.
+- `package.json` and `package-lock.json` are bumped to 0.21.0.
+
 ## [0.20.0] - 2026-12-18
 
 ### Added
