@@ -76,9 +76,31 @@ export interface AuthResult {
 	source?: string;
 }
 
+export interface AuthInfoLink {
+	url: string;
+	label?: string;
+}
+
+/** Login progress events Pi can show or open (mirrors pi-ai's AuthEvent). */
+export type AuthEvent =
+	| { type: "info"; message: string; links?: readonly AuthInfoLink[] }
+	| { type: "auth_url"; url: string; instructions?: string }
+	| {
+			type: "device_code";
+			userCode: string;
+			verificationUri: string;
+			openBrowserOnConfirm?: boolean;
+			copyCodeOnConfirm?: boolean;
+			intervalSeconds?: number;
+			expiresInSeconds?: number;
+	  }
+	| { type: "progress"; message: string };
+
 export interface ProviderAuthInteraction {
 	signal: AbortSignal;
 	prompt(options: AuthPrompt): Promise<string>;
+	/** Pi shows info events and opens auth_url events; optional for older hosts. */
+	notify?(event: AuthEvent): void;
 }
 
 /** Prompt shapes accepted by Pi's login interaction. */
@@ -124,6 +146,12 @@ export interface CreateQdiv0ProviderOptions {
 	resolveApi?: () => Promise<OpenAICompletionsStreams>;
 	/** Overrides how login and the deployments commands read the stored credential. */
 	readStoredCredential?: StoredCredentialReader;
+	/** Hostname used in the suggested models key name; tests inject it. */
+	hostname?: () => string;
+	/** Clock used for the suggested models key date; tests inject it. */
+	now?: () => Date;
+	/** Receives the billing account the user picked on the login account question. */
+	selectAccount?: (id: string) => void;
 	/**
 	 * Optional best-effort rewrite for a stream error message. The extension wires the
 	 * reset hint here; without it, insufficient-credit errors stay unchanged.
@@ -190,7 +218,7 @@ export function storedPersonalApiKey(credential?: ApiKeyCredential): string | un
 	return personalKey ? personalKey : undefined;
 }
 
-function storedAccountApiKey(credential?: ApiKeyCredential): string | undefined {
+export function storedAccountApiKey(credential?: ApiKeyCredential): string | undefined {
 	if (credential?.type !== "api_key") return undefined;
 	const accountKey = credential.key?.trim();
 	return accountKey ? accountKey : undefined;
@@ -302,7 +330,7 @@ const UNREADABLE_CREDENTIAL_ERROR =
  * qdiv0 credential — aborts login with the same message. `undefined` means nothing
  * is stored and login may proceed.
  */
-async function readStoredCredentialForLogin(
+export async function readStoredCredentialForLogin(
 	read: StoredCredentialReader,
 ): Promise<ApiKeyCredential | undefined> {
 	let stored: unknown;
@@ -318,7 +346,7 @@ async function readStoredCredentialForLogin(
 }
 
 /** The status label for one key, never including key material. */
-function keyStatusLabel(stored: boolean, envName: string): string {
+export function keyStatusLabel(stored: boolean, envName: string): string {
 	if (stored) return "✓ saved";
 	return process.env[envName]?.trim() ? `✓ from ${envName}` : "not set";
 }
@@ -705,70 +733,16 @@ export async function createQdiv0Provider(
 			apiKey: {
 				name: "qdiv0 API key",
 				login: async (interaction) => {
-					interaction.signal.throwIfAborted();
-					// The store is read first so the labels can say what is already set, and an
-					// unreadable store aborts here, before any prompt, so a stored key is never dropped.
-					const stored = await readStoredCredentialForLogin(readStoredCredential);
-					interaction.signal.throwIfAborted();
-
-					const accountStatus = keyStatusLabel(
-						storedAccountApiKey(stored) !== undefined,
-						QDIV0_API_KEY_ENV,
-					);
-					const personalStatus = keyStatusLabel(
-						storedPersonalApiKey(stored) !== undefined,
-						QDIV0_USER_API_KEY_ENV,
-					);
-
-					// Pi resolves the chosen option id; any other answer keeps the historical account flow.
-					const addsPersonalKey =
-						(await interaction.prompt({
-							type: "select",
-							message: "Which qdiv0 key do you want to add?",
-							options: [
-								{
-									id: QDIV0_ACCOUNT_KEY_CHOICE_ID,
-									label: `Account key (tk_…) — models, chat and credits · ${accountStatus}`,
-								},
-								{
-									id: QDIV0_PERSONAL_KEY_CHOICE_ID,
-									label: `Personal key (uk_…) — deployments and GPUs · ${personalStatus}`,
-								},
-							],
-						})) === QDIV0_PERSONAL_KEY_CHOICE_ID;
-					interaction.signal.throwIfAborted();
-
-					const rawKey = await interaction.prompt({
-						type: "secret",
-						message: addsPersonalKey
-							? "Enter qdiv0 personal API key (uk_…)"
-							: "Enter qdiv0 account API key (tk_…)",
-					});
-					interaction.signal.throwIfAborted();
-
-					const enteredKey = rawKey.trim();
-					if (!enteredKey) {
-						throw new Error("qdiv0 API key cannot be empty");
-					}
-
-					// Pi replaces the whole stored credential on login, so keep the key not being added.
-					if (addsPersonalKey) {
-						const accountKey = storedAccountApiKey(stored);
-						return {
-							type: "api_key",
-							...(accountKey ? { key: accountKey } : {}),
-							env: { [QDIV0_USER_API_KEY_ENV]: enteredKey },
-						};
-					}
-
-					const personalKey = storedPersonalApiKey(stored);
-					return {
-						type: "api_key",
-						key: enteredKey,
-						...(personalKey
-							? { env: { [QDIV0_USER_API_KEY_ENV]: personalKey } }
-							: {}),
-					};
+					// Loaded lazily: login.ts uses http.ts, which imports this module, so a static
+					// import here would evaluate http.ts before this module finishes initializing.
+					const { createQdiv0Login } = await import("./login.ts");
+					return createQdiv0Login({
+						fetchImpl: options.fetchImpl,
+						readStoredCredential,
+						hostname: options.hostname,
+						now: options.now,
+						selectAccount: options.selectAccount,
+					})(interaction);
 				},
 				resolve: async (input) => {
 					input.signal.throwIfAborted();
