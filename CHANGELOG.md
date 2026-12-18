@@ -4,6 +4,20 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.23.0] - 2026-12-18
+
+### Added
+
+- `/login qdiv0` now walks through a one-key sign-in. It opens the personal key page (`https://platform.qdiv0.com/en/settings/user/api-keys`) and shows the URL, then asks for one key. A personal key (`uk_…`) is checked immediately with `GET /v1/auth/me` (with a `GET /v1/accounts/current` fallback when that endpoint rejects API keys) and greets the user by email. When the user belongs to several accounts, login asks which account the models are billed to and selects it like `/qdiv0:account-use`. It then offers to create the models key (`tk_…`) with the suggested, editable description `Pi · <hostname without .local> · <YYYY-MM-DD>` through `POST /v1/api-keys` with `X-Account-Id`, stores it as the account key and never prints it. Declining stores only the personal key and says chat needs a models key. The login closes with a summary naming the user, the account and the created key.
+- A pasted models key (`tk_…`) is detected by prefix and stored as the account key, with a plain explanation that commands and tools need the personal key. Any other value, a rejected key (401/403) or a network error shows a clear message and stores nothing.
+- Existing users with both keys stored see their per-key status marks and can replace one key without losing the other; pasting a models key manually stays available as the advanced option. A created key whose secret is missing from the response, or whose save fails, is named in the message so it can be revoked in the QDivZero console under <https://platform.qdiv0.com/en/account/api-keys>.
+
+### Changed
+
+- The login flow lives in `src/login.ts`, reuses `src/http.ts`, and the shared in-memory active account moved to `src/active-account.ts` (still re-exported from `src/accounts.ts`). `src/provider.ts` login options accept `hostname`, `now` and `selectAccount` for tests.
+- README onboarding, the `/login qdiv0` help and error text in the README and the new login section in `docs/credits-and-account.md` describe the one-key flow and the console URLs.
+- `package.json` and `package-lock.json` are bumped to 0.23.0.
+
 ## [0.22.0] - 2026-12-18
 
 ### Added

@@ -1,5 +1,18 @@
 # Credits, account and API keys
 
+## Signing in with `/login qdiv0`
+
+Run `/login qdiv0` in Pi. Login opens the personal key page (`https://platform.qdiv0.com/en/settings/user/api-keys`) and shows the link, then asks for one key:
+
+- Paste a personal key (`uk_…`). Login checks it with `GET /v1/auth/me` and greets you with your email. Some deployments only accept session credentials on that endpoint and answer 401 to API keys; login then verifies the key with `GET /v1/accounts/current` and greets with the account owner email from `GET /v1/accounts/current/members`. A 401 or 403 from both, a network error or an unexpected HTTP error shows a clear message and stores nothing.
+- If you belong to more than one account, login asks which account the models are billed to and selects it in memory the same way `/qdiv0:account-use` does. With one account there is no question.
+- Login offers to create a models key (`tk_…`) with the suggested description `Pi · <hostname without .local> · <YYYY-MM-DD>` (for example `Pi · MacBook-de-Cristian · 2026-12-18`). The name is editable and Enter accepts it. The key is created with `POST /v1/api-keys`, the account as `X-Account-Id` and `{ "description": "<name>" }`, stored as the account key and never printed. Declining stores only the personal key and says chat needs a models key.
+- A pasted models key (`tk_…`) is accepted by prefix and stored as the account key; login explains that commands and tools still need the personal key. Any other value is rejected and nothing is stored.
+- When both keys are already stored, login shows their status marks (`✓ saved`, `✓ from QDIV0_API_KEY`, `✓ from QDIV0_USER_API_KEY`, or `not set`) and lets you replace one key without losing the other. Pasting a models key manually stays available as the advanced option.
+- Login closes with a summary that names you, the selected account and the created key name. If a key was created but saving the login fails, revoke it by that name in the QDivZero console under <https://platform.qdiv0.com/en/account/api-keys>.
+
+Cancelling any prompt or a failed step leaves the stored credential as it was. `QDIV0_API_KEY` and `QDIV0_USER_API_KEY` keep working as fallbacks; both keys live in Pi's credential store.
+
 ## Checking your AI-credit balance
 
 Run `/qdiv0:credits` inside Pi to see your subscription's AI-credit balance:

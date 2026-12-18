@@ -7,7 +7,7 @@
 - [video.md](video.md) — `qdiv0_video` and `/qdiv0:video`: video jobs, parameters, limits and serving endpoints.
 - [media.md](media.md) — serving endpoint classification, media billing lanes, and `qdiv0_image`, `qdiv0_speech` and `qdiv0_transcribe` with their commands.
 - [deployments.md](deployments.md) — deployments, GPUs and serving endpoints.
-- [credits-and-account.md](credits-and-account.md) — credits, balance, pricing, account and API keys.
+- [credits-and-account.md](credits-and-account.md) — signing in with `/login qdiv0`, credits, balance, pricing, account and API keys.
 - [models.md](models.md) — tiers, labels, the model filter and the offline snapshot.
 - [prompt-cache.md](prompt-cache.md) — prompt cache and warming.
 - [migration.md](migration.md) — migrating from `qdivzero-cli`.

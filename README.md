@@ -36,14 +36,17 @@ Prerequisites: Pi installed, a QDivZero account, and at least one QDivZero API k
 
 2. **Authenticate**
 
-   Start `pi` and run `/login qdiv0`. It first asks which key you want to add, then asks only for that key:
+   Start `pi` and run `/login qdiv0`. Login opens the personal key page (`https://platform.qdiv0.com/en/settings/user/api-keys`) and shows the link. Create a personal key (`uk_…`), copy it and paste it:
 
-   - **Account key (`tk_…`) — models, chat and credits.** Needed for chat, model refresh and `/qdiv0:credits`.
-   - **Personal key (`uk_…`) — deployments and GPUs.** Needed for the deployment and GPU commands, and for the fast web-search lane.
+   - The plugin checks the key at once and greets you with your email.
+   - If you belong to more than one account, it asks which account the models are billed to.
+   - It offers to create a models key (`tk_…`) for chat with the suggested name `Pi · <computer> · <date>`. Press Enter to accept it or type another name. The new key is stored and never printed. Decline to store only the personal key; chat then needs a models key.
 
-   Each choice shows its status: `✓ saved`, `✓ from QDIV0_API_KEY`, `✓ from QDIV0_USER_API_KEY`, or `not set`. The key you are not adding stays stored, so adding one never forces you to paste the other again. Both live in Pi's credential store (`~/.pi/agent/auth.json` under `qdiv0`); the plugin writes no file of its own.
+   If you paste a models key (`tk_…`) by mistake, the plugin stores it as the models key and tells you that commands and tools still need the personal key. Any other value is rejected and nothing is saved.
 
-   Instead of `/login qdiv0`, you can set `QDIV0_API_KEY` (account key) or `QDIV0_USER_API_KEY` (personal key). See [Configuration and environment variables](#configuration-and-environment-variables).
+   If both keys are already stored, `/login qdiv0` shows their status (`✓ saved`, `✓ from QDIV0_API_KEY`, `✓ from QDIV0_USER_API_KEY`, or `not set`) and lets you replace one key while the other stays stored. Pasting a models key manually remains available as the advanced option.
+
+   Both keys live in Pi's credential store (`~/.pi/agent/auth.json` under `qdiv0`); the plugin writes no file of its own. Instead of `/login qdiv0`, you can set `QDIV0_API_KEY` (models key) or `QDIV0_USER_API_KEY` (personal key). See [Configuration and environment variables](#configuration-and-environment-variables).
 
 3. **Pick a model**
 
@@ -211,7 +214,9 @@ Or add `qdiv0.json` with `visibleModels` and `hiddenModels`; see [Choosing which
 | --- | --- |
 | `qdiv0 concurrency limit (HTTP 429)…` or a non-429 message such as `409: concurrency limit exceeded`, with "The plan allows only a limited number of simultaneous requests (Unlimited Lite: 2)" | Unlimited Lite allows 2 requests in flight. Another request from Pi (a subagent or a background task) may hold the slot. Wait for it or retry. |
 | `402: {"message":"insufficient AI Credits"}` | Your plan's AI credits for this period ran out. With an interactive Pi session and at least one active banked reset, the plugin shows one short modal: `Out of AI credits — use a banked reset?`, then `6 resets available · next expires Dec 20, 7:00 PM GMT-5` and, when credits were spent, `Restores up to 7,234 spent credits.` Choose `Use 1 reset` to redeem with the usual safeguards; a confirmed reset restores spent credits and resumes the interrupted task. Without an interactive UI (or when the modal cannot be shown) and with at least one active reset, the error text keeps the gateway message and adds one line: `You have 6 banked resets (next expires Dec 20, 7:00 PM GMT-5). Run /qdiv0:balance use-reset to restore spent credits.` With zero active resets or a failed or timed-out lookup the message stays unchanged. When no credits were spent this period, no modal appears and the error adds one line: `A reset would not help: no credits were spent this period.` |
-| `qdiv0 … (needs/require) a personal uk_ key … (HTTP 401)` or `(HTTP 403)` | The command or tool needs your personal `uk_` key. Run `/login qdiv0` and add it, or set `QDIV0_USER_API_KEY`. `qdiv0_models` and `qdiv0_accounts` also send the active account as `X-Account-Id`; if the 401 persists after the key is stored, select one with `/qdiv0:account-use <id>`. |
+| `qdiv0 … (needs/require) a personal uk_ key … (HTTP 401)` or `(HTTP 403)` | The command or tool needs your personal `uk_` key. Run `/login qdiv0` and paste it from <https://platform.qdiv0.com/en/settings/user/api-keys>, or set `QDIV0_USER_API_KEY`. `qdiv0_models` and `qdiv0_accounts` also send the active account as `X-Account-Id`; if the 401 persists after the key is stored, select one with `/qdiv0:account-use <id>`. |
+| `/login qdiv0` rejects the key with HTTP 401 or 403 | The key is incomplete or revoked. Copy the whole personal key from <https://platform.qdiv0.com/en/settings/user/api-keys> and run `/login qdiv0` again; nothing is stored. |
+| `/login qdiv0` says the created models key is missing its secret | QDivZero created the key but did not return it. Revoke it by the name shown in the message under <https://platform.qdiv0.com/en/account/api-keys> and run `/login qdiv0` again. |
 | `Missing qdiv0 API key. Run /login qdiv0 or set QDIV0_API_KEY.` | No account key is stored and `QDIV0_API_KEY` is unset. |
 | A model is missing from `/model` | Check the model filter: `/qdiv0:model-filter` shows it. `hiddenModels` wins, and a non-empty `visibleModels` lists only its matches. `/qdiv0:models` shows the raw API catalog, unfiltered. After editing, reopen `/model` or run `/reload`. |
 | `qdiv0 document request does not fit the model's context window …` | The document is larger than the model context. Split the file and call the tool once per part, or ask a narrower question, or retry with `model: "subscription:z.ai/glm-5.3-flash"` (1M context, costs AI credits). |
@@ -232,7 +237,7 @@ Or add `qdiv0.json` with `visibleModels` and `hiddenModels`; see [Choosing which
 | `qdiv0_video` fails with `Video generation failed at the runtime` | Check the job error with `/qdiv0:video --job <id> status`. A transparent PNG reference is a known cause: the tool warns when a PNG has an alpha channel, so replace it with the same logo flattened onto an opaque JPEG frame, and keep the serving deployment active while the job runs. |
 | A saved session uses `qwen-3.8-27b` | qdiv0 routes it to Qwen 4 35B-A3B; the id stays registered and labelled `Qwen 3.8 27B (alias of Qwen4 35B-A3B)`. |
 
-More detail: [docs/documents.md](docs/documents.md), [docs/web-search.md](docs/web-search.md), [docs/video.md](docs/video.md), [docs/media.md](docs/media.md), [docs/deployments.md](docs/deployments.md), [docs/models.md](docs/models.md), [docs/prompt-cache.md](docs/prompt-cache.md).
+More detail: [docs/credits-and-account.md](docs/credits-and-account.md), [docs/documents.md](docs/documents.md), [docs/web-search.md](docs/web-search.md), [docs/video.md](docs/video.md), [docs/media.md](docs/media.md), [docs/deployments.md](docs/deployments.md), [docs/models.md](docs/models.md), [docs/prompt-cache.md](docs/prompt-cache.md).
 
 ## Offline fallback
 
