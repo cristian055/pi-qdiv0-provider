@@ -1,3 +1,4 @@
+import type { ConfirmContext } from "./confirm.ts";
 import type { Qdiv0ListResult } from "./deployments.ts";
 import {
 	MISSING_KEY_MESSAGE,
@@ -7,7 +8,17 @@ import {
 	resolveQdiv0UserKey,
 	type Qdiv0KeyContext,
 } from "./http.ts";
-import { QDIV0_USER_API_KEY_ENV, type StoredCredentialReader } from "./provider.ts";
+import { QDIV0_USER_API_KEY_ENV } from "./provider.ts";
+import {
+	REDEEM_HINT,
+	addResetsToJson,
+	fetchSubscriptions,
+	hasActiveResets,
+	qdiv0UseResetResult,
+	resetsLines,
+	type ResetsOptions,
+	type SubscriptionsSummary,
+} from "./resets.ts";
 
 const BALANCE_PATH = "/billing/balance";
 const PUBLIC_PRICING_PATH = "/public/pricing";
@@ -20,27 +31,25 @@ const PRICING_USAGE = "Usage: /qdiv0:pricing [gpus|models] [--json]";
 const PRICING_KINDS = ["gpus", "models"] as const;
 const REDACTED = "[redacted]";
 
-export interface BillingOptions {
-	fetchImpl?: typeof fetch;
-	/** Overrides how the stored credential is read for the personal key. */
-	readStoredCredential?: StoredCredentialReader;
-	/** Active account from the in-memory store; sent as X-Account-Id when set. */
-	accountId?: () => string | undefined;
-}
+export type BillingOptions = ResetsOptions;
 
-export interface RegisterBillingCommandsOptions extends BillingOptions {}
+export type RegisterBillingCommandsOptions = BillingOptions;
 
-export type BillingCommandContext = Qdiv0KeyContext & {
-	ui: { notify(message: string, type?: "info" | "warning" | "error"): void };
-};
+export type BillingCommandContext = Qdiv0KeyContext &
+	ConfirmContext & {
+		ui: { notify(message: string, type?: "info" | "warning" | "error"): void };
+	};
 
 interface BillingToolDefinition {
 	name: string;
 	label: string;
 	description: string;
+	promptSnippet?: string;
+	promptGuidelines?: string[];
 	parameters: {
 		type: "object";
 		properties: Record<string, { type: string; description: string; enum?: readonly string[] }>;
+		required?: readonly string[];
 		additionalProperties: false;
 	};
 	execute(
@@ -48,7 +57,7 @@ interface BillingToolDefinition {
 		params: Record<string, unknown>,
 		signal: AbortSignal | undefined,
 		onUpdate: unknown,
-		ctx: Qdiv0KeyContext,
+		ctx: Qdiv0KeyContext & ConfirmContext,
 	): Promise<{ content: Array<{ type: "text"; text: string }>; details: undefined }>;
 }
 
@@ -90,17 +99,20 @@ function formatPrice(value: unknown): string {
 	return price === undefined ? "-" : `${price.toFixed(4)} €/h`;
 }
 
+type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
+
 /** Replaces secret-bearing fields so no JSON output carries a credential. */
-function redact(value: unknown): unknown {
+function redact(value: unknown): JsonValue {
 	if (Array.isArray(value)) return value.map(redact);
-	if (value && typeof value === "object") {
-		const out: Record<string, unknown> = {};
+	if (value !== null && typeof value === "object") {
+		const out: { [key: string]: JsonValue } = {};
 		for (const [key, inner] of Object.entries(value)) {
 			out[key] = key === "plaintext_key" ? REDACTED : redact(inner);
 		}
 		return out;
 	}
-	return value;
+	if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") return value;
+	return null;
 }
 
 function jsonText(payload: unknown): string {
@@ -116,6 +128,23 @@ function failure(noun: string, error: unknown): Qdiv0ListResult {
 		};
 	}
 	return { text: `Could not fetch qdiv0 ${noun}: ${errorText(error)}`, level: "error" };
+}
+
+async function subscriptionsFor(
+	apiKey: string,
+	options: BillingOptions,
+): Promise<SubscriptionsSummary | undefined> {
+	try {
+		return await fetchSubscriptions({
+			apiKey,
+			fetch: options.fetchImpl,
+			accountId: options.accountId?.(),
+			timeoutMs: options.timeoutMs,
+		});
+	} catch {
+		// The extra read is optional: a failure keeps the balance output unchanged.
+		return undefined;
+	}
 }
 
 /** The text `/qdiv0:balance` notifies, shared with the `qdiv0_balance` tool. */
@@ -136,12 +165,21 @@ export async function qdiv0BalanceResult(
 			noun: "balance",
 			accountId: options.accountId?.(),
 		});
-		if (parseFlags(args).json) return { text: jsonText(payload), level: "info" };
+		const summary = await subscriptionsFor(apiKey, options);
+		if (parseFlags(args).json) {
+			const record = asRecord(payload);
+			const merged =
+				summary && Object.keys(record).length > 0 ? addResetsToJson(record, summary) : payload;
+			return { text: jsonText(merged), level: "info" };
+		}
 		const record = asRecord(payload);
-		return {
-			text: `qdiv0 balance: ${display(record.balance)} (account ${display(record.account_id)})`,
-			level: "info",
-		};
+		const lines = [`qdiv0 balance: ${display(record.balance)} (account ${display(record.account_id)})`];
+		if (summary) {
+			const nowMs = (options.now ?? Date.now)();
+			lines.push(...resetsLines(summary, nowMs));
+			if (hasActiveResets(summary, nowMs)) lines.push(REDEEM_HINT);
+		}
+		return { text: lines.join("\n"), level: "info" };
 	} catch (error) {
 		return failure("balance", error);
 	}
@@ -252,8 +290,19 @@ export function registerBillingCommands(
 	options: RegisterBillingCommandsOptions = {},
 ): void {
 	pi.registerCommand("qdiv0:balance", {
-		description: "Show your qdiv0 account balance (needs a personal uk_ key)",
+		description:
+			"Show your qdiv0 account balance and banked resets (needs a personal uk_ key); `use-reset` redeems one after confirmation",
 		handler: async (args, ctx) => {
+			const tokens = args.trim().split(/\s+/).filter((token) => token.length > 0);
+			if (tokens[0] === "use-reset") {
+				const result = await qdiv0UseResetResult(
+					tokens.slice(1).join(" "),
+					ctx,
+					{ ...options, source: "command" },
+				);
+				ctx.ui.notify(result.text, result.level);
+				return;
+			}
 			const result = await qdiv0BalanceResult(args, ctx, options);
 			ctx.ui.notify(result.text, result.level);
 		},
@@ -271,8 +320,23 @@ export function registerBillingCommands(
 const BALANCE_PARAMETERS = {
 	type: "object",
 	properties: {
-		json: { type: "boolean", description: "Return the raw balance JSON instead of one line." },
+		json: {
+			type: "boolean",
+			description: "Return the balance JSON, including banked resets, instead of the text summary.",
+		},
 	},
+	additionalProperties: false,
+} as const;
+
+const USE_RESET_PARAMETERS = {
+	type: "object",
+	properties: {
+		confirmed: {
+			type: "boolean",
+			description: "Set true only after the user agreed in chat. Pi still asks the user to confirm.",
+		},
+	},
+	required: ["confirmed"],
 	additionalProperties: false,
 } as const;
 
@@ -305,10 +369,32 @@ export function registerBillingTools(
 		name: "qdiv0_balance",
 		label: "qdiv0 Balance",
 		description:
-			"Read the qdiv0 account balance (read-only). Needs a personal uk_ key; the tool returns the setup message when none is configured.",
+			"Read the qdiv0 account balance and banked resets (read-only). Needs a personal uk_ key; the tool returns the setup message when none is configured.",
 		parameters: BALANCE_PARAMETERS,
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const result = await qdiv0BalanceResult(params.json === true ? JSON_FLAG : "", ctx, options);
+			return textResult(result.text);
+		},
+	});
+
+	pi.registerTool({
+		name: "qdiv0_use_reset",
+		label: "qdiv0 Use Reset",
+		description:
+			"Redeem one banked qdiv0 reset (irreversible; needs a personal uk_ key). Never call unless the user explicitly asks to redeem a reset, and set confirmed=true only after the user agreed in chat; Pi still asks the user to confirm. Re-reads the fresh state first and refuses when zero resets exist.",
+		promptSnippet: "Redeem one banked qdiv0 reset (only when the user explicitly asks)",
+		promptGuidelines: [
+			"Never call qdiv0_use_reset unless the user explicitly asks to redeem a banked reset.",
+			"Set confirmed: true only after the user agreed in chat; Pi still asks the user to confirm the exact action.",
+		],
+		parameters: USE_RESET_PARAMETERS,
+		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+			const result = await qdiv0UseResetResult(
+				"",
+				ctx,
+				{ ...options, source: "tool", confirmed: params.confirmed === true },
+				signal,
+			);
 			return textResult(result.text);
 		},
 	});

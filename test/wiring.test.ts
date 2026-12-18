@@ -15,11 +15,11 @@ const tools = [
 	"qdiv0_deployments", "qdiv0_gpus", "qdiv0_me", "qdiv0_accounts", "qdiv0_models", "qdiv0_serving",
 	"qdiv0_serving_create", "qdiv0_balance", "qdiv0_pricing", "qdiv0_deployment", "qdiv0_usage", "qdiv0_create",
 	"qdiv0_start", "qdiv0_stop", "qdiv0_delete", "qdiv0_update", "qdiv0_preview", "qdiv0_scale", "qdiv0_keys",
-	"qdiv0_key_create", "qdiv0_key_revoke", "qdiv0_wait",
+	"qdiv0_key_create", "qdiv0_key_revoke", "qdiv0_wait", "qdiv0_use_reset",
 ];
 const writeTools = [
 	"qdiv0_create", "qdiv0_start", "qdiv0_stop", "qdiv0_delete", "qdiv0_update", "qdiv0_scale",
-	"qdiv0_serving_create", "qdiv0_key_create", "qdiv0_key_revoke",
+	"qdiv0_serving_create", "qdiv0_key_create", "qdiv0_key_revoke", "qdiv0_use_reset",
 ];
 
 // The extension registers with Pi's default credential reader, which has no injection point, so
@@ -44,6 +44,7 @@ const toolParams: Record<string, Record<string, unknown>> = {
 	qdiv0_serving_create: { name: "n", instance_id: "inst_1", confirmed: true },
 	qdiv0_key_create: { confirmed: true },
 	qdiv0_key_revoke: { id: "key_1", confirmed: true },
+	qdiv0_use_reset: { confirmed: true },
 };
 
 async function load(customFetchImpl?: typeof fetch) {

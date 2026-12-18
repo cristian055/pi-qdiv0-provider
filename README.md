@@ -120,12 +120,15 @@ On Pi builds that support `pi.registerTool`, the plugin registers these read and
 | `qdiv0_update`, `qdiv0_preview` | Change deployment settings (confirmed) or dry-run an update. |
 | `qdiv0_scale`, `qdiv0_wait` | Scale replicas (confirmed) or poll until a deployment reaches a state. |
 | `qdiv0_serving`, `qdiv0_serving_create` | List serving endpoints or create one (confirmed). |
-| `qdiv0_balance`, `qdiv0_pricing` | Account billing balance (personal key) and public price catalogs (no key). |
+| `qdiv0_balance`, `qdiv0_pricing` | Account billing balance and banked resets (personal key), and public price catalogs (no key). |
+| `qdiv0_use_reset` | Redeem one banked reset (confirmed, irreversible). Never call unless the user explicitly asks and confirms. |
 | `qdiv0_me`, `qdiv0_accounts` | User and accounts behind your personal key. |
 | `qdiv0_models` | The fixed model catalog. |
 | `qdiv0_keys`, `qdiv0_key_create`, `qdiv0_key_revoke` | List, create and revoke API keys (create and revoke confirmed). |
 
-Write tools (`qdiv0_create`, the lifecycle tools, `qdiv0_update`, `qdiv0_scale`, `qdiv0_serving_create`, `qdiv0_key_create`, `qdiv0_key_revoke`) also require `confirmed: true`, set only after you agreed in chat; it never skips Pi's confirm dialog. They do nothing when you decline, when the dialog times out, or when Pi has no interactive UI. Details: [docs/deployments.md](docs/deployments.md) and [docs/credits-and-account.md](docs/credits-and-account.md).
+Write tools (`qdiv0_create`, the lifecycle tools, `qdiv0_update`, `qdiv0_scale`, `qdiv0_serving_create`, `qdiv0_key_create`, `qdiv0_key_revoke`, `qdiv0_use_reset`) also require `confirmed: true`, set only after you agreed in chat; it never skips Pi's confirm dialog. They do nothing when you decline, when the dialog times out, or when Pi has no interactive UI. Agents must never redeem a banked reset unless the user explicitly asks and confirms. Details: [docs/deployments.md](docs/deployments.md) and [docs/credits-and-account.md](docs/credits-and-account.md).
+
+Banked resets use `GET /v1/billing/subscriptions` and `POST /v1/billing/subscriptions/credits/banked-resets/redeem`. Those endpoints are not in qdiv0's public API reference and could change without notice; real-key redeem is unverified, and the code reports a clean error if the server rejects it.
 
 ## Commands
 
@@ -134,7 +137,8 @@ Write tools (`qdiv0_create`, the lifecycle tools, `qdiv0_update`, `qdiv0_scale`,
 | Command | What it does |
 | --- | --- |
 | `/qdiv0:credits` | AI-credit balance for your subscription. |
-| `/qdiv0:balance [--json]` | Account billing balance (personal key). |
+| `/qdiv0:balance [--json]` | Account billing balance, banked resets and credits consumed this period (personal key). |
+| `/qdiv0:balance use-reset` | Redeem one banked reset (confirmed). |
 | `/qdiv0:pricing [gpus\|models] [query] [--json]` | Public GPU or model prices; no key needed. |
 | `/qdiv0:me` | Current user behind your personal key. |
 | `/qdiv0:accounts` | List your accounts; the active one is marked `*`. |

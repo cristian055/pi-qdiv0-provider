@@ -14,11 +14,26 @@ If no key is configured it tells you to run `/login qdiv0` or set `QDIV0_API_KEY
 
 ## Balance and public pricing
 
-`/qdiv0:balance [--json]` (tool `qdiv0_balance` with `json: true`) calls `GET /billing/balance`. It needs a personal `uk_` key; without one the tool returns the setup message instead of failing.
+`/qdiv0:balance [--json]` (tool `qdiv0_balance` with `json: true`) calls `GET /billing/balance`, then also `GET /billing/subscriptions` to show banked resets: the remaining count, the expiry as local date and time with the time zone, and "expires in …". It also shows the credits consumed this period (`allowance - available - reserved`) and the period end. When resets exist, the default call adds one hint line: `Redeem one reset with /qdiv0:balance use-reset (asks for confirmation).` The extra read is optional: if it fails (a `tk_`-only setup, HTTP 404, a network error or an unexpected payload), the balance output is unchanged and the reset lines are omitted. With `--json`, the output keeps the existing redaction and 8000-character cap and adds `banked_resets`, `allowance`, `available`, `reserved`, `unit`, `credits_consumed` and `period_end` when reported; no account ids beyond the balance payload are added. It needs a personal `uk_` key; without one the tool returns the setup message instead of failing.
+
+Both `/billing/subscriptions` and its banked-reset redeem endpoint are not in qdiv0's public API reference and could change without notice.
 
 `/qdiv0:pricing [gpus|models] [query] [--json]` (tool `qdiv0_pricing` with `kind` `"gpus"` or `"models"`, optional `query` for models and `json: true`) shows public prices from QDivZero's public endpoints. No key is read or sent. It shows at most 15 rows and accepts only `gpus` (default) or `models`; any other first word shows the usage line. `--json` payloads are capped at 8000 characters with a truncation suffix.
 
+## Banked resets
+
+`/qdiv0:balance use-reset` (tool `qdiv0_use_reset` with `confirmed: true`) redeems one banked reset. Each reset restores spent AI credits for the current period. Both need a personal `uk_` key; with only a `tk_` account key they show the missing-key message.
+
+Before asking, it re-reads `GET /billing/subscriptions` and shows in the confirmation how many resets exist, the nearest expiry, the credits consumed this period (what could be restored), the period end and, when consumed credits are zero, the warning `Your allowance is full. Using a reset will still spend it.` It never sends the redeem request when the fresh read shows zero resets or when you decline. The tool also refuses without `confirmed: true`, and both refuse without an interactive Pi session.
+
+After you confirm it sends `POST /billing/subscriptions/credits/banked-resets/redeem` with an empty JSON body, the active account as `X-Account-Id` and one fresh UUID `Idempotency-Key` per user action. On success it re-reads `/billing/subscriptions` and `/billing/balance` and shows the new available credits, remaining resets and account balance; the redeem response body is ignored. An ambiguous outcome (timeout or network error) sends no automatic retry, re-reads the state and reports what it sees. HTTP 409 reports `No banked resets available`; HTTP 401 or 403 says the key cannot redeem resets and points to the `Use 1 reset` button in the QDivZero console. Redeeming needs a personal `uk_` key.
+
+The redeem endpoint is not in qdiv0's public API reference and could change without notice. Real-key redeem was not verified when this feature shipped; if the server rejects it, the command reports the HTTP status and never claims success.
+
+Agents must never call `qdiv0_use_reset` unless the user explicitly asks to redeem a reset, and must set `confirmed: true` only after the user agreed in chat. Pi still shows its own confirmation dialog.
+
 ## User and accounts
+
 
 All of these need a personal `uk_` key.
 

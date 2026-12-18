@@ -10,6 +10,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - The README now opens with what the plugin gives you and a copy-paste quick start, then covers models, commands, plans and costs, configuration, troubleshooting and the offline fallback. Detailed reference material moved to `docs/`: documents, web search, deployments, credits and account, models, prompt cache and migration from `qdivzero-cli`.
 
+## [0.17.0] - 2026-12-18
+
+### Added
+
+- `/qdiv0:balance` and the `qdiv0_balance` tool now also read `GET /v1/billing/subscriptions` and show banked resets (remaining, local expiry with time zone, "expires in …") plus credits consumed this period and the period end. When resets exist, the default call adds one hint line for `/qdiv0:balance use-reset`. If the extra read fails (a `tk_`-only setup, 404, network error or unexpected shape), the existing balance output is unchanged and the reset lines are omitted. `--json` adds `banked_resets`, `credits_consumed`, `period_end`, `allowance`, `available`, `reserved` and `unit` under the existing redaction and 8000-character cap.
+- `/qdiv0:balance use-reset` (tool `qdiv0_use_reset` with `confirmed: true`) redeems one banked reset after an explicit confirmation that shows the fresh reset count, nearest expiry, credits consumed this period, period end and the full-allowance warning when consumed is zero. It never sends the redeem request with zero resets or without confirmation, sends the active account as `X-Account-Id` and one fresh UUID `Idempotency-Key` per user action, maps 409 to "No banked resets available", maps 401/403 to a message pointing to the `Use 1 reset` console button, re-reads `/billing/subscriptions` and `/billing/balance` on success, and re-reads and reports without retrying on an ambiguous outcome.
+- Tool descriptions and prompt guidelines tell agents never to redeem a reset unless the user explicitly asks and confirms. `/v1/billing/subscriptions` and its redeem endpoint are not in the public API reference and could change; real-key redeem is unverified until the owner runs it.
+
 ## [0.16.5] - 2026-12-18
 
 ### Fixed
