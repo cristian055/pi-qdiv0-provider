@@ -1,6 +1,15 @@
 import type { CreditsContext } from "./credits.ts";
 import type { Qdiv0ListResult } from "./deployments.ts";
 import {
+	currentAccountFrom,
+	fetchCurrentAccount,
+	fetchCurrentAccountMembers,
+	isApiKeyRejection,
+	selectAccountMember,
+	type Qdiv0AccountMember,
+	type Qdiv0CurrentAccount,
+} from "./account-current.ts";
+import {
 	MISSING_KEY_MESSAGE,
 	Qdiv0HttpError,
 	errorText,
@@ -15,6 +24,8 @@ import type { Qdiv0ToolDefinition, Qdiv0ToolResult } from "./tools.ts";
 const ME_PATH = "/auth/me";
 const ACCOUNTS_PATH = "/accounts";
 const NOUN = "accounts";
+const WEB_CONSOLE_URL = "https://platform.qdiv0.com";
+const FULL_LIST_NEEDS_WEB = "full list needs the web";
 const MAX_JSON_CHARS = 8000;
 const TRUNCATED_SUFFIX = "…(truncated)";
 const REDACTED = "[redacted]";
@@ -41,6 +52,13 @@ interface Qdiv0Membership {
 	account?: { id?: string; name?: string };
 }
 
+interface Qdiv0AccountsLoad {
+	memberships: Qdiv0Membership[];
+	limited: boolean;
+	payload: unknown;
+	currentAccountPayload?: unknown;
+}
+
 function asRecord(value: unknown): Record<string, unknown> {
 	return value !== null && typeof value === "object" && !Array.isArray(value)
 		? (value as Record<string, unknown>)
@@ -51,24 +69,46 @@ function text(value: unknown): string {
 	return typeof value === "string" && value.length > 0 ? value : "-";
 }
 
+function nonEmptyText(value: unknown): string | undefined {
+	return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
 function hasJsonFlag(args: string): boolean {
 	return args.split(/\s+/).includes(JSON_FLAG);
 }
 
-function redact(value: unknown): unknown {
+type RedactedJson = string | number | boolean | null | RedactedJson[] | { [key: string]: RedactedJson };
+
+function asObjectMap(value: unknown): Record<string, unknown> | undefined {
+	return value !== null && typeof value === "object" && !Array.isArray(value)
+		? (value as Record<string, unknown>)
+		: undefined;
+}
+
+function redact(value: unknown): RedactedJson {
 	if (Array.isArray(value)) return value.map(redact);
-	if (value !== null && typeof value === "object") {
-		return Object.fromEntries(
-			Object.entries(value).map(([key, item]) => [key, key === "plaintext_key" ? REDACTED : redact(item)]),
-		);
+	const record = asObjectMap(value);
+	if (record !== undefined) {
+		const redacted: { [key: string]: RedactedJson } = {};
+		for (const [key, item] of Object.entries(record)) {
+			redacted[key] = key === "plaintext_key" ? REDACTED : redact(item);
+		}
+		return redacted;
 	}
-	return value;
+	if (value === null || typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+		return value;
+	}
+	return null;
+}
+
+function scrub(value: string, apiKey: string): string {
+	return value.split(apiKey).join(REDACTED);
 }
 
 /** Pretty JSON with secrets removed and capped at 8000 characters. */
 function jsonText(payload: unknown, apiKey: string): string {
 	let json = JSON.stringify(redact(payload), null, 2) ?? "null";
-	json = json.split(apiKey).join(REDACTED);
+	json = scrub(json, apiKey);
 	return json.length > MAX_JSON_CHARS ? `${json.slice(0, MAX_JSON_CHARS)}${TRUNCATED_SUFFIX}` : json;
 }
 
@@ -89,6 +129,65 @@ function activeAccountOf(options: Qdiv0AccountOptions): string | undefined {
 	return options.accountId?.() ?? qdiv0ActiveAccount.get();
 }
 
+function membershipFromCurrent(account: Qdiv0CurrentAccount): Qdiv0Membership {
+	const id = account.id;
+	const name = account.name ?? id;
+	const accountRecord = id !== undefined || name !== undefined
+		? { ...(id !== undefined ? { id } : {}), ...(name !== undefined ? { name } : {}) }
+		: undefined;
+	return {
+		...(id !== undefined ? { account_id: id } : {}),
+		...(accountRecord !== undefined ? { account: accountRecord } : {}),
+	};
+}
+
+/**
+ * Loads the accounts list. The live gateway answers 401 to API keys on GET /accounts, so
+ * an auth rejection (or an empty list) falls back to the selected account endpoint.
+ */
+async function loadAccounts(apiKey: string, options: Qdiv0AccountOptions): Promise<Qdiv0AccountsLoad> {
+	const active = activeAccountOf(options);
+	let listRejected = false;
+	try {
+		const payload = await qdiv0Request({
+			apiKey,
+			method: "GET",
+			path: ACCOUNTS_PATH,
+			accountId: active,
+			fetch: options.fetchImpl,
+			noun: NOUN,
+		});
+		const memberships = membershipsFrom(payload);
+		if (memberships.length > 0) return { memberships, limited: false, payload };
+	} catch (error) {
+		if (!isApiKeyRejection(error)) throw error;
+		listRejected = true;
+	}
+
+	let currentPayload: unknown;
+	try {
+		currentPayload = await fetchCurrentAccount(apiKey, {
+			accountId: active,
+			fetch: options.fetchImpl,
+			noun: NOUN,
+		});
+	} catch (error) {
+		if (listRejected) throw error;
+		return { memberships: [], limited: false, payload: undefined };
+	}
+	const current = currentAccountFrom(currentPayload);
+	if (!current) {
+		if (listRejected) throw new Error("qdiv0 accounts request returned an invalid payload");
+		return { memberships: [], limited: false, payload: undefined };
+	}
+	return {
+		memberships: [membershipFromCurrent(current)],
+		limited: true,
+		payload: undefined,
+		currentAccountPayload: currentPayload,
+	};
+}
+
 async function accountsRequest(
 	ctx: Qdiv0KeyContext,
 	options: Qdiv0AccountOptions,
@@ -103,7 +202,7 @@ async function accountsRequest(
 		if (error instanceof Qdiv0HttpError && (error.status === 401 || error.status === 403)) {
 			return { text: personalKeyMessage(NOUN, error.status), level: "error" };
 		}
-		return { text: `Could not fetch qdiv0 ${NOUN}: ${errorText(error)}`, level: "error" };
+		return { text: `Could not fetch qdiv0 ${NOUN}: ${scrub(errorText(error), apiKey)}`, level: "error" };
 	}
 }
 
@@ -114,16 +213,83 @@ export async function qdiv0MeResult(
 	options: Qdiv0AccountOptions = {},
 ): Promise<Qdiv0ListResult> {
 	return accountsRequest(ctx, options, async (apiKey) => {
-		const payload = await qdiv0Request({
-			apiKey,
-			method: "GET",
-			path: ME_PATH,
-			fetch: options.fetchImpl,
-			noun: NOUN,
-		});
-		if (hasJsonFlag(args)) return { text: jsonText(payload, apiKey), level: "info" };
-		const me = asRecord(payload);
-		return { text: `qdiv0 user: ${text(me.email)} · id=${text(me.user_id)}`, level: "info" };
+		let mePayload: unknown;
+		let fromFallback = false;
+		try {
+			mePayload = await qdiv0Request({
+				apiKey,
+				method: "GET",
+				path: ME_PATH,
+				fetch: options.fetchImpl,
+				noun: NOUN,
+			});
+		} catch (error) {
+			if (!isApiKeyRejection(error)) throw error;
+			fromFallback = true;
+		}
+
+		let currentAccountPayload: unknown;
+		let currentAccount: Qdiv0CurrentAccount | undefined;
+		try {
+			const payload = await fetchCurrentAccount(apiKey, {
+				fetch: options.fetchImpl,
+				noun: NOUN,
+			});
+			const parsed = currentAccountFrom(payload);
+			if (parsed) {
+				currentAccountPayload = payload;
+				currentAccount = parsed;
+			} else if (fromFallback) {
+				throw new Error("qdiv0 accounts request returned an invalid payload");
+			}
+		} catch (error) {
+			if (fromFallback) throw error;
+		}
+
+		let member: Qdiv0AccountMember | undefined;
+		if (fromFallback) {
+			try {
+				member = selectAccountMember(
+					await fetchCurrentAccountMembers(apiKey, {
+						accountId: currentAccount?.id,
+						fetch: options.fetchImpl,
+						noun: NOUN,
+					}),
+				);
+			} catch {
+				member = undefined;
+			}
+		}
+
+		if (hasJsonFlag(args)) {
+			const userPayload = fromFallback
+				? member
+					? {
+							...(member.email !== undefined ? { email: member.email } : {}),
+							...(member.userId !== undefined ? { user_id: member.userId } : {}),
+							...(member.role !== undefined ? { role: member.role } : {}),
+						}
+					: currentAccount
+						? { name: currentAccount.name ?? currentAccount.id }
+						: null
+				: mePayload;
+			return {
+				text: jsonText({ user: userPayload ?? null, account: currentAccountPayload ?? null }, apiKey),
+				level: "info",
+			};
+		}
+
+		const me = fromFallback ? undefined : asRecord(mePayload);
+		const email = nonEmptyText(me?.email) ?? member?.email;
+		const userId = nonEmptyText(me?.user_id) ?? member?.userId;
+		const displayUser = email ?? currentAccount?.name ?? currentAccount?.id ?? "your qdiv0 account";
+		const lines = [userId !== undefined ? `qdiv0 user: ${displayUser} · id=${userId}` : `qdiv0 user: ${displayUser}`];
+		if (currentAccount) {
+			const accountName = currentAccount.name ?? currentAccount.id ?? "-";
+			const accountId = currentAccount.id !== undefined ? ` · id=${currentAccount.id}` : "";
+			lines.push(`qdiv0 account: ${accountName}${accountId}`);
+		}
+		return { text: lines.join("\n"), level: "info" };
 	});
 }
 
@@ -134,22 +300,36 @@ export async function qdiv0AccountsResult(
 	options: Qdiv0AccountOptions = {},
 ): Promise<Qdiv0ListResult> {
 	return accountsRequest(ctx, options, async (apiKey) => {
-		const payload = await qdiv0Request({
-			apiKey,
-			method: "GET",
-			path: ACCOUNTS_PATH,
-			accountId: activeAccountOf(options),
-			fetch: options.fetchImpl,
-			noun: NOUN,
-		});
-		if (hasJsonFlag(args)) return { text: jsonText(payload, apiKey), level: "info" };
+		const load = await loadAccounts(apiKey, options);
+		if (hasJsonFlag(args)) {
+			if (!load.limited) return { text: jsonText(load.payload, apiKey), level: "info" };
+			return {
+				text: jsonText(
+					{
+						limited: true,
+						source: "accounts/current",
+						note: `The full list needs the web (${WEB_CONSOLE_URL}).`,
+						current_account: load.currentAccountPayload,
+						memberships: load.memberships,
+					},
+					apiKey,
+				),
+				level: "info",
+			};
+		}
+		if (load.memberships.length === 0) {
+			return { text: "No qdiv0 accounts were found for this personal key.", level: "warning" };
+		}
 
-		const memberships = membershipsFrom(payload);
-		const active = options.accountId?.() ?? qdiv0ActiveAccount.get();
-		const lines = [`qdiv0 accounts: ${memberships.length}`];
-		for (const membership of memberships) {
+		const active = activeAccountOf(options);
+		const header = load.limited
+			? `qdiv0 accounts: ${load.memberships.length} · showing the current account only; the ${FULL_LIST_NEEDS_WEB} (${WEB_CONSOLE_URL})`
+			: `qdiv0 accounts: ${load.memberships.length}`;
+		const lines = [header];
+		for (const membership of load.memberships) {
 			const id = accountIdOf(membership);
-			const mark = id !== undefined && id === active ? "*" : " ";
+			const isActive = id !== undefined && (id === active || (load.limited && active === undefined));
+			const mark = isActive ? "*" : " ";
 			lines.push(
 				`${mark} ${text(membership.account?.name ?? id)} · id=${text(id)} · role=${text(membership.role)}`,
 			);
@@ -168,19 +348,15 @@ export async function qdiv0AccountUseResult(
 	if (!id) return { text: USAGE, level: "warning" };
 
 	return accountsRequest(ctx, options, async (apiKey) => {
-		const payload = await qdiv0Request({
-			apiKey,
-			method: "GET",
-			path: ACCOUNTS_PATH,
-			accountId: activeAccountOf(options),
-			fetch: options.fetchImpl,
-			noun: NOUN,
-		});
-		const match = membershipsFrom(payload).find((membership) => accountIdOf(membership) === id);
+		const load = await loadAccounts(apiKey, options);
+		const match = load.memberships.find((membership) => accountIdOf(membership) === id);
 		// The id is not echoed back: a mistyped secret must not reappear in the notification.
 		if (!match) {
+			const base = "Unknown account id. Run /qdiv0:accounts to list your accounts.";
 			return {
-				text: "Unknown account id. Run /qdiv0:accounts to list your accounts.",
+				text: load.limited
+					? `${base} The ${FULL_LIST_NEEDS_WEB} (${WEB_CONSOLE_URL}).`
+					: base,
 				level: "warning",
 			};
 		}
@@ -253,7 +429,7 @@ export function registerAccountsTools(
 		name: "qdiv0_me",
 		label: "qdiv0 Me",
 		description:
-			"Show the qdiv0 user behind the personal key (read-only). Requires a personal uk_ key.",
+			"Show the qdiv0 user behind the personal key and the current account (read-only). Requires a personal uk_ key.",
 		parameters: JSON_PARAMETERS,
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const args = params.json === true ? JSON_FLAG : "";

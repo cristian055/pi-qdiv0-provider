@@ -1,4 +1,11 @@
 import { hostname as osHostname } from "node:os";
+import {
+	accountMemberEmail,
+	currentAccountFrom,
+	fetchCurrentAccount,
+	fetchCurrentAccountMembers,
+	isApiKeyRejection,
+} from "./account-current.ts";
 import { qdiv0ActiveAccount } from "./active-account.ts";
 import { Qdiv0HttpError, errorText, qdiv0Request } from "./http.ts";
 import {
@@ -22,8 +29,6 @@ const QDIV0_ACCOUNT_KEYS_URL = "https://platform.qdiv0.com/en/account/api-keys";
 
 const ME_PATH = "/auth/me";
 const ACCOUNTS_PATH = "/accounts";
-const CURRENT_ACCOUNT_PATH = "/accounts/current";
-const CURRENT_ACCOUNT_MEMBERS_PATH = "/accounts/current/members";
 const API_KEYS_PATH = "/api-keys";
 
 const NOUN_USER = "user";
@@ -129,21 +134,13 @@ export function createQdiv0Login(options: Qdiv0LoginOptions) {
 		accountId: string | undefined,
 	): Promise<string | undefined> {
 		try {
-			const payload = asRecord(
-				await request(interaction, personalKey, "GET", CURRENT_ACCOUNT_MEMBERS_PATH, {
-					accountId,
-					noun: NOUN_ACCOUNTS,
-				}),
-			);
-			const members = Array.isArray(payload.members) ? payload.members : [];
-			const rows = members.map((member) => {
-				const record = asRecord(member);
-				return { email: nonEmptyString(record.email), role: nonEmptyString(record.role) };
+			const payload = await fetchCurrentAccountMembers(personalKey, {
+				accountId,
+				fetch: fetchImpl,
+				signal: interaction.signal,
+				noun: NOUN_ACCOUNTS,
 			});
-			const owner = rows.find((row) => row.role === "owner" && row.email !== undefined);
-			if (owner?.email) return owner.email;
-			const withEmail = rows.filter((row) => row.email !== undefined);
-			return withEmail.length === 1 ? withEmail[0]?.email : undefined;
+			return accountMemberEmail(payload);
 		} catch {
 			interaction.signal.throwIfAborted();
 			return undefined;
@@ -180,15 +177,15 @@ export function createQdiv0Login(options: Qdiv0LoginOptions) {
 
 		let currentAccount: AccountOption | undefined;
 		try {
-			const payload = asRecord(
-				await request(interaction, personalKey, "GET", CURRENT_ACCOUNT_PATH, { noun: NOUN_ACCOUNT }),
-			);
-			const id = nonEmptyString(payload.id);
-			const name = nonEmptyString(payload.name);
-			if (id !== undefined || name !== undefined) currentAccount = { id, name: name ?? id };
+			const payload = await fetchCurrentAccount(personalKey, {
+				fetch: fetchImpl,
+				signal: interaction.signal,
+				noun: NOUN_ACCOUNT,
+			});
+			currentAccount = currentAccountFrom(payload);
 		} catch (error) {
 			interaction.signal.throwIfAborted();
-			if (error instanceof Qdiv0HttpError && (error.status === 401 || error.status === 403)) {
+			if (isApiKeyRejection(error)) {
 				throw new Error(rejectedPersonalKeyMessage(error.status));
 			}
 			if (error instanceof Qdiv0HttpError) {
@@ -227,19 +224,18 @@ export function createQdiv0Login(options: Qdiv0LoginOptions) {
 			return list.length === 0 && knownCurrent ? [knownCurrent] : list;
 		} catch (error) {
 			interaction.signal.throwIfAborted();
-			if (error instanceof Qdiv0HttpError && (error.status === 401 || error.status === 403)) {
+			if (isApiKeyRejection(error)) {
 				// The live gateway accepts API keys on the selected-account endpoint but not
 				// on the account list, so an account already proven during validation is used.
 				if (knownCurrent) return [knownCurrent];
 				try {
-					const payload = asRecord(
-						await request(interaction, personalKey, "GET", CURRENT_ACCOUNT_PATH, {
-							noun: NOUN_ACCOUNT,
-						}),
-					);
-					const id = nonEmptyString(payload.id);
-					const name = nonEmptyString(payload.name);
-					if (id !== undefined || name !== undefined) return [{ id, name: name ?? id }];
+					const payload = await fetchCurrentAccount(personalKey, {
+						fetch: fetchImpl,
+						signal: interaction.signal,
+						noun: NOUN_ACCOUNT,
+					});
+					const account = currentAccountFrom(payload);
+					if (account) return [account];
 				} catch {
 					interaction.signal.throwIfAborted();
 				}
