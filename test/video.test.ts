@@ -62,6 +62,19 @@ function fieldOf(form: FormData, name: string): string | undefined {
 	return typeof value === "string" ? value : undefined;
 }
 
+/** Minimal PNG header with the given IHDR color type (2 = opaque RGB, 6 = RGBA with alpha). */
+function pngWithColorType(colorType: number): Buffer {
+	const buffer = Buffer.alloc(33);
+	Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buffer, 0);
+	buffer.writeUInt32BE(13, 8);
+	buffer.write("IHDR", 12, "ascii");
+	buffer.writeUInt32BE(1, 16);
+	buffer.writeUInt32BE(1, 20);
+	buffer[24] = 8;
+	buffer[25] = colorType;
+	return buffer;
+}
+
 function makeContext(options: { cwd?: string; key?: string } = {}): {
 	cwd: string;
 	modelRegistry: {
@@ -336,6 +349,48 @@ describe("qdiv0_video submission and happy path", () => {
 		assert.match(text, /vj_refs/);
 		assert.match(text, /queued/);
 		assert.match(text, /--job vj_refs/);
+	});
+
+	it("warns when a reference PNG has an alpha channel while still submitting", async () => {
+		const logo = join(tempRoot, "logo-alpha.png");
+		writeFileSync(logo, pngWithColorType(6));
+		const { fetchImpl, calls } = makeFetch((call) => {
+			if (call.method === "POST") return jsonResponse({ ...queuedJob, id: "vj_alpha" }, 202);
+			throw new Error(`unexpected request ${call.method} ${call.url}`);
+		});
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		const out = await tool.execute(
+			"alpha_ref",
+			{ model: "h3-release-video", prompt: "a logo animation", task: "ref2va", references: [logo], wait: false },
+			undefined,
+			undefined,
+			toolCtx as never,
+		);
+		const text = out.content[0]?.text ?? "";
+		assert.equal(calls.length, 1, "the reference is still submitted, only warned");
+		assert.match(text, /alpha channel|transparent PNG/i);
+		assert.match(text, /flat|opaque/i);
+		assert.match(text, /vj_alpha/);
+	});
+
+	it("does not warn for an opaque PNG reference", async () => {
+		const logo = join(tempRoot, "logo-opaque.png");
+		writeFileSync(logo, pngWithColorType(2));
+		const { fetchImpl } = makeFetch((call) => {
+			if (call.method === "POST") return jsonResponse({ ...queuedJob, id: "vj_opaque" }, 202);
+			throw new Error(`unexpected request ${call.method} ${call.url}`);
+		});
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		const out = await tool.execute(
+			"opaque_ref",
+			{ model: "h3-release-video", prompt: "a logo animation", task: "ref2va", references: [logo], wait: false },
+			undefined,
+			undefined,
+			toolCtx as never,
+		);
+		const text = out.content[0]?.text ?? "";
+		assert.ok(!/alpha channel|transparent PNG/i.test(text), text);
+		assert.match(text, /vj_opaque/);
 	});
 
 	it("does not poll when wait is false", async () => {
@@ -635,6 +690,70 @@ describe("qdiv0_video honest reporting", () => {
 		assert.doesNotMatch(text, /succeeded/i);
 		assert.doesNotMatch(text, /Saved \d+ bytes/i);
 		assert.ok(!calls.some((call) => call.url.endsWith("/content")));
+	});
+
+	it("appends a subscription AI-credit hint when a public model fails on balance or billing", async () => {
+		const { fetchImpl, calls } = makeFetch((call) => {
+			if (call.method === "POST" && call.url === jobsUrl) return jsonResponse({ ...queuedJob, id: "vj_balance", model: "public:h3-lite" }, 202);
+			if (call.url === `${jobsUrl}/vj_balance`) {
+				return jsonResponse({
+					...queuedJob,
+					id: "vj_balance",
+					model: "public:h3-lite",
+					status: "failed",
+					error: "Insufficient balance or video billing unavailable",
+				});
+			}
+			throw new Error(`unexpected request ${call.method} ${call.url}`);
+		});
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential, sleep: async () => {} });
+		const out = await tool.execute(
+			"balance_hint",
+			{ model: "public:h3-lite", prompt: "a cat" },
+			undefined,
+			undefined,
+			toolCtx as never,
+		);
+		const text = out.content[0]?.text ?? "";
+		assert.match(text, /Video job vj_balance failed: Insufficient balance or video billing unavailable/);
+		assert.ok(text.includes("subscription:h3-lite"), text);
+		assert.match(text, /AI credits/i);
+		assert.equal(calls.filter((call) => call.method === "POST").length, 1, "must never resubmit");
+	});
+
+	it("adds the billing hint on a submission error that mentions balance", async () => {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse({ message: "Insufficient balance or video billing unavailable" }, 402));
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		const out = await tool.execute(
+			"balance_submit",
+			{ model: "public:h3-lite", prompt: "a cat" },
+			undefined,
+			undefined,
+			toolCtx as never,
+		);
+		const text = out.content[0]?.text ?? "";
+		assert.ok(text.includes("subscription:h3-lite"), text);
+		assert.match(text, /AI credits/i);
+		assert.equal(calls.length, 1);
+	});
+
+	it("adds no billing hint for an unrelated failure", async () => {
+		const { fetchImpl } = makeFetch((call) => {
+			if (call.method === "POST" && call.url === jobsUrl) return jsonResponse({ ...queuedJob, id: "vj_rt", model: "subscription:minimax/h3-lite" }, 202);
+			if (call.url === `${jobsUrl}/vj_rt`) {
+				return jsonResponse({ ...queuedJob, id: "vj_rt", status: "failed", error: "Video generation failed at the runtime" });
+			}
+			throw new Error(`unexpected request ${call.method} ${call.url}`);
+		});
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential, sleep: async () => {} });
+		const out = await tool.execute(
+			"runtime_fail",
+			{ model: "subscription:minimax/h3-lite", prompt: "a cat" },
+			undefined,
+			undefined,
+			toolCtx as never,
+		);
+		assert.ok(!/AI credits/i.test(out.content[0]?.text ?? ""));
 	});
 
 	it("reports a still-running job on timeout with jobId and how to check later, without cancelling or resubmitting", async () => {

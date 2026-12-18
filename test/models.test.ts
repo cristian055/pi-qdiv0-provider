@@ -11,7 +11,7 @@ import {
 import { QDIV0_USER_API_KEY_ENV } from "../src/provider.ts";
 
 const fakeUserKey = "uk_dummy_do_not_leak_111";
-const modelsUrl = `${QDIV0_BASE_URL}/models/fixed`;
+const modelsUrl = `${QDIV0_BASE_URL}/models`;
 const servingUrl = `${QDIV0_BASE_URL}/serving-endpoints`;
 
 const modelsAuthError =
@@ -145,7 +145,7 @@ describe("qdiv0 models", () => {
 		assert.equal(calls[0]?.url, modelsUrl);
 		assert.equal(calls[0]?.init?.method, "GET");
 		assert.equal(
-			(calls[0]?.init?.headers as Record<string, string>).Authorization,
+			(calls[0]!.init!.headers as Record<string, string>).Authorization,
 			`Bearer ${fakeUserKey}`,
 		);
 	});
@@ -397,8 +397,8 @@ describe("models registration", () => {
 
 		const models = tools.get("qdiv0_models");
 		const serving = tools.get("qdiv0_serving");
-		assert.equal((models?.parameters as { type: string }).type, "object");
-		assert.equal((serving?.parameters as { type: string }).type, "object");
+		assert.equal((models!.parameters as { type: string }).type, "object");
+		assert.equal((serving!.parameters as { type: string }).type, "object");
 
 		const ctx = fakeCtx();
 		const modelsOutput = await models?.execute("call-1", { limit: 2 }, undefined, undefined, ctx);
@@ -406,5 +406,37 @@ describe("models registration", () => {
 
 		const servingOutput = await serving?.execute("call-2", { json: true }, undefined, undefined, ctx);
 		assert.equal(JSON.parse(servingOutput.content[0].text).total, 4);
+	});
+
+	it("qdiv0_models calls /models with the personal key and X-Account-Id and reads the OpenAI data payload", async () => {
+		const tools = new Map<string, { execute: Function }>();
+		const { fetchImpl, calls } = fakeFetch(() =>
+			jsonResponse({
+				object: "list",
+				data: [
+					{ id: "unlimited:qwen/qwen4-35b", capabilities: ["completion", "vision"] },
+					{ id: "subscription:z.ai/glm-5.3-flash", capabilities: ["completion"] },
+				],
+			}),
+		);
+		registerModelsTools(
+			{
+				registerTool: (tool) => {
+					tools.set(tool.name, tool as never);
+				},
+			},
+			{ fetchImpl, readStoredCredential: noStoredCredential, accountId: () => "acc_active" },
+		);
+
+		const out = await tools.get("qdiv0_models")?.execute("call-3", { limit: 5 }, undefined, undefined, fakeCtx());
+		const text = out.content[0].text as string;
+		assert.match(text, /^qdiv0 models: showing 2 of 2/);
+		assert.match(text, /unlimited:qwen\/qwen4-35b/);
+		assert.match(text, /completion,vision/);
+		assert.equal(calls.length, 1);
+		assert.equal(calls[0]?.url, modelsUrl);
+		const headers = calls[0]?.init?.headers as Record<string, string>;
+		assert.equal(headers.Authorization, `Bearer ${fakeUserKey}`);
+		assert.equal(headers["X-Account-Id"], "acc_active");
 	});
 });

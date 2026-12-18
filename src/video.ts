@@ -120,6 +120,7 @@ interface PreparedSubmit {
 	aspectRatio: string;
 	shortEdge?: number;
 	references: PreparedReference[];
+	warnings: string[];
 	outputPath?: string;
 	wait: boolean;
 	timeoutMs: number;
@@ -175,6 +176,31 @@ function videoFs(options: Qdiv0VideoOptions): Qdiv0VideoFsOps {
 	return { ...defaultFsOps, ...(options.fsOps ?? {}) };
 }
 
+/** True for a PNG whose pixels can carry transparency (alpha color type or tRNS chunk). */
+function pngHasAlpha(bytes: Buffer): boolean {
+	const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+	if (bytes.length < 8) return false;
+	for (let index = 0; index < signature.length; index += 1) {
+		if (bytes[index] !== signature[index]) return false;
+	}
+	let offset = 8;
+	while (offset + 8 <= bytes.length) {
+		const length = bytes.readUInt32BE(offset);
+		const type = bytes.toString("ascii", offset + 4, offset + 8);
+		const dataStart = offset + 8;
+		if (type === "IHDR" && dataStart + 13 <= bytes.length) {
+			const colorType = bytes[dataStart + 9];
+			if (colorType === 4 || colorType === 6) return true;
+		}
+		if (type === "tRNS") return true;
+		if (type === "IEND") break;
+		const next = dataStart + length + 4;
+		if (next <= offset || next > bytes.length) break;
+		offset = next;
+	}
+	return false;
+}
+
 function referenceMimeType(name: string): string {
 	const lower = name.toLowerCase();
 	if (lower.endsWith(".png")) return "image/png";
@@ -228,6 +254,28 @@ function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
 	});
 }
 
+/** The `subscription:` variant of a model, or undefined when the model is already subscription-tier. */
+function subscriptionVariant(model: string): string | undefined {
+	if (model.startsWith("subscription:")) return undefined;
+	const bare = model.startsWith("public:") ? model.slice("public:".length) : model;
+	return bare.length > 0 ? `subscription:${bare}` : undefined;
+}
+
+/** Explains the AI-credit subscription alternative when a failure mentions balance or billing. */
+function billingHint(model: string | undefined, message: string | undefined): string | undefined {
+	if (!message || !/balance|billing/i.test(message)) return undefined;
+	if (!model) return undefined;
+	const variant = subscriptionVariant(model);
+	if (!variant) return undefined;
+	return `Hint: ${model} is billed against the euro balance; use ${variant}, the subscription variant of the same model, which is billed against AI credits.`;
+}
+
+function withReferenceWarnings(result: Qdiv0VideoResultText, warnings: string[]): Qdiv0VideoResultText {
+	if (warnings.length === 0) return result;
+	const level = result.level === "error" ? "error" : "warning";
+	return { text: `${warnings.join("\n")}\n${result.text}`, level };
+}
+
 function submissionHint(message: string | undefined): string {
 	const lower = (message ?? "").toLowerCase();
 	if (lower.includes("short_edge") || lower.includes("short edge")) {
@@ -265,11 +313,15 @@ async function validateReferences(
 	ctx: Qdiv0VideoContext,
 	options: Qdiv0VideoOptions,
 	fs: Qdiv0VideoFsOps,
-): Promise<{ ok: true; references: PreparedReference[] } | { ok: false; result: Qdiv0VideoResultText }> {
-	if (raw === undefined || raw === null) return { ok: true, references: [] };
+): Promise<
+	| { ok: true; references: PreparedReference[]; warnings: string[] }
+	| { ok: false; result: Qdiv0VideoResultText }
+> {
+	if (raw === undefined || raw === null) return { ok: true, references: [], warnings: [] };
 	if (!Array.isArray(raw)) return { ok: false, result: warn("references must be an array of local image paths. Nothing was sent.") };
 	const baseDir = baseDirectory(ctx, options);
 	const references: PreparedReference[] = [];
+	const warnings: string[] = [];
 	for (const entry of raw) {
 		if (typeof entry !== "string" || entry.trim().length === 0) {
 			return { ok: false, result: warn("Reference image path must be a non-empty string. Nothing was sent.") };
@@ -298,9 +350,14 @@ async function validateReferences(
 		} catch {
 			return { ok: false, result: warn(`Reference image is not readable: ${entry}. Nothing was sent.`) };
 		}
+		if (pngHasAlpha(bytes)) {
+			warnings.push(
+				`Warning: reference image ${entry} has an alpha channel (transparent PNG). The runtime may accept it and then fail after a few seconds with "Video generation failed at the runtime"; flatten transparent logos onto an opaque background (JPEG or opaque PNG) before submitting.`,
+			);
+		}
 		references.push({ name: basename(resolved), bytes });
 	}
-	return { ok: true, references };
+	return { ok: true, references, warnings };
 }
 
 async function prepareSubmit(
@@ -429,6 +486,7 @@ async function prepareSubmit(
 			aspectRatio,
 			shortEdge,
 			references: referencesResult.references,
+			warnings: referencesResult.warnings,
 			outputPath,
 			wait,
 			timeoutMs,
@@ -492,10 +550,11 @@ async function submitVideoJob(
 			}
 			const message = await gatewayMessageOf(response);
 			const detail = message ? `: ${message}` : "";
+			const billing = billingHint(prepared.model, message);
 			return {
 				ok: false,
 				result: fail(
-					`Video job was not created (HTTP ${response.status})${detail}. Hint: ${submissionHint(message)}`,
+					`Video job was not created (HTTP ${response.status})${detail}. Hint: ${submissionHint(message)}${billing ? ` ${billing}` : ""}`,
 				),
 			};
 		}
@@ -592,9 +651,15 @@ async function waitForJob(
 	}
 }
 
-function failedResult(jobId: string, job: Record<string, unknown>): Qdiv0VideoResultText {
+function failedResult(
+	jobId: string,
+	job: Record<string, unknown>,
+	fallbackModel?: string,
+): Qdiv0VideoResultText {
 	const error = jobError(job);
-	return fail(`Video job ${jobId} failed: ${error ?? "the job reported no error text"}.`);
+	const model = typeof job.model === "string" && job.model.length > 0 ? job.model : fallbackModel;
+	const hint = billingHint(model, error);
+	return fail(`Video job ${jobId} failed: ${error ?? "the job reported no error text"}.${hint ? ` ${hint}` : ""}`);
 }
 
 function timeoutResult(jobId: string, job: Record<string, unknown>, waited: number): Qdiv0VideoResultText {
@@ -791,20 +856,31 @@ async function runSubmit(
 	const accountId = options.accountId?.();
 
 	const submitted = await submitVideoJob(prepared, apiKey, accountId, options, signal);
-	if (!submitted.ok || !submitted.job) return submitted.result ?? fail("qdiv0 video job submission failed.");
+	if (!submitted.ok || !submitted.job) {
+		return withReferenceWarnings(submitted.result ?? fail("qdiv0 video job submission failed."), prepared.warnings);
+	}
 	const job = submitted.job;
 	const jobId = String(job.id);
-	if (!prepared.wait) return info(submittedText(job));
+	if (!prepared.wait) return withReferenceWarnings(info(submittedText(job)), prepared.warnings);
 
 	try {
 		const outcome = await waitForJob(jobId, apiKey, accountId, options, signal, prepared.timeoutMs);
-		if (outcome.kind === "failed") return failedResult(jobId, outcome.job);
-		if (outcome.kind === "cancelled") return warn(`Video job ${jobId} was cancelled.`);
-		if (outcome.kind === "timeout") return timeoutResult(jobId, outcome.job, outcome.waited);
-		return await downloadJob(jobId, apiKey, accountId, options, signal, prepared.outputPath);
+		if (outcome.kind === "failed") {
+			return withReferenceWarnings(failedResult(jobId, outcome.job, prepared.model), prepared.warnings);
+		}
+		if (outcome.kind === "cancelled") {
+			return withReferenceWarnings(warn(`Video job ${jobId} was cancelled.`), prepared.warnings);
+		}
+		if (outcome.kind === "timeout") {
+			return withReferenceWarnings(timeoutResult(jobId, outcome.job, outcome.waited), prepared.warnings);
+		}
+		return withReferenceWarnings(
+			await downloadJob(jobId, apiKey, accountId, options, signal, prepared.outputPath),
+			prepared.warnings,
+		);
 	} catch (error) {
-		if (signal?.aborted) return cancelledResult();
-		return requestFailure("check", error, jobId);
+		if (signal?.aborted) return withReferenceWarnings(cancelledResult(), prepared.warnings);
+		return withReferenceWarnings(requestFailure("check", error, jobId), prepared.warnings);
 	}
 }
 

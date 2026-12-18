@@ -10,7 +10,7 @@ import {
 } from "./http.ts";
 import { readQdiv0StoredCredential, type StoredCredentialReader } from "./provider.ts";
 
-const MODELS_PATH = "/models/fixed";
+const MODELS_PATH = "/models";
 const SERVING_PATH = "/serving-endpoints";
 const DEFAULT_LIMIT = 15;
 const MIN_LIMIT = 1;
@@ -48,7 +48,9 @@ export interface Qdiv0ServingToolParams {
 
 interface Qdiv0FixedModel {
 	repo_id?: unknown;
+	id?: unknown;
 	pipeline_tag?: unknown;
+	capabilities?: unknown;
 	downloads?: unknown;
 	has_gguf?: unknown;
 	[field: string]: unknown;
@@ -168,11 +170,29 @@ async function runModelsRequest(
 }
 
 function modelsList(payload: unknown): Qdiv0FixedModel[] {
-	const models = (payload as { models?: unknown } | null)?.models;
+	const record = payload && typeof payload === "object" ? (payload as { models?: unknown; data?: unknown }) : undefined;
+	const models = Array.isArray(record?.models)
+		? record.models
+		: Array.isArray(record?.data)
+			? record.data
+			: undefined;
 	if (!Array.isArray(models)) {
 		throw new Error("qdiv0 models request returned an invalid payload");
 	}
 	return models.filter((model): model is Qdiv0FixedModel => !!model && typeof model === "object");
+}
+
+function modelLabel(model: Qdiv0FixedModel): string {
+	return text(model.repo_id ?? model.id);
+}
+
+function modelKind(model: Qdiv0FixedModel): string {
+	if (typeof model.pipeline_tag === "string" && model.pipeline_tag.length > 0) return model.pipeline_tag;
+	if (Array.isArray(model.capabilities)) {
+		const capabilities = model.capabilities.filter((entry): entry is string => typeof entry === "string");
+		if (capabilities.length > 0) return capabilities.join(",");
+	}
+	return "-";
 }
 
 /** Flattens every array-valued field of the serving payload, in order. */
@@ -210,7 +230,7 @@ export async function qdiv0ModelsResult(
 		const lines = [`qdiv0 models: showing ${shown.length} of ${models.length}`];
 		for (const model of shown) {
 			lines.push(
-				`${text(model.repo_id)} · ${text(model.pipeline_tag)} · ${displayNumber(model.downloads)} dl · gguf=${displayGguf(model.has_gguf)}`,
+				`${modelLabel(model)} · ${modelKind(model)} · ${displayNumber(model.downloads)} dl · gguf=${displayGguf(model.has_gguf)}`,
 			);
 		}
 		return { text: lines.join("\n"), level: "info" };
@@ -270,7 +290,7 @@ export function registerModelsCommands(
 	options: RegisterModelsCommandsOptions = {},
 ): void {
 	pi.registerCommand("qdiv0:models", {
-		description: "List the qdiv0 fixed model catalog (use --limit N, --json)",
+		description: "List the qdiv0 model catalog (use --limit N, --json)",
 		handler: async (args, ctx) => {
 			const result = await qdiv0ModelsResult(args, ctx, options);
 			ctx.ui.notify(result.text, result.level);
@@ -316,7 +336,7 @@ export function registerModelsTools(
 		name: "qdiv0_models",
 		label: "qdiv0 Models",
 		description:
-			"List the qdiv0 fixed model catalog (read-only): repo id, pipeline tag, downloads and GGUF availability. Use limit (1-50, default 15) or json: true for the raw data.",
+			"List the qdiv0 model catalog (read-only): model id, pipeline tag or capabilities, downloads and GGUF availability. Use limit (1-50, default 15) or json: true for the raw data.",
 		parameters: {
 			type: "object",
 			properties: {
