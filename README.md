@@ -17,7 +17,7 @@ Pi package that connects Pi to QDivZero: QDivZero chat models in Pi's model pick
 
 ## Quick start
 
-Prerequisites: Pi installed, a QDivZero account, and at least one QDivZero API key. Create keys in the qdiv0 platform under **User settings → API Keys**.
+Prerequisites: Pi installed and a QDivZero account. Create a personal API key at <https://platform.qdiv0.com/en/settings/user/api-keys>; `/login qdiv0` asks for it and can create the models key for chat.
 
 1. **Install the package**
 

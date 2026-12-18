@@ -363,9 +363,7 @@ export function createQdiv0Login(options: Qdiv0LoginOptions) {
 
 		if (ctx.storedAccount !== undefined) {
 			const account =
-				accounts && accounts.length === 1
-					? accounts[0]
-					: currentAccount ?? accounts?.[0];
+				currentAccount ?? (accounts && accounts.length === 1 ? accounts[0] : undefined);
 			notify(interaction, {
 				type: "info",
 				message: `qdiv0 login complete · user: ${displayUser} · account: ${accountLabelOf(account)} · models key: kept the stored models key`,

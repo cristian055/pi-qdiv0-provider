@@ -433,6 +433,59 @@ describe("one-key login — S4 account choice", () => {
 		assert.equal(qdiv0ActiveAccount.get(), "acc_2");
 	});
 
+	it("falls back to the current account when listing accounts is rejected", async () => {
+		const server = makeServer(
+			happyRoutes({
+				"GET /accounts": text("missing credentials", 401),
+				"GET /accounts/current": json({ id: "acc_current", name: "Current Workspace" }),
+			}),
+		);
+		const provider = await makeProvider({ fetchImpl: server.fetchImpl });
+		const { interaction, prompts } = makeInteraction((prompt) => {
+			if (prompt.type === "secret") return PERSONAL_KEY;
+			if (prompt.message.includes("Create a models")) return "create";
+			return "";
+		});
+
+		await provider.auth.apiKey.login!(interaction);
+
+		assert.equal(
+			prompts.some((prompt) => prompt.message.includes("Which qdiv0 account")),
+			false,
+			"the fallback current account is used without asking",
+		);
+		const createCall = server.calls.find((call) => call.method === "POST" && call.path === "/api-keys");
+		assert.equal(createCall?.headers["x-account-id"], "acc_current");
+	});
+
+	it("creates the key for the default account and warns when accounts cannot be listed", async () => {
+		const server = makeServer(
+			happyRoutes({
+				"GET /accounts": json({ message: "boom" }, 500),
+			}),
+		);
+		const provider = await makeProvider({ fetchImpl: server.fetchImpl });
+		const { interaction, notices } = makeInteraction((prompt) => {
+			if (prompt.type === "secret") return PERSONAL_KEY;
+			if (prompt.message.includes("Create a models")) return "create";
+			return "";
+		});
+
+		const credential = await provider.auth.apiKey.login!(interaction);
+
+		const createCall = server.calls.find((call) => call.method === "POST" && call.path === "/api-keys");
+		assert.equal(createCall?.headers["x-account-id"], undefined, "no account header when the account is unknown");
+		assert.ok(
+			infoMessages(notices).some((message) => message.includes("Could not list your qdiv0 accounts")),
+			"the user is told the default account is used",
+		);
+		assert.deepEqual(credential, {
+			type: "api_key",
+			key: CREATED_KEY,
+			env: { [QDIV0_USER_API_KEY_ENV]: PERSONAL_KEY },
+		});
+	});
+
 	it("does not ask when the user has a single account and creates the key for it", async () => {
 		const server = makeServer(happyRoutes());
 		const provider = await makeProvider({ fetchImpl: server.fetchImpl });
