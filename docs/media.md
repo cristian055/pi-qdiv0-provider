@@ -1,0 +1,113 @@
+# Image, speech and transcription through QDivZero (`qdiv0_image`, `qdiv0_speech`, `qdiv0_transcribe`)
+
+QDivZero serves media models (image generation, video, speech synthesis and audio transcription) that are not chat models, so Pi does not list them in the model picker. The plugin makes them usable through its own commands and agent tools:
+
+| Media | Command | Agent tool | Doc |
+| --- | --- | --- | --- |
+| Image generation | `/qdiv0:image` | `qdiv0_image` | This page |
+| Video generation | `/qdiv0:video` | `qdiv0_video` | [video.md](video.md) |
+| Speech synthesis | `/qdiv0:speech` | `qdiv0_speech` | This page |
+| Audio transcription | `/qdiv0:transcribe` | `qdiv0_transcribe` | This page |
+
+`/qdiv0:serving` (tool `qdiv0_serving`) classifies every serving endpoint as `chat`, `embedding`, `image`, `video`, `audio` or `other` from the API type fields (`workload_kind`, `endpoint_type` when it is a model type) and, when those are absent, from the served model name or family. Unknown endpoints stay `other` and are never guessed as `chat`. For media endpoints it also shows the billing lane (`euro_balance`, `ai_credits` or `free`) when the serving name does not already state it, and points at the matching command and tool. `--json` keeps every raw endpoint field and adds `kind`, plus `media_kind`, `billing_lane`, `command` and `tool` for media endpoints. Media endpoints are never registered as selectable chat models in Pi.
+
+All three tools need a personal `uk_` key (same resolution as the other personal-key commands: `QDIV0_USER_API_KEY`, the key stored by `/login qdiv0`, then the account key) and send the active account as `X-Account-Id` (select it with `/qdiv0:account-use`). Validation failures return a warning that says `Nothing was sent.` and make no request. Failed requests return an error and never claim success.
+
+## `public:` and `subscription:` billing lanes
+
+The serving name and `endpoint_type` say which balance pays:
+
+- `public:` / `public_model` endpoints are billed against your **euro balance**.
+- `subscription:` endpoints are billed against your **AI credits**.
+- `unlimited:` endpoints are free (0 AI credits).
+
+When a media request fails with a balance or credits error, the tool looks up `/v1/serving-endpoints` (best-effort) and names the complementary endpoint of the same model and media kind when the catalog reports one, for example `public:h3-image` → `subscription:minimax/h3-image`. If the catalog has no match or the lookup fails, the error points to `/qdiv0:balance` and `/qdiv0:credits` instead of inventing a name. It never retries or claims success.
+
+## Image generation (`qdiv0_image` / `/qdiv0:image`)
+
+Contract confirmed against the QDivZero OpenAPI schema (`POST /v1/images/generations`) and a live call on 2026-12-18: the request is JSON, and the response is `{ "data": [ { "b64_json": "...", "content_type": "image/png" } ] }`. The tool decodes each `b64_json` payload, writes the bytes locally and reports each saved path and byte size.
+
+```text
+/qdiv0:image h3-image "a lighthouse at sunset" --size 1024x1024 --output ./lighthouse.png
+```
+
+Tool call:
+
+```json
+{ "model": "h3-image", "prompt": "a lighthouse at sunset", "size": "1024x1024" }
+```
+
+| Tool field | Command flag | Default | Meaning |
+| --- | --- | --- | --- |
+| `model` | first positional | required | Image serving endpoint name, for example `h3-image` or `subscription:minimax/h3-image`. |
+| `prompt` | remaining positionals (quote it) | required | Text prompt. |
+| `n` | `--n` | `1` | Number of images, an integer of 1 or more. |
+| `size` | `--size` | unset | Size such as `1024x1024`. |
+| `quality` | `--quality` | unset | Quality setting accepted by the model. |
+| `style` | `--style` | unset | Style setting accepted by the model. |
+| `seed` | `--seed` | unset | Integer seed. |
+| `width` | `--width` | unset | Width in pixels, a positive integer. |
+| `height` | `--height` | unset | Height in pixels, a positive integer. |
+| `num_inference_steps` | `--steps` | unset | Inference steps, a positive integer. |
+| `guidance_scale` | `--guidance-scale` | unset | Guidance scale, a positive number. |
+| `outputPath` | `--output` | temp folder | A single image is written to that file; several images become numbered files sharing the base name (`name-1.png`, `name-2.jpg`). Relative paths resolve against the working directory. |
+
+`response_format` is fixed to `b64_json` because that is the confirmed response shape. When `outputPath` is omitted, images go under `<temp dir>/qdiv0-image/<model>-<n>.<ext>`.
+
+## Speech synthesis (`qdiv0_speech` / `/qdiv0:speech`)
+
+Contract confirmed against the QDivZero OpenAPI schema (`POST /v1/audio/speech`, schema `AudioSpeechRequest`) and a live call on 2026-12-18: the request is JSON with `input` for the text, `voice`, `language`, `instructions`, `response_format`, `speed`, `seed` and related fields, and the response is raw audio bytes (for `mp3`, `Content-Type: audio/mpeg`). Available voices can be listed with `GET /v1/audio/voices?model=<serving name>`.
+
+```text
+/qdiv0:speech subscription:valendra/duende-expressive-1.7b-experimental "Welcome to the demo." --voice serena --language en --output ./welcome.mp3
+```
+
+Tool call:
+
+```json
+{ "model": "subscription:valendra/duende-expressive-1.7b-experimental", "text": "Welcome to the demo.", "voice": "serena" }
+```
+
+| Tool field | Command flag | Default | Meaning |
+| --- | --- | --- | --- |
+| `model` | first positional | required | Speech serving endpoint name, for example `duende-expressive-1.7b-experimental` or `subscription:valendra/duende-expressive-1.7b-experimental`. |
+| `text` | remaining positionals (quote it) | required | Text to synthesize; sent as the API `input` field. |
+| `voice` | `--voice` | unset | Voice name for the model. |
+| `language` | `--language` | unset | Language code such as `en` or `es`. |
+| `instructions` | `--instructions` | unset | Narration style instructions. |
+| `response_format` | `--format` | `mp3` | Audio format sent to the API. |
+| `speed` | `--speed` | unset | Positive number. |
+| `seed` | `--seed` | unset | Integer seed. |
+| `outputPath` | `--output` | temp folder | Saved audio file. Relative paths resolve against the working directory. When omitted, the file is saved under `<temp dir>/qdiv0-speech/<model>.<ext>`. |
+
+The saved extension follows the response `Content-Type` when the API reports one (`audio/mpeg` → `.mp3`), otherwise the requested format.
+
+## Transcription (`qdiv0_transcribe` / `/qdiv0:transcribe`)
+
+Contract confirmed against the QDivZero OpenAPI schema (`POST /v1/audio/transcriptions`) and a live call on 2026-12-18: the request is `multipart/form-data` with `model`, `file`, optional `language`, `response_format` (`json`, `verbose_json`, `diarized_json`) and `timestamp_granularities[]`, and the response is JSON with a `text` string (verbose responses also carry `segments`, `language` and `usage`). The tool prints the transcript and, with `outputPath`, saves the transcript text (UTF-8) and reports the saved path and byte size.
+
+```text
+/qdiv0:transcribe subscription:openai/whisper-large-v3 ./recording.mp3 --language en --output ./recording.txt
+```
+
+Tool call:
+
+```json
+{ "model": "subscription:openai/whisper-large-v3", "file": "./recording.mp3" }
+```
+
+| Tool field | Command flag | Default | Meaning |
+| --- | --- | --- | --- |
+| `model` | first positional | required | Transcription serving endpoint name, for example `whisper-large-v3` or `subscription:openai/whisper-large-v3`. |
+| `file` | second positional | required | Local audio file path. It must exist, be a file and be readable; all checks run before any request. |
+| `language` | `--language` | unset | Source language code. |
+| `response_format` | `--format` | API default (`json`) | `json`, `verbose_json` or `diarized_json`. |
+| `timestamp_granularities` | `--timestamps word\|segment` (repeatable) | unset | Word or segment timestamps; requires `response_format: verbose_json`. |
+| `outputPath` | `--output` | unset | Optional file where the transcript text is saved. |
+
+## Related documentation
+
+- [video.md](video.md) — `qdiv0_video` and `/qdiv0:video`.
+- [deployments.md](deployments.md) — serving endpoints and deployments.
+- [credits-and-account.md](credits-and-account.md) — personal `uk_` keys, accounts and `X-Account-Id`.
+- [README.md](../README.md) — installation, commands and configuration.

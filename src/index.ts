@@ -2,6 +2,9 @@ import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID } from "./catalog.ts";
 import { registerCacheWarming } from "./cache-warming.ts";
 import { registerCreditsCommand, type CreditsContext } from "./credits.ts";
 import { registerDeploymentsCommands } from "./deployments.ts";
+import { registerImageCommands, registerImageTools } from "./image.ts";
+import { registerSpeechCommands, registerSpeechTools } from "./speech.ts";
+import { registerTranscribeCommands, registerTranscribeTools } from "./transcribe.ts";
 import { registerDocumentTools, type Qdiv0UsageRecord } from "./documents.ts";
 import { qdiv0ActiveAccount, registerAccountsCommands, registerAccountsTools } from "./accounts.ts";
 import { registerApiKeysCommands, registerApiKeysTools } from "./api-keys.ts";
@@ -95,6 +98,9 @@ export default async function qdiv0ProviderExtension(
 		registerApiKeysCommands(commandPi, opts);
 		registerWaitCommands(commandPi, opts);
 		registerVideoCommands(commandPi, opts);
+		registerImageCommands(commandPi, opts);
+		registerSpeechCommands(commandPi, opts);
+		registerTranscribeCommands(commandPi, opts);
 	}
 
 	if (typeof pi.registerTool === "function") {
@@ -117,6 +123,9 @@ export default async function qdiv0ProviderExtension(
 		registerApiKeysTools(toolPi, opts);
 		registerWaitTools(toolPi, opts);
 		registerVideoTools(toolPi, opts);
+		registerImageTools(toolPi, opts);
+		registerSpeechTools(toolPi, opts);
+		registerTranscribeTools(toolPi, opts);
 		registerWebSearchTools(toolPi, { fetchImpl: deps.fetchImpl });
 	}
 

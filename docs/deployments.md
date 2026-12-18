@@ -92,7 +92,7 @@ The tool takes `huggingface_repo_id` (required), `name`, `serving_name`, `gpu`, 
 
 ## Serving endpoints
 
-- `/qdiv0:serving [--json]` (tool `qdiv0_serving`, `json: true`): list serving endpoints: name, state, enabled flag and public prices per million tokens.
+- `/qdiv0:serving [--json]` (tool `qdiv0_serving`, `json: true`): list serving endpoints: name, state, enabled flag, public prices per million tokens and kind. Each endpoint is classified as `chat`, `embedding`, `image`, `video`, `audio` or `other` from the API type fields when present, otherwise from the served model name or family; unknown endpoints stay `other` and are never guessed as `chat`. Media endpoints also show their billing lane (`euro_balance` for `public:`/`public_model`, `ai_credits` for `subscription:`, `free` for `unlimited:`) when the serving name does not already state it, and point to the command and tool that use them: image → `/qdiv0:image` (`qdiv0_image`), video → `/qdiv0:video` (`qdiv0_video`), speech → `/qdiv0:speech` (`qdiv0_speech`), transcription → `/qdiv0:transcribe` (`qdiv0_transcribe`). `--json` keeps every raw endpoint field and adds `kind`, plus `media_kind`, `billing_lane`, `command` and `tool` for media endpoints. Media endpoints are not registered as selectable chat models in Pi.
 - `/qdiv0:serving-create <name> --instance <id> [--display-name <text>] [--type <type>]` (tool `qdiv0_serving_create` with `name`, `instance_id`, optional `display_name`, `target_type` and `confirmed: true`): publish a model name routed to one of your deployments. The deployment is billed per second while active; requires confirmation.
 
 ## Confirmation rules
