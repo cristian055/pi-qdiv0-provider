@@ -288,11 +288,158 @@ describe("qdiv0 serving endpoints", () => {
 		assert.equal(calls[0]?.url, servingUrl);
 		assert.deepEqual(result.text.split("\n"), [
 			"qdiv0 serving endpoints: 4",
-			"qwen-chat · running · enabled=true · in=0.1000 out=0.2500 €/M",
-			"glm-dev · stopped · enabled=false · in=- out=- €/M",
-			"embed · running · enabled=true · in=0.0200 out=0.0000 €/M",
-			"- · - · enabled=- · in=- out=- €/M",
+			"qwen-chat · running · enabled=true · in=0.1000 out=0.2500 €/M · kind=chat",
+			"glm-dev · stopped · enabled=false · in=- out=- €/M · kind=other",
+			"embed · running · enabled=true · in=0.0200 out=0.0000 €/M · kind=embedding",
+			"- · - · enabled=- · in=- out=- €/M · kind=other",
 		]);
+	});
+
+	it("classifies media endpoints, shows their billing lane and points to the tool and command", async () => {
+		const mediaFixture = {
+			endpoints: [
+				{
+					name: "public:h3-image",
+					state: "running",
+					enabled: true,
+					endpoint_type: "public_model",
+					workload_kind: "image-generation",
+				},
+				{
+					name: "subscription:minimax/h3-lite",
+					state: "running",
+					enabled: true,
+					endpoint_type: "subscription",
+					workload_kind: "video-generation",
+				},
+				{
+					name: "h3-image-cheap",
+					state: "running",
+					enabled: true,
+					endpoint_type: "public_model",
+					workload_kind: "image-generation",
+				},
+				{
+					name: "public:duende-expressive-1.7b-experimental",
+					state: "running",
+					enabled: true,
+					endpoint_type: "public_model",
+					workload_kind: "audio-generation",
+				},
+				{
+					name: "subscription:openai/whisper-large-v3",
+					state: "running",
+					enabled: true,
+					endpoint_type: "subscription",
+					workload_kind: "audio-transcription",
+				},
+			],
+		};
+		const { fetchImpl } = fakeFetch(() => jsonResponse(mediaFixture));
+
+		const result = await qdiv0ServingResult("", fakeCtx(), {
+			fetchImpl,
+			readStoredCredential: noStoredCredential,
+		});
+
+		assert.equal(result.level, "info");
+		const lines = result.text.split("\n");
+		assert.equal(lines[0], "qdiv0 serving endpoints: 5");
+		assert.match(lines[1]!, /kind=image/);
+		assert.match(lines[1]!, /use \/qdiv0:image \(qdiv0_image\)/);
+		assert.doesNotMatch(lines[1]!, /lane=/);
+		assert.match(lines[2]!, /kind=video/);
+		assert.match(lines[2]!, /use \/qdiv0:video \(qdiv0_video\)/);
+		assert.match(lines[3]!, /kind=image/);
+		assert.match(lines[3]!, /lane=euro balance/);
+		assert.match(lines[4]!, /kind=audio/);
+		assert.match(lines[4]!, /use \/qdiv0:speech \(qdiv0_speech\)/);
+		assert.match(lines[5]!, /kind=audio/);
+		assert.match(lines[5]!, /use \/qdiv0:transcribe \(qdiv0_transcribe\)/);
+	});
+
+	it("classifies by served model name or family when API fields are absent and never guesses chat", async () => {
+		const familyFixture = {
+			endpoints: [
+				{ name: "flux-1-dev", state: "running", enabled: true },
+				{ name: "duende-expressive-1.7b", state: "running", enabled: true },
+				{ name: "whisper-large-v3-turbo", state: "running", enabled: true },
+				{ name: "mystery-model", state: "running", enabled: true },
+				{ name: "decision-endpoint", state: "running", enabled: true, workload_kind: "decision" },
+				{ name: "video-release", state: "running", enabled: true },
+				{ name: "qwen3-vl-image", state: "running", enabled: true },
+				{ name: "qwen3-vl-image-chat", state: "running", enabled: true, endpoint_type: "chat" },
+				{ name: "qwen-image", state: "running", enabled: true },
+			],
+		};
+		const { fetchImpl } = fakeFetch(() => jsonResponse(familyFixture));
+
+		const result = await qdiv0ServingResult("--json", fakeCtx(), {
+			fetchImpl,
+			readStoredCredential: noStoredCredential,
+		});
+
+		const parsed = JSON.parse(result.text) as {
+			total: number;
+			endpoints: {
+				name: string;
+				kind: string;
+				media_kind?: string;
+				command?: string;
+				tool?: string;
+			}[];
+		};
+		assert.equal(parsed.total, 9);
+		assert.deepEqual(
+			parsed.endpoints.map((endpoint) => [endpoint.name, endpoint.kind, endpoint.media_kind]),
+			[
+				["flux-1-dev", "image", "image"],
+				["duende-expressive-1.7b", "audio", "speech"],
+				["whisper-large-v3-turbo", "audio", "transcription"],
+				["mystery-model", "other", undefined],
+				["decision-endpoint", "other", undefined],
+				["video-release", "video", "video"],
+				["qwen3-vl-image", "other", undefined],
+				["qwen3-vl-image-chat", "chat", undefined],
+				["qwen-image", "image", "image"],
+			],
+		);
+	});
+
+	it("adds kind, billing lane and media tool fields to JSON while keeping the raw endpoint fields", async () => {
+		const mediaFixture = {
+			endpoints: [
+				{
+					id: "ep_5",
+					name: "public:h3-image",
+					state: "running",
+					enabled: true,
+					endpoint_type: "public_model",
+					workload_kind: "image-generation",
+					public_image_price_tiers_eur: [{ generation_per_image: 0.02 }],
+				},
+			],
+		};
+		const { fetchImpl } = fakeFetch(() => jsonResponse(mediaFixture));
+
+		const result = await qdiv0ServingResult("--json", fakeCtx(), {
+			fetchImpl,
+			readStoredCredential: noStoredCredential,
+		});
+
+		const parsed = JSON.parse(result.text) as {
+			endpoints: Record<string, unknown>[];
+		};
+		const endpoint = parsed.endpoints[0]!;
+		assert.equal(endpoint.id, "ep_5");
+		assert.equal(endpoint.name, "public:h3-image");
+		assert.equal(endpoint.enabled, true);
+		assert.deepEqual(endpoint.public_image_price_tiers_eur, [{ generation_per_image: 0.02 }]);
+		assert.equal(endpoint.kind, "image");
+		assert.equal(endpoint.media_kind, "image");
+		assert.equal(endpoint.billing_lane, "euro_balance");
+		assert.equal(endpoint.command, "/qdiv0:image");
+		assert.equal(endpoint.tool, "qdiv0_image");
 	});
 
 	it("renders an empty list as a zero header", async () => {
@@ -399,6 +546,14 @@ describe("models registration", () => {
 		const serving = tools.get("qdiv0_serving");
 		assert.equal((models!.parameters as { type: string }).type, "object");
 		assert.equal((serving!.parameters as { type: string }).type, "object");
+		const description = (serving as { description?: string } | undefined)?.description ?? "";
+		assert.match(description, /classif/i);
+		assert.match(description, /kind/i);
+		assert.match(description, /billing lane/i);
+		assert.match(description, /command and tool|command\/tool/i);
+		assert.match(description, /media_kind/);
+		assert.match(description, /billing_lane/);
+		assert.doesNotMatch(description, /raw data/);
 
 		const ctx = fakeCtx();
 		const modelsOutput = await models?.execute("call-1", { limit: 2 }, undefined, undefined, ctx);

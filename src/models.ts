@@ -9,6 +9,11 @@ import {
 	type Qdiv0KeyContext,
 } from "./http.ts";
 import { readQdiv0StoredCredential, type StoredCredentialReader } from "./provider.ts";
+import {
+	billingLaneLabel,
+	classifyServingEndpoint,
+	nameStatesBillingLane,
+} from "./media-catalog.ts";
 
 const MODELS_PATH = "/models";
 const SERVING_PATH = "/serving-endpoints";
@@ -79,17 +84,20 @@ function displayGguf(value: unknown): string {
 	return value ? "yes" : "no";
 }
 
+type RedactedValue = string | number | boolean | null | RedactedValue[] | { [key: string]: RedactedValue };
+
 /** Replaces secret fields with a placeholder, recursively, so no JSON output leaks a key. */
-function redact(value: unknown): unknown {
+function redact(value: unknown): RedactedValue {
 	if (Array.isArray(value)) return value.map(redact);
 	if (value && typeof value === "object") {
-		const out: JsonObject = {};
+		const out: { [key: string]: RedactedValue } = {};
 		for (const [name, child] of Object.entries(value as JsonObject)) {
 			out[name] = SECRET_KEYS.has(name) ? REDACTED : redact(child);
 		}
 		return out;
 	}
-	return value;
+	if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") return value;
+	return null;
 }
 
 /** Pretty JSON capped at MAX_JSON_CHARS, with a visible suffix when cut. */
@@ -247,14 +255,39 @@ export async function qdiv0ServingResult(
 
 	return runModelsRequest("serving endpoints", async () => {
 		const endpoints = servingList(await requestModelsPayload(ctx, SERVING_PATH, "serving endpoints", options));
+		const classified = endpoints.map((endpoint) => ({
+			endpoint,
+			classification: classifyServingEndpoint(endpoint),
+		}));
 		if (parsed.json) {
-			return { text: jsonOutput({ total: endpoints.length, endpoints }), level: "info" };
+			const enriched = classified.map(({ endpoint, classification }) => {
+				const entry: JsonObject = { ...endpoint, kind: classification.kind };
+				if (classification.mediaKind) entry.media_kind = classification.mediaKind;
+				if (classification.billingLane) entry.billing_lane = classification.billingLane;
+				if (classification.command) entry.command = classification.command;
+				if (classification.tool) entry.tool = classification.tool;
+				return entry;
+			});
+			return { text: jsonOutput({ total: endpoints.length, endpoints: enriched }), level: "info" };
 		}
 		const lines = [`qdiv0 serving endpoints: ${endpoints.length}`];
-		for (const endpoint of endpoints) {
-			lines.push(
-				`${text(endpoint.name)} · ${text(endpoint.state)} · enabled=${displayBoolean(endpoint.enabled)} · in=${formatPrice(endpoint.public_input_per_million_eur)} out=${formatPrice(endpoint.public_output_per_million_eur)} €/M`,
-			);
+		for (const { endpoint, classification } of classified) {
+			const parts = [
+				text(endpoint.name),
+				text(endpoint.state),
+				`enabled=${displayBoolean(endpoint.enabled)}`,
+				`in=${formatPrice(endpoint.public_input_per_million_eur)} out=${formatPrice(endpoint.public_output_per_million_eur)} €/M`,
+				`kind=${classification.kind}`,
+			];
+			if (classification.mediaKind) {
+				if (classification.billingLane && !nameStatesBillingLane(endpoint.name)) {
+					parts.push(`lane=${billingLaneLabel(classification.billingLane)}`);
+				}
+				if (classification.command && classification.tool) {
+					parts.push(`use ${classification.command} (${classification.tool})`);
+				}
+			}
+			lines.push(parts.join(" · "));
 		}
 		return { text: lines.join("\n"), level: "info" };
 	});
@@ -355,7 +388,7 @@ export function registerModelsTools(
 		name: "qdiv0_serving",
 		label: "qdiv0 Serving",
 		description:
-			"List your qdiv0 serving endpoints (read-only): name, state, enabled flag and public prices per million tokens. Use json: true for the raw data.",
+			"List your qdiv0 serving endpoints (read-only): name, state, enabled flag, public prices per million tokens and kind, classified from API fields or model family as chat, embedding, image, video, audio or other. Media endpoints also show their billing lane when the serving name does not state it, and the command and tool that use them. Use json: true for JSON: every raw endpoint field is kept and kind is added, plus media_kind, billing_lane, command and tool for media endpoints.",
 		parameters: {
 			type: "object",
 			properties: {
