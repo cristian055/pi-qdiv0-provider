@@ -196,7 +196,7 @@ Or add `qdiv0.json` with `visibleModels` and `hiddenModels`; see [Choosing which
 
 | Symptom | What it means and what to do |
 | --- | --- |
-| `qdiv0 concurrency limit (HTTP 429)…` with "The plan allows only a limited number of simultaneous requests (Unlimited Lite: 2)" | Unlimited Lite allows 2 requests in flight. Another request from Pi (a subagent or a background task) may hold the slot. Wait for it or retry. |
+| `qdiv0 concurrency limit (HTTP 429)…` or a non-429 message such as `409: concurrency limit exceeded`, with "The plan allows only a limited number of simultaneous requests (Unlimited Lite: 2)" | Unlimited Lite allows 2 requests in flight. Another request from Pi (a subagent or a background task) may hold the slot. Wait for it or retry. |
 | `qdiv0 … (needs/require) a personal uk_ key … (HTTP 401)` or `(HTTP 403)` | The command or tool needs your personal `uk_` key. Run `/login qdiv0` and add it, or set `QDIV0_USER_API_KEY`. |
 | `Missing qdiv0 API key. Run /login qdiv0 or set QDIV0_API_KEY.` | No account key is stored and `QDIV0_API_KEY` is unset. |
 | A model is missing from `/model` | Check the model filter: `/qdiv0:model-filter` shows it. `hiddenModels` wins, and a non-empty `visibleModels` lists only its matches. `/qdiv0:models` shows the raw API catalog, unfiltered. After editing, reopen `/model` or run `/reload`. |

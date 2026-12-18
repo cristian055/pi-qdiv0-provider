@@ -42,6 +42,8 @@ The output is suspect when every raw result comes from `searxng`, or when the re
 
 On the inference path, a timeout spends the rest of the time budget and is not retried. One retry applies to a network error, an HTTP 5xx response, or a bare HTTP 429. A 429 `Retry-After` of up to 30 seconds is honored before the retry; a longer `Retry-After` (or a second failure) returns the error immediately.
 
+The simultaneous-request limit is recognised on HTTP 429 and on concurrency or rate-limit messages (for example `409: concurrency limit exceeded`, or plural `rate limits`). For 5xx responses the baseline retry runs first: a 500 or 503 whose body mentions a rate limit or too many requests is retried once, and the plain-language Unlimited Lite message appears only after the retries are exhausted. A 429 gets that message when no retry is possible (a `Retry-After` longer than 30 seconds, or a second 429). Other errors keep their normal HTTP message.
+
 When the service answers `No search results found`, the tool returns an explicit warning rather than reporting success. When Pi exposes `pi.appendUsage` and the inference response includes token usage, the tool reports it defensively like `qdiv0_read_document`, with 0 cost for free models.
 
 ## Output limits
