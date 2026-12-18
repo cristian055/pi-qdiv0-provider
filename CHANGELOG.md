@@ -4,6 +4,21 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.22.0] - 2026-12-18
+
+### Added
+
+- `qdiv0_video` and `/qdiv0:video` accept an optional local `audio` file (`wav`, `mp3`, `m4a`, `ogg` or `flac`) and combine it with the saved video using ffmpeg: `audioMode` `mix` (default) mixes the voice at 1.0 with the video's own audio at `videoAudioVolume` (0–1, default `0.35`); `replace` drops the native video audio. Both copy the video stream, encode AAC 192k stereo 48 kHz and use the shortest duration. The final file is saved beside the video (`<name>-with-audio.mp4`) or at `outputPath` and reported with path, byte size and duration. Audio path, format, mode and volume are validated before any request or ffmpeg call; a missing ffmpeg or an ffmpeg failure returns a clear error and leaves no partial combined file.
+- `qdiv0_video`, `qdiv0_speech` and `qdiv0_transcribe` accept short model aliases: names containing `:` or exact serving endpoint names are used as-is; other names resolve through `GET /v1/serving-endpoints` by model/family suffix, preferring the `subscription:` endpoint (AI credits), then an unprefixed deployment, then `public:`. Ambiguous or unmatched aliases fail before any paid request and list the candidate names.
+- `qdiv0_speech` with `list_voices: true` and `/qdiv0:speech --voices <model>` call `GET /v1/audio/voices?model=<resolved name>` and report voices and languages without generating audio.
+- `qdiv0_speech` and `qdiv0_transcribe` accept `timeoutMs` / `--timeout-ms` (integer clamped to 5000–1800000, default 120000, validated before any request); the timeout error names the elapsed time.
+- `docs/video.md` documents the audio fields, the ffmpeg requirement and the video with a voice-over recipe; `docs/media.md` documents model aliases, voice listing, timeouts and the pronunciation tip (`pi-qdiv0-provider` heard as "PD Video Provider").
+
+### Changed
+
+- `qdiv0_video`, `qdiv0_speech` and `qdiv0_transcribe` tool descriptions, prompt guidelines, usage text and README command rows cover audio mixing, aliases, voice listing and timeouts.
+- `package.json` and `package-lock.json` are bumped to 0.22.0.
+
 ## [0.21.0] - 2026-12-18
 
 ### Added

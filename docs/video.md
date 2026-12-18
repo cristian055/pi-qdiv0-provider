@@ -43,7 +43,7 @@ Observed on 2026-12-18: an account with 0 € balance and available AI credits f
 
 | Tool field | Command flag | Default | Limits and meaning |
 | --- | --- | --- | --- |
-| `model` | first positional | required | Serving endpoint name, for example `h3-release-video` or `public:h3-lite`. Required unless `jobId` is given. |
+| `model` | first positional | required | Serving endpoint name, for example `h3-release-video`, `public:h3-lite` or a short alias like `h3-lite` (see [media.md](media.md#model-aliases)). Required unless `jobId` is given. |
 | `prompt` | remaining positionals (quote it) | required | Text prompt, up to 7000 characters. Required unless `jobId` is given. |
 | `task` | `--task` | `t2va` | `t2va`, `fl2va` or `ref2va`. Any other value (for example `i2v`) is rejected with a clear message before any request. |
 | `duration` | `--duration` | `5` | Integer seconds from 4 to 15. Out-of-range and non-integer values are rejected before any request. |
@@ -55,8 +55,38 @@ Observed on 2026-12-18: an account with 0 € balance and available AI credits f
 | `timeoutMs` | `--timeout-ms` | `600000` | Bounded wait for the job to finish, clamped to 5000–1800000 ms. |
 | `jobId` | `--job <id>` | unset | Existing job id. Use it with `action` instead of `model` and `prompt`. |
 | `action` | `--action` or positional after `--job` | `status` | For an existing job: `status`, `cancel` or `download`. |
+| `audio` | `--audio <path>` | unset | Local audio file to combine with the saved video: `wav`, `mp3`, `m4a`, `ogg` or `flac`. The file must exist, be a readable file and have a supported extension; all checks run before any request or ffmpeg call. |
+| `audioMode` | `--audio-mode` | `mix` | `mix` keeps both tracks (voice at 1.0 and the video's own audio at `videoAudioVolume`); `replace` drops the native video audio. |
+| `videoAudioVolume` | `--video-audio-volume` | `0.35` | Number from 0 to 1 for the video's own audio in `mix` mode. Only valid with `audioMode: mix`. |
 
 Validation failures return a warning and make no request.
+
+## Audio: mixing a voice track
+
+`qdiv0_video` can combine a voice track with the saved MP4 using **ffmpeg**, which must be installed and on `PATH` (`ffmpeg -version`). The tool never installs ffmpeg. When `audio` is supplied and the video is saved:
+
+- `audioMode: "mix"` (default) mixes the voice at full volume (1.0) with the video's own audio at `videoAudioVolume` (default `0.35`). On 2026-12-18, replacing the H3 soundtrack with the voice lost the video's sound nuances (the protagonist's gasp and sigh), so `mix` is the default.
+- `audioMode: "replace"` drops the video's native audio and uses only the voice track.
+- Both modes copy the video stream, encode audio as AAC 192 kbps, stereo, 48 kHz, and use `-shortest` so the shortest track wins. Observed durations were a 15.075 s video and a 15.04 s voice track, so the combined clip is about 15.04 s.
+- The final combined file is saved beside the video as `<name>-with-audio.mp4` when `outputPath` is omitted, or at `outputPath` when given for the combined result. The result reports the saved path, byte size and duration.
+- The raw downloaded video is temporary when combining; the tool renames ffmpeg's partial output into place only on success. If ffmpeg is missing or fails, the tool returns an error naming the missing dependency or the ffmpeg failure, never claims success, and leaves no partial combined file.
+
+### Video with a voice-over recipe
+
+1. **Generate the voice** with `qdiv0_speech` (for example `duende-expressive-1.7b-experimental` or its `subscription:` endpoint) and save it to a local file such as `./voice.mp3`.
+2. **Optional: check timings** by transcribing the voice with `qdiv0_transcribe` (for example `whisper-large-v3`) and reading the duration, or use the video's `duration` for the clip length.
+3. **Generate the video** with `qdiv0_video` and the same or longer `duration` so the voice fits.
+4. **Mix** by passing the voice file as `audio`, for example:
+
+```json
+{ "model": "h3-release-video", "prompt": "the product announcement", "duration": 15, "audio": "./voice.mp3" }
+```
+
+```text
+/qdiv0:video h3-release-video "the product announcement" --duration 15 --audio ./voice.mp3 --audio-mode mix --video-audio-volume 0.35 --output ./announcement.mp4
+```
+
+Use `--audio-mode replace` when the native video audio should be dropped instead of mixed. Pronunciation of model and package names can trip the speech model; see the tip in [media.md](media.md#speech-synthesis-qdiv0_speech--qdiv0speech).
 
 ## Tasks
 
@@ -86,6 +116,7 @@ The tool calls the same endpoints the QDivZero gateway exposes:
 - **Wait timeouts:** a wait that reaches `timeoutMs` reports that the job is still running, gives its `jobId` and says how to check it later. It does not cancel the job and does not resubmit it.
 - **Cancel:** reports the returned job status and `cancel_requested` when present.
 - **Download:** writes the MP4 bytes to `outputPath` (or the temp folder) and reports the byte size and the saved path.
+- **Audio combine errors:** a missing ffmpeg is reported as a missing dependency to install; an ffmpeg failure reports its output and leaves no partial combined file. Validation of the audio path, format, mode and volume always runs before any request or ffmpeg call.
 
 ## Existing jobs
 
@@ -107,4 +138,5 @@ After a timed-out wait, check the job later with `action: "status"` (or `downloa
 
 - [deployments.md](deployments.md) — deployments, GPUs, serving endpoints and per-second billing.
 - [credits-and-account.md](credits-and-account.md) — personal `uk_` keys, accounts and `X-Account-Id`.
+- [media.md](media.md) — model aliases, `qdiv0_speech`, `qdiv0_transcribe`, voice listing and speech timeouts.
 - [README.md](../README.md) — installation, commands and configuration.
