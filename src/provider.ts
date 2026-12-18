@@ -418,6 +418,129 @@ function rewriteStreamMessage(message: StreamErrorMessageLike): StreamErrorMessa
 	return { ...message, errorMessage: rewritten };
 }
 
+type Qdiv0IteratorSource =
+	| AsyncIterator<AssistantStreamEventLike>
+	| PromiseLike<AsyncIterator<AssistantStreamEventLike>>;
+
+function wrapQdiv0Iterator(
+	iteratorSource: Qdiv0IteratorSource,
+	onClosed: () => void,
+	onAcquireFailure: () => void,
+): AsyncIterableIterator<AssistantStreamEventLike> {
+	let closed = false;
+	let released = false;
+	let iterator: AsyncIterator<AssistantStreamEventLike> | undefined;
+	let acquireFailure: { error: unknown } | undefined;
+	let pending: Promise<AsyncIterator<AssistantStreamEventLike> | undefined> | undefined;
+	const release = (afterFailure = false): void => {
+		if (released) return;
+		released = true;
+		if (afterFailure) onAcquireFailure();
+		else onClosed();
+	};
+	const source = iteratorSource as { then?: unknown } | null;
+	if (typeof source?.then === "function") {
+		pending = Promise.resolve(iteratorSource as PromiseLike<AsyncIterator<AssistantStreamEventLike>>).then(
+			(resolved) => resolved,
+			(error) => {
+				acquireFailure = { error };
+				release(true);
+				return undefined;
+			},
+		);
+	} else {
+		iterator = iteratorSource as AsyncIterator<AssistantStreamEventLike>;
+	}
+	const ensureIterator = async (): Promise<AsyncIterator<AssistantStreamEventLike>> => {
+		if (iterator) return iterator;
+		if (pending) {
+			const resolved = await pending;
+			if (acquireFailure) throw acquireFailure.error;
+			if (resolved) iterator = resolved;
+		}
+		if (!iterator) {
+			release(true);
+			throw new TypeError("qdiv0 stream iterator is unavailable");
+		}
+		return iterator;
+	};
+	const failClosed = async (error: unknown): Promise<never> => {
+		closed = true;
+		try {
+			if (iterator && typeof iterator.return === "function") await iterator.return();
+		} catch {
+			// Closing an errored stream is best effort; the original error wins.
+		} finally {
+			release();
+		}
+		throw error;
+	};
+	const closeWithReturn = async (
+		value?: unknown,
+	): Promise<IteratorResult<AssistantStreamEventLike>> => {
+		if (closed) return { done: true, value: undefined };
+		closed = true;
+		try {
+			const active = await ensureIterator();
+			if (typeof active.return === "function") return await active.return(value);
+			return { done: true, value: undefined };
+		} finally {
+			release();
+		}
+	};
+	const wrapper: AsyncIterableIterator<AssistantStreamEventLike> = {
+		[Symbol.asyncIterator]() {
+			return wrapper;
+		},
+		async next(): Promise<IteratorResult<AssistantStreamEventLike>> {
+			if (closed) return { done: true, value: undefined };
+			try {
+				const active = await ensureIterator();
+				const step = await active.next();
+				if (step.done === true) {
+					closed = true;
+					release();
+					return step;
+				}
+				return { done: false, value: rewriteStreamEvent(step.value) };
+			} catch (error) {
+				return failClosed(error);
+			}
+		},
+		return(value?: unknown) {
+			return closeWithReturn(value);
+		},
+		async throw(error?: unknown): Promise<IteratorResult<AssistantStreamEventLike>> {
+			if (closed) {
+				if (error === undefined) return { done: true, value: undefined };
+				throw error;
+			}
+			let active: AsyncIterator<AssistantStreamEventLike>;
+			try {
+				active = await ensureIterator();
+			} catch (acquisitionError) {
+				return failClosed(acquisitionError);
+			}
+			if (typeof active.throw === "function") {
+				try {
+					const step = await active.throw(error);
+					if (step.done === true) {
+						closed = true;
+						release();
+						return step;
+					}
+					return { done: false, value: rewriteStreamEvent(step.value) };
+				} catch (thrown) {
+					return failClosed(thrown);
+				}
+			}
+			await closeWithReturn();
+			throw error;
+		},
+	};
+	return wrapper;
+}
+
 /**
  * Keeps the in-flight counter correct for the whole stream and rewrites a concurrency or
  * rate-limit error message. Other stream events and messages pass through unchanged.
@@ -449,24 +572,21 @@ function watchQdiv0Stream(stream: unknown): object {
 	return new Proxy(candidate, {
 		get(target, property) {
 			if (property === Symbol.asyncIterator && hasIterator) {
-				return async function* () {
-					let iterator: AsyncIterator<AssistantStreamEventLike> | undefined;
+				return function (): AsyncIterableIterator<AssistantStreamEventLike> {
+					let source: Qdiv0IteratorSource;
 					try {
-						iterator = (target[Symbol.asyncIterator] as () => AsyncIterator<AssistantStreamEventLike>).call(target);
-						while (true) {
-							const step = await iterator.next();
-							if (step.done === true) return;
-							yield rewriteStreamEvent(step.value);
-						}
-					} finally {
-						try {
-							await iterator?.return?.();
-						} catch {
-							// Closing an abandoned stream is best effort.
-						} finally {
-							if (!hasResult) finish();
-						}
+						source = (target[Symbol.asyncIterator] as () => Qdiv0IteratorSource).call(target);
+					} catch (error) {
+						finish();
+						throw error;
 					}
+					return wrapQdiv0Iterator(
+						source,
+						() => {
+							if (!hasResult) finish();
+						},
+						finish,
+					);
 				};
 			}
 			if (property === "result" && hasResult) {

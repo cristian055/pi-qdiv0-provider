@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.16.5] - 2026-12-18
+
+### Fixed
+
+- Closing a stream early now closes the underlying request and keeps the in-flight request count until the request really ends. The wrapped stream forwards `return()` and `throw()` to the underlying iterator, so an aborted or abandoned stream never lets cache warming take its slot, and repeated closes never count down below zero. If acquiring the underlying iterator fails, the slot is released at once, and a rejected forwarded `throw()` closes the underlying iterator before rethrowing.
+- The concurrency error detector now also recognizes "concurrency" and plural "rate limits", together with other close variants, so a non-429 error such as `409: concurrency limit exceeded` gets the plain-language Unlimited Lite explanation. Unrelated errors stay unchanged.
+- Web search keeps the baseline retry for transient HTTP 5xx responses before applying the concurrency message. A 500 or 503 whose body mentions a rate limit or too many requests is retried once as before; the concurrency message appears only after the retries are exhausted, while HTTP 429 still gets it immediately.
+
 ## [0.16.4] - 2026-12-18
 
 ### Added

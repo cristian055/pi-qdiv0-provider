@@ -848,14 +848,15 @@ async function runInferenceSearch(
 					} else {
 						return formatRateLimitError(detail, retryInfo);
 					}
+				} else if (response.status >= 500 && attempt === 0) {
+					// Keep the baseline 5xx retry before any concurrency wording is applied.
+					retryable = true;
+					retryDelayMs = 0;
 				} else if (isConcurrencyLimitFailure({ status: response.status, message: detail })) {
 					return errorOutcome(
 						concurrencyLimitMessage({ status: response.status, detail }),
 						`HTTP ${response.status}`,
 					);
-				} else if (response.status >= 500 && attempt === 0) {
-					retryable = true;
-					retryDelayMs = 0;
 				} else {
 					return errorOutcome(
 						`qdiv0 web search request returned HTTP ${response.status}${detail}`,
