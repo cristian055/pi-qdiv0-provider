@@ -373,6 +373,36 @@ describe("qdiv0 cache warming decision override", () => {
 		assert.equal(qdiv0RequestsInFlight(), 0, "a forwarded throw releases the slot");
 	});
 
+	it("rejects a forwarded throw() when the underlying iterator has no throw method", async () => {
+		const boom = new Error("consumer stopped");
+		let returnCalled = false;
+		const fakeStream = {
+			[Symbol.asyncIterator]: () => ({
+				async next() {
+					return { done: false, value: { type: "start" } };
+				},
+				async return() {
+					returnCalled = true;
+					return { done: true, value: undefined };
+				},
+			}),
+		};
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => fakeStream as never,
+				streamSimple: () => fakeStream as never,
+			}),
+		});
+		const stream = provider.stream({ id: "unlimited:fusion" }, { messages: [] }) as AsyncIterable<{ type: string }>;
+		const iterator = stream[Symbol.asyncIterator]();
+		await iterator.next();
+		const pending = iterator.throw?.(boom);
+		assert.ok(pending, "the wrapped iterator exposes throw()");
+		await assert.rejects(pending, boom);
+		assert.equal(returnCalled, true, "a missing underlying throw() falls back to return()");
+		assert.equal(qdiv0RequestsInFlight(), 0, "the rejected throw releases the slot");
+	});
+
 	it("the extension entry point registers the hook, also on the legacy provider fallback", async () => {
 		for (const createProvider of [
 			async () => ({ id: "qdiv0" }) as unknown as Qdiv0Provider,

@@ -490,7 +490,8 @@ function wrapQdiv0Iterator(
 					throw thrown;
 				}
 			}
-			return closeWithReturn(error);
+			await closeWithReturn();
+			throw error;
 		},
 	};
 	return wrapper;
