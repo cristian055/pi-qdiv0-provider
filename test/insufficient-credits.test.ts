@@ -5,14 +5,19 @@ import { getSnapshotModels, QDIV0_USER_API_KEY_ENV, createQdiv0Provider } from "
 import {
 	activeResets,
 	buildResetOfferModal,
+	formatCredits,
+	formatShortLocalDateTime,
 	insufficientCreditsHint,
 	isInsufficientCreditsFailure,
 	requiredCreditsFromError,
+	ZERO_SPENT_LINE,
 } from "../src/insufficient-credits.ts";
 import {
+	createResetOfferState,
 	errorMessageWithResetHint,
 	NOT_NOW_OPTION,
 	registerResetOffer,
+	RESET_LOOKUP_CACHE_TTL_MS,
 	RESET_RESUME_MESSAGE,
 	USE_RESET_OPTION,
 	type ResetOfferContext,
@@ -116,7 +121,28 @@ describe("insufficient credits detection and text", () => {
 		assert.equal(requiredCreditsFromError(ERROR_402), undefined);
 	});
 
-	it("builds an honest fallback hint with active reset count, nearest expiry and command", () => {
+	it("formats credits in whole numbers with separators and under 100 with up to two decimals", () => {
+		assert.equal(formatCredits(7234.03), "7,234");
+		assert.equal(formatCredits(7500), "7,500");
+		assert.equal(formatCredits(120), "120");
+		assert.equal(formatCredits(100), "100");
+		assert.equal(formatCredits(99.999), "100");
+		assert.equal(formatCredits(42.5), "42.5");
+		assert.equal(formatCredits(12.345), "12.35");
+		assert.equal(formatCredits(1), "1");
+		assert.equal(formatCredits(0), "0");
+	});
+
+	it("formats the nearest expiry in local time with zone and only adds the year outside the current year", () => {
+		assert.equal(formatShortLocalDateTime("2026-12-21T00:00:00Z", NOW), "Dec 21, 12:00 AM UTC");
+		assert.equal(formatShortLocalDateTime("2027-01-05T00:00:00Z", NOW), "Jan 5, 2027, 12:00 AM UTC");
+		assert.equal(formatShortLocalDateTime("not-a-date", NOW), undefined);
+		process.env.TZ = "America/Bogota";
+		assert.equal(formatShortLocalDateTime("2026-12-21T00:00:00Z", NOW), "Dec 20, 7:00 PM GMT-5");
+		process.env.TZ = "UTC";
+	});
+
+	it("builds the short modal: three lines at most, plural and rounding correct", () => {
 		const summary = {
 			resets: [
 				{ remaining: 2, expiresAt: "2026-12-17T00:00:00Z" },
@@ -126,39 +152,96 @@ describe("insufficient credits detection and text", () => {
 			available: 380,
 			reserved: 0,
 			unit: "ai_credits",
+			periodEnd: "2026-12-31T00:00:00Z",
 		};
 		assert.equal(activeResets(summary, NOW).length, 1);
-		const hint = insufficientCreditsHint(summary, NOW, undefined) ?? "";
-		assert.match(hint, /You have 4 banked resets, the nearest expires Dec 21, 2026, 12:00 AM UTC\./);
-		assert.match(hint, /restores the credits spent this period \(120\.00 of 500\.00 ai_credits\)/);
-		assert.match(hint, /cannot tell whether one would cover it/);
-		assert.ok(hint.includes("Run /qdiv0:balance use-reset to restore spent credits, or pick an included unlimited: model."));
-
-		const full = insufficientCreditsHint({ ...summary, available: 500 }, NOW, undefined) ?? "";
-		assert.match(full, /A reset will not help: credits consumed this period is 0/);
-		assert.match(full, /Pick another model/);
-
-		const enough = insufficientCreditsHint(summary, NOW, 100) ?? "";
-		assert.match(enough, /available plus spent \(500\.00\)/);
-		assert.match(enough, /not a promise/i);
-		const short = insufficientCreditsHint(summary, NOW, 900) ?? "";
-		assert.match(short, /would not be enough/);
-
-		assert.equal(insufficientCreditsHint({ resets: [{ remaining: 0, expiresAt: "2026-12-21T00:00:00Z" }] }, NOW, undefined), undefined);
-
-		const modal = buildResetOfferModal({ ...summary, periodEnd: "2026-12-31T00:00:00Z" }, NOW, undefined);
 		assert.equal(
-			modal.split("\n")[0],
-			"Insufficient AI credits — use a banked reset now?",
+			buildResetOfferModal(summary, NOW),
+			[
+				"Out of AI credits — use a banked reset?",
+				"4 resets available · next expires Dec 21, 12:00 AM UTC",
+				"Restores up to 120 spent credits.",
+			].join("\n"),
 		);
-		assert.match(modal, /Active banked resets: 4 \(nearest expires Dec 21, 2026, 12:00 AM UTC\)/);
-		assert.match(modal, /Credits consumed this period: 120\.00 of 500\.00 ai_credits \(what a reset restores\)/);
-		assert.match(modal, /Period ends: Dec 31, 2026, 12:00 AM UTC/);
-		assert.match(modal, /cannot tell whether one would cover it/);
-		const zeroModal = buildResetOfferModal({ ...summary, available: 500 }, NOW, undefined);
-		assert.match(zeroModal, /A reset will not help: credits consumed this period is 0/);
-		assert.match(buildResetOfferModal(summary, NOW, 100), /may cover the required 100\.00, but this is not a promise/);
-		assert.match(buildResetOfferModal(summary, NOW, 900), /would not be enough/);
+		const one = buildResetOfferModal(
+			{
+				resets: [{ remaining: 1, expiresAt: "2026-12-21T00:00:00Z" }],
+				allowance: 50,
+				available: 48.5,
+				reserved: 0,
+			},
+			NOW,
+		);
+		assert.equal(
+			one,
+			[
+				"Out of AI credits — use a banked reset?",
+				"1 reset available · next expires Dec 21, 12:00 AM UTC",
+				"Restores up to 1.5 spent credits.",
+			].join("\n"),
+		);
+		assert.match(
+			buildResetOfferModal({ allowance: 10, available: 9, reserved: 0, resets: [{ remaining: 1, expiresAt: "2026-12-21T00:00:00Z" }] }, NOW) ?? "",
+			/Restores up to 1 spent credit\./,
+		);
+		const big = buildResetOfferModal(
+			{
+				resets: [{ remaining: 6, expiresAt: "2026-12-20T23:00:00Z" }],
+				allowance: 7500,
+				available: 265.97,
+				reserved: 0,
+			},
+			NOW,
+		);
+		assert.match(big ?? "", /6 resets available · next expires Dec 20, 11:00 PM UTC/);
+		assert.match(big ?? "", /Restores up to 7,234 spent credits\./);
+		assert.ok(!(big ?? "").includes("Period ends"));
+		assert.ok(!(big ?? "").includes("what a reset restores"));
+		assert.ok(!(big ?? "").includes("cannot tell"));
+		assert.equal(
+			buildResetOfferModal({ resets: [{ remaining: 4, expiresAt: "2026-12-21T00:00:00Z" }] }, NOW),
+			[
+				"Out of AI credits — use a banked reset?",
+				"4 resets available · next expires Dec 21, 12:00 AM UTC",
+			].join("\n"),
+		);
+		assert.equal(buildResetOfferModal({ ...summary, available: 500 }, NOW), undefined);
+		assert.equal(
+			buildResetOfferModal({ resets: [{ remaining: 0, expiresAt: "2026-12-21T00:00:00Z" }] }, NOW),
+			undefined,
+		);
+		assert.equal(
+			buildResetOfferModal({ resets: [{ remaining: 1, expiresAt: "2026-12-17T00:00:00Z" }] }, NOW),
+			undefined,
+		);
+	});
+
+	it("builds the one-line non-interactive error hint", () => {
+		const summary = {
+			resets: [
+				{ remaining: 2, expiresAt: "2026-12-17T00:00:00Z" },
+				{ remaining: 4, expiresAt: "2026-12-21T00:00:00Z" },
+			],
+			allowance: 500,
+			available: 380,
+			reserved: 0,
+		};
+		assert.equal(
+			insufficientCreditsHint(summary, NOW),
+			"You have 4 banked resets (next expires Dec 21, 12:00 AM UTC). Run /qdiv0:balance use-reset to restore spent credits.",
+		);
+		assert.equal(
+			insufficientCreditsHint(
+				{ resets: [{ remaining: 1, expiresAt: "2026-12-21T00:00:00Z" }] },
+				NOW,
+			),
+			"You have 1 banked reset (next expires Dec 21, 12:00 AM UTC). Run /qdiv0:balance use-reset to restore spent credits.",
+		);
+		assert.equal(
+			insufficientCreditsHint({ resets: [{ remaining: 0, expiresAt: "2026-12-21T00:00:00Z" }] }, NOW),
+			undefined,
+		);
+		assert.equal(ZERO_SPENT_LINE, "A reset would not help: no credits were spent this period.");
 	});
 });
 
@@ -198,7 +281,7 @@ describe("402 chat error appends the reset hint", () => {
 		return stream.result();
 	}
 
-	it("keeps the original gateway message and appends resets, expiry, honesty and the command", async () => {
+	it("keeps the original gateway message and appends ONE short reset line without a UI", async () => {
 		const calls: Call[] = [];
 		const lookupFetch = router(
 			{ [`GET ${subscriptionsUrl}`]: { status: 200, body: subscriptionsPayload() } },
@@ -207,13 +290,29 @@ describe("402 chat error appends the reset hint", () => {
 		const message = await runProvider({ lookupFetch, storedCredential: storedBothKeys });
 		assert.equal(message.stopReason, "error");
 		const text = message.errorMessage ?? "";
-		assert.ok(text.startsWith(ERROR_402), text);
-		assert.match(text, /You have 6 banked resets, the nearest expires Dec 21, 2026, 12:00 AM UTC\./);
-		assert.match(text, /120\.00 of 500\.00 ai_credits/);
-		assert.ok(text.includes("Run /qdiv0:balance use-reset to restore spent credits, or pick an included unlimited: model."));
+		assert.equal(
+			text,
+			`${ERROR_402}\nYou have 6 banked resets (next expires Dec 21, 12:00 AM UTC). Run /qdiv0:balance use-reset to restore spent credits.`,
+		);
 		assert.ok(!text.includes(fakeUserKey));
 		assert.deepEqual(calls.map((c) => c.method), ["GET"]);
 		assert.equal(calls[0]?.url, subscriptionsUrl);
+	});
+
+	it("appends the single 'no credits were spent' line when consumed credits are zero", async () => {
+		const calls: Call[] = [];
+		const lookupFetch = router(
+			{
+				[`GET ${subscriptionsUrl}`]: {
+					status: 200,
+					body: subscriptionsPayload({ available: 500, reserved: 0 }),
+				},
+			},
+			calls,
+		);
+		const message = await runProvider({ lookupFetch, storedCredential: storedBothKeys });
+		assert.equal(message.errorMessage, `${ERROR_402}\n${ZERO_SPENT_LINE}`);
+		assert.equal(calls.length, 1);
 	});
 
 	it("leaves the error unchanged with zero active resets, no personal key, or a lookup failure", async () => {
@@ -359,7 +458,7 @@ describe("interactive reset offer after a 402", () => {
 		process.env[QDIV0_USER_API_KEY_ENV] = fakeUserKey;
 	});
 
-	it("shows ONE modal and on selection runs the redeem with no second dialog, then resumes", async () => {
+	it("shows ONE short modal and on selection runs the redeem with no second dialog, then resumes", async () => {
 		const calls: Call[] = [];
 		const fetchImpl = redeemRouter(calls);
 		const { host, failed, sent } = offerHost();
@@ -368,9 +467,14 @@ describe("interactive reset offer after a 402", () => {
 		await failed(ctx);
 
 		assert.equal(selects.length, 1);
-		assert.equal(selects[0]?.title.split("\n")[0], "Insufficient AI credits — use a banked reset now?");
-		assert.match(selects[0]?.title ?? "", /Active banked resets: 6 \(nearest expires Dec 21, 2026, 12:00 AM UTC\)/);
-		assert.match(selects[0]?.title ?? "", /Credits consumed this period: 120\.00 of 500\.00 ai_credits \(what a reset restores\)/);
+		assert.equal(
+			selects[0]?.title,
+			[
+				"Out of AI credits — use a banked reset?",
+				"6 resets available · next expires Dec 21, 12:00 AM UTC",
+				"Restores up to 120 spent credits.",
+			].join("\n"),
+		);
 		assert.deepEqual(selects[0]?.options, [USE_RESET_OPTION, NOT_NOW_OPTION]);
 		assert.equal(confirms.length, 0, "the modal is the only confirmation");
 		assert.equal(calls.filter((c) => c.method === "POST").length, 1);
@@ -431,9 +535,9 @@ describe("interactive reset offer after a 402", () => {
 		assert.equal(ui.selects.length, 2);
 	});
 
-	it("shows the honest line in the modal when consumed credits are zero, and never asks with zero resets or no UI", async () => {
+	it("never shows the modal with zero resets, zero spent credits, no UI or another provider", async () => {
 		const scenarios: Array<{ label: string; payload: Record<string, unknown>; hasUI?: boolean; provider?: string; expectModal: boolean }> = [
-			{ label: "consumed zero", payload: subscriptionsPayload({ available: 500 }), expectModal: true },
+			{ label: "consumed zero", payload: subscriptionsPayload({ available: 500 }), expectModal: false },
 			{ label: "zero resets", payload: subscriptionsPayload({ resets: [] }), expectModal: false },
 			{ label: "no UI", payload: subscriptionsPayload(), hasUI: false, expectModal: false },
 			{ label: "other provider", payload: subscriptionsPayload(), provider: "other", expectModal: false },
@@ -449,12 +553,74 @@ describe("interactive reset offer after a 402", () => {
 			const ui = offerCtx(NOT_NOW_OPTION, { hasUI: scenario.hasUI, provider: scenario.provider });
 			await failed(ui.ctx);
 			assert.equal(ui.selects.length, scenario.expectModal ? 1 : 0, scenario.label);
-			if (scenario.expectModal) {
-				assert.match(ui.selects[0]?.title ?? "", /A reset will not help: credits consumed this period is 0/, scenario.label);
-			}
 			assert.equal(ui.confirms.length, 0, scenario.label);
 			assert.equal(calls.filter((c) => c.method === "POST").length, 0, scenario.label);
 		}
+	});
+
+	it("shares ONE reset lookup between the error rewrite and the modal, and leaves the error unchanged for the modal", async () => {
+		const calls: Call[] = [];
+		const fetchImpl = router(
+			{ [`GET ${subscriptionsUrl}`]: { status: 200, body: subscriptionsPayload() } },
+			calls,
+		);
+		const state = createResetOfferState();
+		const opts: ResetOfferOptions = { ...offerOptions(fetchImpl, () => NOW), state };
+		const { host, failed, nextTurn } = offerHost();
+		registerResetOffer(host, opts);
+		const ui = offerCtx(NOT_NOW_OPTION);
+		await nextTurn(ui.ctx);
+		const rewritten = await errorMessageWithResetHint(ERROR_402, opts);
+		assert.equal(rewritten, ERROR_402, "the modal says everything, so the error stays unchanged");
+		await failed(ui.ctx);
+		assert.equal(ui.selects.length, 1);
+		assert.equal(calls.filter((c) => c.url === subscriptionsUrl).length, 1, "exactly one lookup");
+	});
+
+	it("shares ONE reset lookup for the zero-spent line and does not show the modal", async () => {
+		const calls: Call[] = [];
+		const fetchImpl = router(
+			{
+				[`GET ${subscriptionsUrl}`]: {
+					status: 200,
+					body: subscriptionsPayload({ available: 500, reserved: 0 }),
+				},
+			},
+			calls,
+		);
+		const state = createResetOfferState();
+		const opts: ResetOfferOptions = { ...offerOptions(fetchImpl, () => NOW), state };
+		const { host, failed, nextTurn } = offerHost();
+		registerResetOffer(host, opts);
+		const ui = offerCtx(USE_RESET_OPTION);
+		await nextTurn(ui.ctx);
+		const rewritten = await errorMessageWithResetHint(ERROR_402, opts);
+		assert.equal(rewritten, `${ERROR_402}\n${ZERO_SPENT_LINE}`);
+		await failed(ui.ctx, rewritten);
+		assert.equal(ui.selects.length, 0);
+		assert.equal(calls.filter((c) => c.url === subscriptionsUrl).length, 1, "exactly one lookup");
+		assert.equal(calls.filter((c) => c.method === "POST").length, 0);
+	});
+
+	it("reuses the lookup cache for the same failed request within the TTL and refreshes after it", async () => {
+		let clock = NOW;
+		const calls: Call[] = [];
+		const fetchImpl = router(
+			{ [`GET ${subscriptionsUrl}`]: { status: 200, body: subscriptionsPayload() } },
+			calls,
+		);
+		const state = createResetOfferState();
+		const opts: ResetOfferOptions = { ...offerOptions(fetchImpl, () => clock), state };
+		assert.equal(RESET_LOOKUP_CACHE_TTL_MS, 30_000);
+		await errorMessageWithResetHint(ERROR_402, opts);
+		await errorMessageWithResetHint(ERROR_402, opts);
+		assert.equal(calls.length, 1, "the second rewrite reuses the cached lookup");
+		clock = NOW + 29_000;
+		await errorMessageWithResetHint(ERROR_402, opts);
+		assert.equal(calls.length, 1);
+		clock = NOW + 31_000;
+		await errorMessageWithResetHint(ERROR_402, opts);
+		assert.equal(calls.length, 2, "the cache expires after its short TTL");
 	});
 
 	it("never prompts after an abort and never resumes on an ambiguous redeem", async () => {

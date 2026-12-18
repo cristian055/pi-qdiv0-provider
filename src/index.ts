@@ -6,7 +6,12 @@ import { registerDocumentTools, type Qdiv0UsageRecord } from "./documents.ts";
 import { qdiv0ActiveAccount, registerAccountsCommands, registerAccountsTools } from "./accounts.ts";
 import { registerApiKeysCommands, registerApiKeysTools } from "./api-keys.ts";
 import { registerBillingCommands, registerBillingTools } from "./billing.ts";
-import { errorMessageWithResetHint, registerResetOffer, type ResetOfferHost } from "./reset-offer.ts";
+import {
+	createResetOfferState,
+	errorMessageWithResetHint,
+	registerResetOffer,
+	type ResetOfferHost,
+} from "./reset-offer.ts";
 import { registerInstanceCreateCommands, registerInstanceCreateTools } from "./instance-create.ts";
 import { registerInstanceLifecycleCommands, registerInstanceLifecycleTools } from "./instance-lifecycle.ts";
 import { registerInstanceReadCommands, registerInstanceReadTools } from "./instance-read.ts";
@@ -59,10 +64,13 @@ export default async function qdiv0ProviderExtension(
 	await initModelFilterAgentDir();
 	// Registered before the provider so the legacy fallback path keeps the cache warm too.
 	registerCacheWarming(pi);
+	// Shared so one failed request does at most one reset lookup across rewrite and modal.
+	const resetOfferState = createResetOfferState();
 	// SAFETY: ExtensionAPI.on/sendMessage have the same runtime shape the offer hooks call.
 	registerResetOffer(pi as ResetOfferHost, {
 		fetchImpl: deps.fetchImpl,
 		accountId,
+		state: resetOfferState,
 	});
 	let currentProvider: Qdiv0Provider | undefined;
 	if (typeof pi.registerCommand === "function") {
@@ -117,6 +125,7 @@ export default async function qdiv0ProviderExtension(
 					errorMessageWithResetHint(message, {
 						fetchImpl: deps.fetchImpl,
 						accountId,
+						state: resetOfferState,
 					}),
 			}));
 	let provider: Qdiv0Provider;

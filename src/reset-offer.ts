@@ -2,11 +2,12 @@ import { QDIV0_PROVIDER_ID } from "./catalog.ts";
 import type { ConfirmContext } from "./confirm.ts";
 import {
 	INSUFFICIENT_CREDITS_HINT_FOOTER,
+	ZERO_SPENT_LINE,
 	activeResets,
 	buildResetOfferModal,
+	creditsConsumed,
 	insufficientCreditsHint,
 	isInsufficientCreditsFailure,
-	requiredCreditsFromError,
 } from "./insufficient-credits.ts";
 import type { Qdiv0KeyContext } from "./http.ts";
 import {
@@ -23,6 +24,7 @@ import {
 } from "./resets.ts";
 
 export const RESET_LOOKUP_TIMEOUT_MS = 3_000;
+export const RESET_LOOKUP_CACHE_TTL_MS = 30_000;
 export const RESET_OFFER_COOLDOWN_MS = 60_000;
 /** After a confirmed reset, ignore new signals for two minutes so a slow refresh cannot re-prompt. */
 export const RESET_SUPPRESSION_MS = 2 * 60_000;
@@ -32,9 +34,27 @@ export const RESET_MESSAGE_TYPE = "qdiv0-banked-reset";
 export const RESET_RESUME_MESSAGE =
 	"One qdiv0 banked reset was applied. Continuing the interrupted task.";
 
+/**
+ * Shared per-process state: the last known interactive-UI flag and one short-lived
+ * reset lookup cache, so a failed request does at most one GET /billing/subscriptions
+ * across the error rewrite and the modal.
+ */
+export interface ResetOfferState {
+	interactive: boolean;
+	cache: Map<string, { at: number; summary: Promise<SubscriptionsSummary | undefined> }>;
+}
+
+export function createResetOfferState(): ResetOfferState {
+	return { interactive: false, cache: new Map() };
+}
+
 export interface ResetOfferOptions extends ResetsOptions {
 	/** Time bound for the optional reset lookup in the error path (about 3 s max). */
 	lookupTimeoutMs?: number;
+	/** How long one reset lookup is reused for the same failed request. */
+	lookupCacheTtlMs?: number;
+	/** Shared state wired by the extension so the error rewrite and the modal share one lookup. */
+	state?: ResetOfferState;
 }
 
 export interface ResetOfferContext extends ConfirmContext, Qdiv0KeyContext {
@@ -55,6 +75,21 @@ export interface ResetOfferHost {
 }
 
 const noStoredCredential: StoredCredentialReader = async () => undefined;
+
+const APPENDED_HINT_PATTERN =
+	/\nYou have \d+ banked resets? \(next expires [^)]*\)\. Run \/qdiv0:balance use-reset to restore spent credits\.$/;
+
+/** The gateway message without any reset line this module appended to it. */
+function baseErrorMessage(message: string): string {
+	if (message.endsWith(`\n${ZERO_SPENT_LINE}`)) {
+		return message.slice(0, message.length - ZERO_SPENT_LINE.length - 1);
+	}
+	return message.replace(APPENDED_HINT_PATTERN, "");
+}
+
+function alreadyRewritten(message: string): boolean {
+	return message.includes(INSUFFICIENT_CREDITS_HINT_FOOTER) || message.endsWith(ZERO_SPENT_LINE);
+}
 
 async function resolveLookupKey(read?: StoredCredentialReader): Promise<string | undefined> {
 	const envKey = process.env[QDIV0_USER_API_KEY_ENV]?.trim();
@@ -104,22 +139,47 @@ export async function lookupActiveResets(
 	}
 }
 
+/** One shared, short-lived lookup keyed to the failed request text. */
+async function cachedResetLookup(
+	state: ResetOfferState | undefined,
+	message: string,
+	options: ResetOfferOptions,
+): Promise<SubscriptionsSummary | undefined> {
+	if (!state) return lookupActiveResets(options);
+	const nowMs = (options.now ?? Date.now)();
+	const ttl = options.lookupCacheTtlMs ?? RESET_LOOKUP_CACHE_TTL_MS;
+	const key = baseErrorMessage(message);
+	const hit = state.cache.get(key);
+	if (hit && nowMs - hit.at < ttl) return hit.summary;
+	for (const [existingKey, entry] of state.cache) {
+		if (nowMs - entry.at >= ttl) state.cache.delete(existingKey);
+	}
+	const summary = lookupActiveResets(options);
+	state.cache.set(key, { at: nowMs, summary });
+	return summary;
+}
+
 /**
- * Appends the fallback reset hint to a 402 insufficient-AI-credits error message.
- * Any other message, or a failed lookup, returns the message unchanged.
+ * Rewrites a 402 insufficient-AI-credits error message.
+ *
+ * With an interactive modal expected, the gateway message stays unchanged; with no UI
+ * one short sentence is appended. Zero active resets, a failed lookup or a non-matching
+ * message leave the message unchanged.
  */
 export async function errorMessageWithResetHint(
 	message: string,
 	options: ResetOfferOptions = {},
 ): Promise<string> {
 	if (!isInsufficientCreditsFailure({ message })) return message;
-	if (message.includes(INSUFFICIENT_CREDITS_HINT_FOOTER)) return message;
-	const summary = await lookupActiveResets(options);
+	if (alreadyRewritten(message)) return message;
+	const summary = await cachedResetLookup(options.state, message, options);
 	if (!summary) return message;
+	if (creditsConsumed(summary) === 0) return `${message}\n${ZERO_SPENT_LINE}`;
+	if (options.state?.interactive === true) return message;
 	const now = options.now ?? Date.now;
-	const hint = insufficientCreditsHint(summary, now(), requiredCreditsFromError(message));
+	const hint = insufficientCreditsHint(summary, now());
 	if (!hint) return message;
-	return `${message}\n\n${hint}`;
+	return `${message}\n${hint}`;
 }
 
 function isQdiv0Model(ctx: ResetOfferContext | undefined): boolean {
@@ -143,6 +203,7 @@ function readAssistantError(message: unknown): string | undefined {
 export function registerResetOffer(pi: ResetOfferHost, options: ResetOfferOptions = {}): void {
 	if (typeof pi.on !== "function") return;
 	const now = options.now ?? Date.now;
+	const state = options.state ?? createResetOfferState();
 	let pending = false;
 	let pendingError = "";
 	let saw402 = false;
@@ -151,6 +212,11 @@ export function registerResetOffer(pi: ResetOfferHost, options: ResetOfferOption
 	let cooldownUntil = 0;
 	let suppressUntil = 0;
 	let prompting = false;
+
+	function noteContext(ctx: ResetOfferContext | undefined): void {
+		if (!isQdiv0Model(ctx)) return;
+		state.interactive = ctx?.hasUI === true && typeof ctx.ui?.select === "function";
+	}
 
 	function observe(ctx: ResetOfferContext, input: { status?: number; message?: string }): void {
 		if (!isQdiv0Model(ctx)) return;
@@ -165,14 +231,14 @@ export function registerResetOffer(pi: ResetOfferHost, options: ResetOfferOption
 		pending = false;
 		pendingError = "";
 		if (!isQdiv0Model(ctx) || declined || now() < suppressUntil || now() < cooldownUntil) return;
-		// The text hint appended to the error message is the fallback without a UI.
+		// The text line appended to the error message is the fallback without a UI.
 		if (ctx.hasUI !== true || typeof ctx.ui?.select !== "function") return;
 		prompting = true;
 		try {
-			const summary = await lookupActiveResets(options);
+			const summary = await cachedResetLookup(state, errorText, options);
 			if (!summary) return;
-			const required = requiredCreditsFromError(errorText);
-			const title = buildResetOfferModal(summary, now(), required);
+			const title = buildResetOfferModal(summary, now());
+			if (!title) return;
 			let choice: string | undefined;
 			try {
 				choice = await ctx.ui.select(title, [USE_RESET_OPTION, NOT_NOW_OPTION]);
@@ -208,23 +274,27 @@ export function registerResetOffer(pi: ResetOfferHost, options: ResetOfferOption
 	}
 
 	pi.on("after_provider_response", (event: { status?: number }, ctx) => {
+		noteContext(ctx);
 		if (!isQdiv0Model(ctx)) return;
 		if (event?.status === 402) saw402 = true;
 	});
 	pi.on("agent_end", (event: { messages?: unknown[] }, ctx) => {
+		noteContext(ctx);
 		if (!isQdiv0Model(ctx)) return;
 		for (const message of event?.messages ?? []) {
 			const errorMessage = readAssistantError(message);
 			if (errorMessage) observe(ctx, { status: saw402 ? 402 : undefined, message: errorMessage });
 		}
 	});
-	pi.on("turn_start", () => {
+	pi.on("turn_start", (_event: unknown, ctx: ResetOfferContext) => {
+		noteContext(ctx);
 		pending = false;
 		pendingError = "";
 		saw402 = false;
 		if (declined && now() - declinedAt >= RESET_OFFER_COOLDOWN_MS) declined = false;
 	});
 	pi.on("agent_settled", async (event: { aborted?: boolean }, ctx) => {
+		noteContext(ctx);
 		if (event?.aborted) {
 			pending = false;
 			pendingError = "";

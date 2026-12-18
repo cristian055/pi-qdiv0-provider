@@ -583,7 +583,8 @@ function wrapQdiv0Iterator(
 
 /**
  * Keeps the in-flight counter correct for the whole stream and rewrites a concurrency or
- * rate-limit error message. Other stream events and messages pass through unchanged.
+ * rate-limit error message, plus an insufficient-credits 402 through the optional hook.
+ * Other stream events and messages pass through unchanged.
  */
 function watchQdiv0Stream(stream: unknown, hooks: ProviderErrorHooks): object {
 	const candidate = stream as AssistantStreamLike | null;

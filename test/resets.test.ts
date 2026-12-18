@@ -462,13 +462,14 @@ describe("qdiv0UseResetResult", () => {
 
 		assert.equal(result.level, "info");
 		assert.equal(confirms.length, 1);
+		assert.equal(confirms[0]!.title, "Use 1 banked reset?");
 		const message = confirms[0]!.message;
-		assert.match(message, /Redeem 1 of 6 banked resets\?/);
-		assert.match(message, /Each reset restores spent AI credits for this period\./);
-		assert.match(message, /Nearest expiry: Dec 21, 2026, 12:00 AM UTC \(expires in 2 days 12 hours\)\./);
-		assert.match(message, /Credits consumed this period: 120\.00 of 500\.00 ai_credits/);
-		assert.match(message, /Period ends: Dec 31, 2026, 12:00 AM UTC\./);
-		assert.match(message, /cannot be undone/);
+		assert.match(message, /^6 resets available · next expires Dec 21, 12:00 AM UTC$/m);
+		assert.match(message, /^Restores up to 120 spent credits\.$/m);
+		assert.match(message, /Redeeming uses one banked reset now and cannot be undone\./);
+		assert.ok(!message.includes("Period ends"), message);
+		assert.ok(!message.includes("what could be restored"), message);
+		assert.ok(!message.includes("Nearest expiry"), message);
 
 		const posts = calls.filter((c) => c.init.method === "POST");
 		assert.equal(posts.length, 1);
@@ -509,7 +510,39 @@ describe("qdiv0UseResetResult", () => {
 		);
 		assert.equal(result.level, "warning");
 		assert.match(result.text, /cancelled by the user; nothing was changed\./);
-		assert.match(confirms[0]!.message, /Your allowance is full\. Using a reset will still spend it\./);
+		assert.match(confirms[0]!.message, /^Nothing was spent this period; a reset would be wasted\.$/m);
+		assert.ok(!confirms[0]!.message.includes("Restores up to"), confirms[0]!.message);
+		assert.equal(calls.filter((c) => c.init.method === "POST").length, 0);
+	});
+
+	it("uses the singular reset line and short credit formatting in the confirmation", async () => {
+		process.env[QDIV0_USER_API_KEY_ENV] = fakeUserKey;
+		const calls: Call[] = [];
+		const confirms: ConfirmRecord[] = [];
+		const result = await qdiv0UseResetResult(
+			"",
+			confirmCtx({ confirms, accept: false }),
+			options(
+				router(
+					{
+						[`GET ${subscriptionsUrl}`]: {
+							status: 200,
+							body: subscriptionsPayload({
+								resets: [{ remaining: 1, expires_at: "2026-12-21T00:00:00Z" }],
+								allowance: 50,
+								available: 48.5,
+								reserved: 0,
+							}),
+						},
+					},
+					calls,
+				),
+			),
+		);
+		assert.equal(result.level, "warning");
+		assert.equal(confirms[0]!.title, "Use 1 banked reset?");
+		assert.match(confirms[0]!.message, /^1 reset available · next expires Dec 21, 12:00 AM UTC$/m);
+		assert.match(confirms[0]!.message, /^Restores up to 1\.5 spent credits\.$/m);
 		assert.equal(calls.filter((c) => c.init.method === "POST").length, 0);
 	});
 
@@ -752,7 +785,7 @@ describe("qdiv0UseResetResult", () => {
 		const result = await qdiv0UseResetResult("", ctx, options(fetchImpl, { now: () => clock }));
 
 		assert.equal(result.level, "info");
-		assert.match(confirms[0]!.message, /expires in 2 days 12 hours/);
+		assert.match(confirms[0]!.message, /next expires Dec 21, 12:00 AM UTC/);
 		assert.match(result.text, /expires in 1 day 12 hours/);
 		assert.doesNotMatch(result.text, /expires in 2 days 12 hours/);
 	});
