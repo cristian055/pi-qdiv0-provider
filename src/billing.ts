@@ -166,16 +166,18 @@ export async function qdiv0BalanceResult(
 			accountId: options.accountId?.(),
 		});
 		const summary = await subscriptionsFor(apiKey, options);
+		const nowMs = (options.now ?? Date.now)();
 		if (parseFlags(args).json) {
 			const record = asRecord(payload);
 			const merged =
-				summary && Object.keys(record).length > 0 ? addResetsToJson(record, summary) : payload;
+				summary && Object.keys(record).length > 0
+					? addResetsToJson(record, summary, nowMs)
+					: payload;
 			return { text: jsonText(merged), level: "info" };
 		}
 		const record = asRecord(payload);
 		const lines = [`qdiv0 balance: ${display(record.balance)} (account ${display(record.account_id)})`];
 		if (summary) {
-			const nowMs = (options.now ?? Date.now)();
 			lines.push(...resetsLines(summary, nowMs));
 			if (hasActiveResets(summary, nowMs)) lines.push(REDEEM_HINT);
 		}

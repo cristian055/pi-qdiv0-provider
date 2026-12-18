@@ -175,16 +175,27 @@ export async function fetchSubscriptions(input: RequestCommon): Promise<Subscrip
 	return summary;
 }
 
+/** One definition of a usable banked reset: remaining > 0 and expiry strictly in the future. */
+export function isActiveReset(reset: BankedReset, nowMs: number): boolean {
+	return reset.remaining > 0 && Date.parse(reset.expiresAt) > nowMs;
+}
+
 function activeResets(summary: SubscriptionsSummary, nowMs: number): BankedReset[] {
-	return summary.resets.filter((reset) => reset.remaining > 0 && Date.parse(reset.expiresAt) > nowMs);
+	return summary.resets.filter((reset) => isActiveReset(reset, nowMs));
+}
+
+function expiredResets(summary: SubscriptionsSummary, nowMs: number): BankedReset[] {
+	return summary.resets.filter(
+		(reset) => reset.remaining > 0 && !isActiveReset(reset, nowMs),
+	);
 }
 
 function totalRemaining(resets: BankedReset[]): number {
 	return resets.reduce((sum, reset) => sum + reset.remaining, 0);
 }
 
-function nearestReset(resets: BankedReset[]): BankedReset | undefined {
-	return resets.find((reset) => reset.remaining > 0);
+function nearestReset(resets: BankedReset[], nowMs: number): BankedReset | undefined {
+	return resets.find((reset) => isActiveReset(reset, nowMs));
 }
 
 function expiryText(reset: BankedReset, nowMs: number): string {
@@ -200,17 +211,21 @@ export function hasActiveResets(summary: SubscriptionsSummary, nowMs: number): b
 /** Lines appended to the balance text when `/billing/subscriptions` answered. */
 export function resetsLines(summary: SubscriptionsSummary, nowMs: number): string[] {
 	const lines: string[] = [];
-	const total = totalRemaining(summary.resets);
+	const active = activeResets(summary, nowMs);
+	const total = totalRemaining(active);
 	if (total === 0) {
 		lines.push("Banked resets: 0");
 	} else {
 		lines.push(`Banked resets: ${total}`);
-		for (const reset of summary.resets) {
-			if (reset.remaining <= 0) continue;
+		for (const reset of active) {
 			const when = formatLocalDateTime(reset.expiresAt) ?? reset.expiresAt;
 			const expiresIn = formatExpiresIn(reset.expiresAt, nowMs);
 			lines.push(`- ${plural(reset.remaining, "reset")} expiring ${when} (${expiresIn})`);
 		}
+	}
+	const expired = expiredResets(summary, nowMs);
+	if (expired.length > 0) {
+		lines.push(`Expired resets: ${totalRemaining(expired)} (no longer usable)`);
 	}
 	const consumed = creditsConsumed(summary);
 	const unit = summary.unit ?? DEFAULT_UNIT;
@@ -230,9 +245,10 @@ export function resetsLines(summary: SubscriptionsSummary, nowMs: number): strin
 export function addResetsToJson(
 	payload: Record<string, unknown>,
 	summary: SubscriptionsSummary,
+	nowMs: number,
 ): Record<string, unknown> {
 	const out: Record<string, unknown> = { ...payload };
-	out.banked_resets = summary.resets.map((reset) => ({
+	out.banked_resets = activeResets(summary, nowMs).map((reset) => ({
 		remaining: reset.remaining,
 		expires_at: reset.expiresAt,
 	}));
@@ -260,13 +276,13 @@ function keyRefusedMessage(status: number): string {
 
 async function reportAmbiguous(
 	error: unknown,
-	before: SubscriptionsSummary,
+	beforeActiveTotal: number,
 	common: RequestCommon,
+	now: () => number,
 ): Promise<Qdiv0ListResult> {
 	const lines = [
 		`The redeem request outcome is unknown (${errorText(error)}). No automatic retry was sent.`,
 	];
-	const beforeTotal = totalRemaining(before.resets);
 	let after: SubscriptionsSummary | undefined;
 	try {
 		after = await fetchSubscriptions(common);
@@ -274,25 +290,33 @@ async function reportAmbiguous(
 		after = undefined;
 	}
 	if (after) {
-		const afterTotal = totalRemaining(after.resets);
-		lines.push(`Banked resets now: ${afterTotal} (before: ${beforeTotal}).`);
+		const afterActiveTotal = totalRemaining(activeResets(after, now()));
+		lines.push(`Active banked resets now: ${afterActiveTotal} (before: ${beforeActiveTotal}).`);
 		if (after.available !== undefined && after.allowance !== undefined) {
 			lines.push(
 				`Available AI credits: ${formatNumber(after.available)} of ${formatNumber(after.allowance)} ${after.unit ?? DEFAULT_UNIT}.`,
 			);
 		}
-		lines.push(
-			afterTotal < beforeTotal
-				? "The re-read shows one reset was used."
-				: "The re-read shows no change; check the QDivZero console before trying again.",
-		);
+		if (afterActiveTotal === beforeActiveTotal) {
+			lines.push(
+				"The active reset count is unchanged; check the QDivZero console before trying again.",
+			);
+		} else if (afterActiveTotal === beforeActiveTotal - 1) {
+			lines.push(
+				"The active reset count decreased by exactly one. This is consistent with this request being applied, but it is not proof; check the QDivZero console to confirm.",
+			);
+		} else {
+			lines.push(
+				"The active reset count changed in a way that cannot be attributed to this request; check the QDivZero console before trying again.",
+			);
+		}
 	} else {
 		lines.push("Could not re-read the reset state; check the QDivZero console before trying again.");
 	}
 	return warn(lines.join("\n"));
 }
 
-async function reportRedeemed(common: RequestCommon, nowMs: number): Promise<Qdiv0ListResult> {
+async function reportRedeemed(common: RequestCommon, now: () => number): Promise<Qdiv0ListResult> {
 	const lines = ["Banked reset redeemed."];
 	let after: SubscriptionsSummary | undefined;
 	try {
@@ -301,8 +325,10 @@ async function reportRedeemed(common: RequestCommon, nowMs: number): Promise<Qdi
 		after = undefined;
 	}
 	if (after) {
-		const remaining = totalRemaining(after.resets);
-		const nearest = nearestReset(after.resets);
+		const nowMs = now();
+		const active = activeResets(after, nowMs);
+		const remaining = totalRemaining(active);
+		const nearest = nearestReset(after.resets, nowMs);
 		const expiry = nearest ? ` (nearest expiry ${expiryText(nearest, nowMs)})` : "";
 		lines.push(`Banked resets remaining: ${remaining}${expiry}.`);
 		if (after.available !== undefined && after.allowance !== undefined) {
@@ -349,7 +375,8 @@ export async function qdiv0UseResetResult(
 	const apiKey = await resolveQdiv0UserKey(ctx, options.readStoredCredential);
 	if (!apiKey || apiKey.startsWith("tk_")) return { text: MISSING_KEY_MESSAGE, level: "warning" };
 
-	const nowMs = (options.now ?? Date.now)();
+	const now = options.now ?? Date.now;
+	const nowMs = now();
 	const common: RequestCommon = {
 		apiKey,
 		fetch: options.fetchImpl,
@@ -369,7 +396,7 @@ export async function qdiv0UseResetResult(
 	}
 
 	const usable = activeResets(summary, nowMs);
-	const nearest = nearestReset(usable);
+	const nearest = nearestReset(usable, nowMs);
 	if (usable.length === 0 || !nearest) {
 		return warn("No banked resets available for this account; nothing was changed.");
 	}
@@ -399,6 +426,12 @@ export async function qdiv0UseResetResult(
 	});
 	if (!decision.ok) return { text: decision.text, level: decision.level };
 
+	const activeBeforePost = activeResets(summary, now());
+	if (activeBeforePost.length === 0) {
+		return warn("The banked resets expired while confirming; nothing was changed.");
+	}
+	const beforeActiveTotal = totalRemaining(activeBeforePost);
+
 	const idempotencyKey = randomUUID();
 	try {
 		await qdiv0Request({
@@ -416,10 +449,10 @@ export async function qdiv0UseResetResult(
 				return warn("No banked resets available for this account (HTTP 409); nothing was changed.");
 			}
 			if (error.status === 401 || error.status === 403) return fail(keyRefusedMessage(error.status));
-			if (error.status >= 500) return reportAmbiguous(error, summary, common);
+			if (error.status >= 500) return reportAmbiguous(error, beforeActiveTotal, common, now);
 			return fail(`Could not redeem qdiv0 banked reset: ${errorText(error)}`);
 		}
-		return reportAmbiguous(error, summary, common);
+		return reportAmbiguous(error, beforeActiveTotal, common, now);
 	}
-	return reportRedeemed(common, nowMs);
+	return reportRedeemed(common, now);
 }

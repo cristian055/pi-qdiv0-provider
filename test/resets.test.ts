@@ -240,6 +240,73 @@ describe("qdiv0 balance banked resets", () => {
 		assert.ok(!result.text.includes("use-reset"));
 	});
 
+	it("counts only active resets in the balance text, hint and JSON and lists expired ones separately", async () => {
+		process.env[QDIV0_USER_API_KEY_ENV] = fakeUserKey;
+		const resets = [
+			{ remaining: 2, expires_at: "2026-12-17T00:00:00Z" },
+			{ remaining: 3, expires_at: "2026-12-21T00:00:00Z" },
+		];
+		const fetchImpl = router(
+			{
+				[`GET ${balanceUrl}`]: { status: 200, body: { account_id: "acc_1", balance: 12.5 } },
+				[`GET ${subscriptionsUrl}`]: { status: 200, body: subscriptionsPayload({ resets }) },
+			},
+			[],
+		);
+		const text = await qdiv0BalanceResult("", fakeCtx(), options(fetchImpl));
+		assert.equal(text.level, "info");
+		assert.match(text.text, /Banked resets: 3/);
+		assert.ok(!text.text.includes("Banked resets: 5"));
+		assert.match(
+			text.text,
+			/3 resets expiring Dec 21, 2026, 12:00 AM UTC \(expires in 2 days 12 hours\)/,
+		);
+		assert.ok(!text.text.includes("Dec 17, 2026"));
+		assert.match(text.text, /Expired resets: 2/);
+		assert.ok(text.text.includes("/qdiv0:balance use-reset"));
+
+		const json = await qdiv0BalanceResult("--json", fakeCtx(), options(fetchImpl));
+		const parsed = JSON.parse(json.text) as Record<string, unknown>;
+		assert.deepEqual(parsed.banked_resets, [{ remaining: 3, expires_at: "2026-12-21T00:00:00Z" }]);
+	});
+
+	it("shows no usable resets and omits the hint when every reset is expired, and use-reset refuses without sending anything", async () => {
+		process.env[QDIV0_USER_API_KEY_ENV] = fakeUserKey;
+		const expired = [{ remaining: 4, expires_at: "2026-12-17T00:00:00Z" }];
+		const fetchImpl = router(
+			{
+				[`GET ${balanceUrl}`]: { status: 200, body: { account_id: "acc_1", balance: 12.5 } },
+				[`GET ${subscriptionsUrl}`]: { status: 200, body: subscriptionsPayload({ resets: expired }) },
+			},
+			[],
+		);
+		const balance = await qdiv0BalanceResult("", fakeCtx(), options(fetchImpl));
+		assert.equal(balance.level, "info");
+		assert.match(balance.text, /Banked resets: 0/);
+		assert.ok(!balance.text.includes("use-reset"));
+		assert.match(balance.text, /Expired resets: 4/);
+
+		const calls: Call[] = [];
+		const confirms: ConfirmRecord[] = [];
+		const redeem = await qdiv0UseResetResult(
+			"",
+			confirmCtx({ confirms }),
+			options(
+				router(
+					{
+						[`GET ${subscriptionsUrl}`]: { status: 200, body: subscriptionsPayload({ resets: expired }) },
+					},
+					calls,
+				),
+			),
+		);
+		assert.equal(redeem.level, "warning");
+		assert.match(redeem.text, /No banked resets available/);
+		assert.equal(confirms.length, 0);
+		assert.equal(calls.filter((c) => c.init.method === "POST").length, 0);
+		assert.equal(calls.length, 1);
+	});
+
 	it("includes the new fields in --json under the existing redaction and size cap", async () => {
 		process.env[QDIV0_USER_API_KEY_ENV] = fakeUserKey;
 		const result = await qdiv0BalanceResult(
@@ -519,9 +586,175 @@ describe("qdiv0UseResetResult", () => {
 		assert.equal(posts.length, 1);
 		assert.match(headersOf(posts[0]!)["Idempotency-Key"] ?? "", UUID_V4);
 		assert.match(result.text, /outcome is unknown \(socket hang up\)\. No automatic retry was sent\./);
-		assert.match(result.text, /Banked resets now: 5 \(before: 6\)\./);
-		assert.match(result.text, /The re-read shows one reset was used\./);
+		assert.match(result.text, /Active banked resets now: 5 \(before: 6\)\./);
+		assert.match(result.text, /active reset count decreased by exactly one/i);
+		assert.match(result.text, /consistent with this request being applied, but it is not proof/i);
+		assert.match(result.text, /check the QDivZero console to confirm/i);
+		assert.doesNotMatch(result.text, /one reset was used/i);
 		assert.equal(subscriptionReads, 2);
+	});
+
+	it("reports only active resets and the nearest active expiry after redeeming", async () => {
+		process.env[QDIV0_USER_API_KEY_ENV] = fakeUserKey;
+		const calls: Call[] = [];
+		let subscriptionReads = 0;
+		const fetchImpl = (async (input: unknown, init?: RequestInit) => {
+			const url = String(input);
+			const method = init?.method ?? "GET";
+			calls.push({ url, init: init ?? {} });
+			if (method === "GET" && url === subscriptionsUrl) {
+				subscriptionReads += 1;
+				return jsonResponse(
+					subscriptionReads === 1
+						? subscriptionsPayload()
+						: subscriptionsPayload({
+								resets: [
+									{ remaining: 2, expires_at: "2026-12-17T00:00:00Z" },
+									{ remaining: 4, expires_at: "2026-12-21T00:00:00Z" },
+								],
+							}),
+				);
+			}
+			if (method === "GET" && url === balanceUrl) return jsonResponse({ account_id: "acc_1", balance: 42 });
+			if (method === "POST" && url === redeemUrl) return new Response("OK", { status: 200 });
+			return jsonResponse({}, 404);
+		}) as typeof fetch;
+
+		const result = await qdiv0UseResetResult("", confirmCtx(), options(fetchImpl));
+
+		assert.equal(result.level, "info");
+		assert.match(
+			result.text,
+			/Banked resets remaining: 4 \(nearest expiry Dec 21, 2026, 12:00 AM UTC \(expires in 2 days 12 hours\)\)\./,
+		);
+		assert.ok(!result.text.includes("Dec 17, 2026"));
+	});
+
+	it("reports an unchanged active count after an ambiguous outcome as unchanged even when an expired entry disappeared", async () => {
+		process.env[QDIV0_USER_API_KEY_ENV] = fakeUserKey;
+		const calls: Call[] = [];
+		let subscriptionReads = 0;
+		const fetchImpl = (async (input: unknown, init?: RequestInit) => {
+			const url = String(input);
+			const method = init?.method ?? "GET";
+			calls.push({ url, init: init ?? {} });
+			if (method === "GET" && url === subscriptionsUrl) {
+				subscriptionReads += 1;
+				return jsonResponse(
+					subscriptionReads === 1
+						? subscriptionsPayload({
+								resets: [
+									{ remaining: 3, expires_at: "2026-12-17T00:00:00Z" },
+									{ remaining: 6, expires_at: "2026-12-21T00:00:00Z" },
+								],
+							})
+						: subscriptionsPayload({
+								resets: [{ remaining: 6, expires_at: "2026-12-21T00:00:00Z" }],
+							}),
+				);
+			}
+			if (method === "POST" && url === redeemUrl) throw new Error("socket hang up");
+			return jsonResponse({}, 404);
+		}) as typeof fetch;
+
+		const result = await qdiv0UseResetResult("", confirmCtx(), options(fetchImpl));
+
+		assert.equal(result.level, "warning");
+		assert.match(result.text, /Active banked resets now: 6 \(before: 6\)\./);
+		assert.match(result.text, /active reset count is unchanged/i);
+		assert.doesNotMatch(result.text, /decreased|one reset was used|succeeded/i);
+		assert.equal(calls.filter((c) => c.init.method === "POST").length, 1);
+	});
+
+	it("reports an ambiguous change of more than one active reset as not attributable to this request", async () => {
+		process.env[QDIV0_USER_API_KEY_ENV] = fakeUserKey;
+		let subscriptionReads = 0;
+		const calls: Call[] = [];
+		const fetchImpl = (async (input: unknown, init?: RequestInit) => {
+			const url = String(input);
+			const method = init?.method ?? "GET";
+			calls.push({ url, init: init ?? {} });
+			if (method === "GET" && url === subscriptionsUrl) {
+				subscriptionReads += 1;
+				return jsonResponse(
+					subscriptionReads === 1
+						? subscriptionsPayload({ resets: [{ remaining: 6, expires_at: "2026-12-21T00:00:00Z" }] })
+						: subscriptionsPayload({ resets: [{ remaining: 4, expires_at: "2026-12-21T00:00:00Z" }] }),
+				);
+			}
+			if (method === "POST" && url === redeemUrl) return new Response(null, { status: 503 });
+			return jsonResponse({}, 404);
+		}) as typeof fetch;
+
+		const result = await qdiv0UseResetResult("", confirmCtx(), options(fetchImpl));
+
+		assert.equal(result.level, "warning");
+		assert.match(result.text, /Active banked resets now: 4 \(before: 6\)\./);
+		assert.match(result.text, /cannot be attributed to this request/i);
+		assert.doesNotMatch(result.text, /decreased by exactly one|one reset was used|succeeded/i);
+		assert.equal(calls.filter((c) => c.init.method === "POST").length, 1);
+	});
+
+	it("refuses without sending the POST when the resets expire while confirming", async () => {
+		process.env[QDIV0_USER_API_KEY_ENV] = fakeUserKey;
+		const calls: Call[] = [];
+		const confirms: ConfirmRecord[] = [];
+		let clock = NOW;
+		const ctx = confirmCtx({ confirms });
+		ctx.ui.confirm = async (title: string, message: string) => {
+			confirms.push({ title, message });
+			clock = Date.parse("2026-12-22T00:00:00Z");
+			return true;
+		};
+		const result = await qdiv0UseResetResult(
+			"",
+			ctx,
+			options(
+				router(
+					{
+						[`GET ${subscriptionsUrl}`]: { status: 200, body: subscriptionsPayload() },
+					},
+					calls,
+				),
+				{ now: () => clock },
+			),
+		);
+
+		assert.equal(result.level, "warning");
+		assert.equal(confirms.length, 1);
+		assert.match(result.text, /expired while confirming/i);
+		assert.match(result.text, /nothing was changed/);
+		assert.equal(calls.filter((c) => c.init.method === "POST").length, 0);
+		assert.equal(calls.length, 1);
+	});
+
+	it("uses a fresh clock for the expires-in text after redeeming", async () => {
+		process.env[QDIV0_USER_API_KEY_ENV] = fakeUserKey;
+		const calls: Call[] = [];
+		const confirms: ConfirmRecord[] = [];
+		let clock = NOW;
+		const ctx = confirmCtx({ confirms });
+		ctx.ui.confirm = async (title: string, message: string) => {
+			confirms.push({ title, message });
+			clock = NOW + 24 * 60 * 60 * 1000;
+			return true;
+		};
+		const fetchImpl = (async (input: unknown, init?: RequestInit) => {
+			const url = String(input);
+			const method = init?.method ?? "GET";
+			calls.push({ url, init: init ?? {} });
+			if (method === "GET" && url === subscriptionsUrl) return jsonResponse(subscriptionsPayload());
+			if (method === "GET" && url === balanceUrl) return jsonResponse({ account_id: "acc_1", balance: 42 });
+			if (method === "POST" && url === redeemUrl) return new Response("OK", { status: 200 });
+			return jsonResponse({}, 404);
+		}) as typeof fetch;
+
+		const result = await qdiv0UseResetResult("", ctx, options(fetchImpl, { now: () => clock }));
+
+		assert.equal(result.level, "info");
+		assert.match(confirms[0]!.message, /expires in 2 days 12 hours/);
+		assert.match(result.text, /expires in 1 day 12 hours/);
+		assert.doesNotMatch(result.text, /expires in 2 days 12 hours/);
 	});
 
 	it("uses a fresh idempotency key for each separate user action", async () => {

@@ -10,11 +10,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - The README now opens with what the plugin gives you and a copy-paste quick start, then covers models, commands, plans and costs, configuration, troubleshooting and the offline fallback. Detailed reference material moved to `docs/`: documents, web search, deployments, credits and account, models, prompt cache and migration from `qdivzero-cli`.
 
+## [0.17.1] - 2026-12-18
+
+### Fixed
+
+- Balance text, balance JSON, the redeem hint, confirmation and the post-redeem report now count only active banked resets (remaining greater than 0 and expiry strictly in the future). Expired entries are listed separately as expired and are never counted as usable; with only expired entries the balance shows `Banked resets: 0` and `use-reset` refuses without sending anything.
+- An ambiguous redeem outcome (timeout, network error or HTTP 5xx) now compares the active reset count before and after and reports only what is known: unchanged, decreased by exactly one (consistent with this request being applied, not proof; check the QDivZero console to confirm), or changed in a way that cannot be attributed to this request. It never claims success or failure and never retries automatically.
+- The redeem flow now takes a fresh clock sample right after confirmation, refuses without sending the request when the resets expired while confirming, and computes "expires in" text at display time.
+- The balance docs and the 0.17.0 changelog entry no longer claim that a `tk_`-only setup preserves balance output while the subscriptions read fails: balance needs a personal `uk_` key, and with it a failed extra subscriptions read (404, network error or unexpected shape) leaves the existing balance output unchanged and omits the reset lines.
+
 ## [0.17.0] - 2026-12-18
 
 ### Added
 
-- `/qdiv0:balance` and the `qdiv0_balance` tool now also read `GET /v1/billing/subscriptions` and show banked resets (remaining, local expiry with time zone, "expires in …") plus credits consumed this period and the period end. When resets exist, the default call adds one hint line for `/qdiv0:balance use-reset`. If the extra read fails (a `tk_`-only setup, 404, network error or unexpected shape), the existing balance output is unchanged and the reset lines are omitted. `--json` adds `banked_resets`, `credits_consumed`, `period_end`, `allowance`, `available`, `reserved` and `unit` under the existing redaction and 8000-character cap.
+- `/qdiv0:balance` and the `qdiv0_balance` tool now also read `GET /v1/billing/subscriptions` and show banked resets (remaining, local expiry with time zone, "expires in …") plus credits consumed this period and the period end. When resets exist, the default call adds one hint line for `/qdiv0:balance use-reset`. With a personal `uk_` key, if the extra read fails (404, network error or unexpected shape), the existing balance output is unchanged and the reset lines are omitted. `--json` adds `banked_resets`, `credits_consumed`, `period_end`, `allowance`, `available`, `reserved` and `unit` under the existing redaction and 8000-character cap.
 - `/qdiv0:balance use-reset` (tool `qdiv0_use_reset` with `confirmed: true`) redeems one banked reset after an explicit confirmation that shows the fresh reset count, nearest expiry, credits consumed this period, period end and the full-allowance warning when consumed is zero. It never sends the redeem request with zero resets or without confirmation, sends the active account as `X-Account-Id` and one fresh UUID `Idempotency-Key` per user action, maps 409 to "No banked resets available", maps 401/403 to a message pointing to the `Use 1 reset` console button, re-reads `/billing/subscriptions` and `/billing/balance` on success, and re-reads and reports without retrying on an ambiguous outcome.
 - Tool descriptions and prompt guidelines tell agents never to redeem a reset unless the user explicitly asks and confirms. `/v1/billing/subscriptions` and its redeem endpoint are not in the public API reference and could change; real-key redeem is unverified until the owner runs it.
 
