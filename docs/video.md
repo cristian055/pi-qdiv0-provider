@@ -28,7 +28,16 @@ When `outputPath` (or `--output`) is omitted, the MP4 is saved under the OS temp
 
 `model` is a video serving endpoint name, not a Hugging Face repo id. Examples observed on QDivZero: `h3-release-video` (a MiniMax-H3 deployment named for the release video) and `public:h3-lite`. List the serving endpoints with `/qdiv0:serving` (tool `qdiv0_serving`) and the deployments behind them with `/qdiv0:deployments` (tool `qdiv0_deployments`).
 
-The video tool never creates, starts, resizes or stops deployments. A deployment bills per second while it is active, and a 15 s video job can outlive a 900 s idle timeout: if the deployment's idle timeout stops it first, the job can fail before it finishes. Keep the deployment running or raise its idle timeout yourself before submitting a long clip.
+The video tool never creates, starts, resizes or stops deployments. A deployment bills per second while it is active, and a 15 s video job can outlive a 900 s idle timeout: if the deployment's idle timeout stops it first, the job can fail before it finishes. Keep the deployment running or raise its idle timeout yourself before submitting a long clip. A deployment created with `/qdiv0:create` for a video-generation repo defaults to a 3600 s idle timeout; see [deployments.md](deployments.md).
+
+### `public:` and `subscription:` models are billed differently
+
+The model prefix says which balance pays for the job:
+
+- `public:` models (for example `public:h3-lite`) are billed against your **euro balance**.
+- `subscription:` models (for example `subscription:minimax/h3-lite`) are billed against your **AI credits**.
+
+Observed on 2026-12-18: an account with 0 € balance and available AI credits failed at once when submitting to `public:h3-lite` with `Insufficient balance or video billing unavailable`, while `subscription:minimax/h3-lite` succeeded with credits (15 s clip in 46–76 s). When your account has AI credits, prefer the `subscription:` variant of the same model. When a job fails with an error that mentions balance or billing, the tool appends a hint naming the `subscription:` variant and never retries or resubmits the job.
 
 ## Parameters
 
@@ -70,10 +79,10 @@ The tool calls the same endpoints the QDivZero gateway exposes:
 
 ## Pitfalls, errors and timings
 
-- **Transparent PNG references:** a transparent PNG logo used as a `ref2va` reference was accepted with HTTP 202 and then failed after about 4 seconds with `Video generation failed at the runtime`. The same logo flattened onto an opaque JPEG frame worked. Flatten transparent logos onto an opaque background (JPEG or opaque PNG) before using them as references.
+- **Transparent PNG references:** a transparent PNG logo used as a `ref2va` reference was accepted with HTTP 202 and then failed after about 4 seconds with `Video generation failed at the runtime`. The same logo flattened onto an opaque JPEG frame worked. The tool inspects each PNG reference and, when it has an alpha channel (alpha color type or `tRNS` chunk), prepends a warning to the result; the reference is still submitted, so flatten transparent logos onto an opaque background (JPEG or opaque PNG) before using them as references.
 - **Timings:** a 4 s clip took about 8 minutes on the observed deployment; a 15 s clip takes longer. A 15 s job can outlive a 900 s deployment idle timeout, so start long jobs with enough idle time or keep the deployment active.
 - **Submission errors:** the tool shows the gateway `message` together with a hint naming the rejected field (for example `short_edge` or `task`). HTTP 401/403 reports that a personal `uk_` key is required.
-- **Failed jobs:** the returned `error` text is reported, and the tool never claims success or downloads anything for a failed job.
+- **Failed jobs:** the returned `error` text is reported, and the tool never claims success or downloads anything for a failed job. An error that mentions balance or billing adds a short hint naming the `subscription:` variant of the same model, which is billed against AI credits.
 - **Wait timeouts:** a wait that reaches `timeoutMs` reports that the job is still running, gives its `jobId` and says how to check it later. It does not cancel the job and does not resubmit it.
 - **Cancel:** reports the returned job status and `cancel_requested` when present.
 - **Download:** writes the MP4 bytes to `outputPath` (or the temp folder) and reports the byte size and the saved path.

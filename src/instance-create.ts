@@ -6,6 +6,7 @@ import {
 	MISSING_KEY_MESSAGE,
 	Qdiv0HttpError,
 	errorText,
+	pathSegment,
 	personalKeyMessage,
 	qdiv0Request,
 	resolveQdiv0UserKey,
@@ -29,9 +30,28 @@ const NO_SCHEDULER_MESSAGE =
 const GGUF_MODEL_PATH_REQUIRED = "GGUF model_path required";
 const GGUF_HINT =
 	"This is a GGUF repo: add --gguf-file <file> (for example a Q4_K_M .gguf from the repo).";
+const INVALID_GPU_SELECTION = "invalid GPU selection";
+const INVALID_GPU_HINT =
+	"The chosen GPU or price cap is not compatible with this model. Raise max_price (--max-price) so qdiv0 can pick a compatible GPU, or choose a compatible GPU id from /qdiv0:gpus.";
+const DEFAULT_VIDEO_IDLE_TIMEOUT_SECONDS = 3600;
+const VIDEO_WORKLOAD_TOKENS = [
+	"video",
+	"i2v",
+	"t2v",
+	"v2v",
+	"ltx",
+	"cogvideo",
+	"hunyuan",
+	"animatediff",
+	"mochi",
+	"wan2",
+	"wan-2",
+	"seedance",
+	"sora",
+];
 
 const AMBIGUOUS_MESSAGE =
-	"The create request may have reached qdiv0, so a deployment may already exist and be billing. Run /qdiv0:deployments to check before retrying.";
+	"The create request outcome is unknown: qdiv0 may not have received it, so a deployment may or may not exist; if it does, it may be billing. Run /qdiv0:deployments to confirm before retrying.";
 const IDEMPOTENCY_TTL_MS = 10 * 60_000;
 const idempotencyKeys = new Map<string, { key: string; expiresAt: number }>();
 
@@ -216,6 +236,12 @@ function schedulingMode(parsed: ParsedCreateArgs): "manual" | "smart" | undefine
 	return undefined;
 }
 
+/** True when the Hugging Face repo id names a video-generation model. */
+export function isVideoGenerationWorkload(repoId: string): boolean {
+	const lower = repoId.toLowerCase();
+	return VIDEO_WORKLOAD_TOKENS.some((token) => lower.includes(token));
+}
+
 /** Only fields present in the API spec are sent; unset options are omitted. */
 export function buildCreateBody(parsed: ParsedCreateArgs): CreateInstanceBody {
 	const mode = schedulingMode(parsed);
@@ -326,7 +352,7 @@ export async function qdiv0CreateResult(
 	ctx: InstanceCreateContext,
 	options: InstanceCreateOptions = {},
 ): Promise<Qdiv0CreateResult> {
-	const parsed = typeof input === "string" ? parseCreateArgs(input) : input;
+	const parsed = typeof input === "string" ? parseCreateArgs(input) : { ...input };
 	if (parsed.error) {
 		const { flag, value, unknown } = parsed.error;
 		const text = unknown ? `Unknown option or argument: ${flag}` : `Invalid value for ${flag}: ${value || "(missing)"}`;
@@ -340,6 +366,9 @@ export async function qdiv0CreateResult(
 	}
 	if (schedulingMode(parsed) === undefined) {
 		return { text: NO_SCHEDULER_MESSAGE, level: "warning" };
+	}
+	if (parsed.idleTimeoutSeconds === undefined && isVideoGenerationWorkload(parsed.repoId ?? "")) {
+		parsed.idleTimeoutSeconds = DEFAULT_VIDEO_IDLE_TIMEOUT_SECONDS;
 	}
 
 	const apiKey = await resolveQdiv0UserKey(ctx, options.readStoredCredential ?? readQdiv0StoredCredential);
@@ -400,6 +429,9 @@ export async function qdiv0CreateResult(
 			if (error.status === 400 && detail.includes(GGUF_MODEL_PATH_REQUIRED)) {
 				return { text: `Could not create the deployment: ${detail}\n${GGUF_HINT}`, level: "error" };
 			}
+			if (error.status === 400 && detail.includes(INVALID_GPU_SELECTION)) {
+				return { text: `Could not create the deployment: ${detail}\n${INVALID_GPU_HINT}`, level: "error" };
+			}
 		} else if (sent) {
 			return { text: AMBIGUOUS_MESSAGE, level: "warning" };
 		} else if (options.signal?.aborted) {
@@ -411,20 +443,51 @@ export async function qdiv0CreateResult(
 	const instance = (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>;
 	const created = formatCreated(payload);
 	const id = typeof instance.id === "string" && instance.id.length > 0 ? instance.id : undefined;
+	const lines = [created];
+	let level: "info" | "warning" = "info";
 	const followUp = id === undefined ? undefined : serverlessFollowUpFields(parsed, instance);
-	if (id === undefined || followUp === undefined) return { text: created, level: "info" };
-	try {
-		await patchInstance(id, followUp, {
-			apiKey,
-			accountId: options.accountId?.(),
-			fetch: baseFetch,
-			signal: options.signal,
-		});
-		return { text: `${created}\n${serverlessAppliedText(parsed)}`, level: "info" };
-	} catch {
-		// The deployment exists: a failed follow-up never hides it or turns it ambiguous.
-		return { text: `${created}\n${serverlessFailureText(parsed, id)}`, level: "warning" };
+	if (id !== undefined && followUp !== undefined) {
+		try {
+			await patchInstance(id, followUp, {
+				apiKey,
+				accountId: options.accountId?.(),
+				fetch: baseFetch,
+				signal: options.signal,
+			});
+			lines.push(serverlessAppliedText(parsed));
+		} catch {
+			// The deployment exists: a failed follow-up never hides it or turns it ambiguous.
+			lines.push(serverlessFailureText(parsed, id));
+			level = "warning";
+		}
 	}
+	const createdState = typeof instance.state === "string" ? instance.state.toLowerCase() : undefined;
+	const needsStart = createdState !== undefined && createdState !== "starting" && createdState !== "running";
+	if (id !== undefined && needsStart) {
+		try {
+			const started = await qdiv0Request({
+				apiKey,
+				method: "POST",
+				path: `/instances/${pathSegment(id)}/start`,
+				accountId: options.accountId?.(),
+				fetch: baseFetch,
+				signal: options.signal,
+				timeoutMs: REQUEST_TIMEOUT_MS,
+				noun: "deployments",
+			});
+			const startedState =
+				started && typeof started === "object" && typeof (started as Record<string, unknown>).state === "string"
+					? ((started as Record<string, unknown>).state as string)
+					: undefined;
+			lines.push(`Started deployment ${id}${startedState ? ` (state ${startedState})` : ""}.`);
+		} catch (error) {
+			lines.push(
+				`Warning: could not start deployment ${id} automatically: ${errorText(error)}. Run /qdiv0:start ${id}.`,
+			);
+			level = "warning";
+		}
+	}
+	return { text: lines.join("\n"), level };
 }
 
 export function registerInstanceCreateCommands(
@@ -563,7 +626,7 @@ export function registerInstanceCreateTools(
 		name: "qdiv0_create",
 		label: "qdiv0 Create",
 		description:
-			"Create a qdiv0 GPU deployment from a Hugging Face model. Costs money (billed per second while active). Pass gpu or max_price_per_hour_eur (one is required), gguf_file for a GGUF repo and context_size to cap the runtime context. Requires confirmed=true after the user agreed, and the user must also accept a confirmation in the Pi UI; refuses without an interactive UI.",
+			"Create a qdiv0 GPU deployment from a Hugging Face model and start it when it is not already starting or running. Costs money (billed per second while active). Pass gpu or max_price_per_hour_eur (one is required), gguf_file for a GGUF repo and context_size to cap the runtime context. Video-generation models default to a 3600 s idle timeout unless idle_timeout_seconds is set. Requires confirmed=true after the user agreed, and the user must also accept a confirmation in the Pi UI; refuses without an interactive UI.",
 		parameters: CREATE_PARAMETERS,
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const result = await qdiv0CreateResult(paramsToParsed(params), ctx, {

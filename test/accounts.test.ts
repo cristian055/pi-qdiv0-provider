@@ -212,8 +212,29 @@ describe("/qdiv0:accounts", () => {
 			].join("\n"),
 		);
 		assert.equal(calls[0]?.url, accountsUrl);
-		assert.equal(calls[0]?.accountHeader, null);
+		assert.equal(calls[0]?.accountHeader, "acc_2");
 		assertNoKeys(result.text);
+	});
+
+	it("sends the active account as X-Account-Id from the qdiv0_accounts tool", async () => {
+		const tools = new Map<string, { execute: Function }>();
+		const { fetchImpl, calls } = routedFetch();
+		registerAccountsTools(
+			{
+				registerTool: (tool) => {
+					tools.set(tool.name, tool as never);
+				},
+			},
+			{ fetchImpl, readStoredCredential: noStoredCredential, accountId: () => "acc_7" },
+		);
+
+		const out = await tools.get("qdiv0_accounts")?.execute("call-1", {}, undefined, undefined, makeCtx());
+		assert.equal(out.content[0].text.includes("qdiv0 accounts: 2"), true);
+		assert.equal(calls.length, 1);
+		assert.equal(calls[0]?.url, accountsUrl);
+		assert.equal(calls[0]?.auth, `Bearer ${fakeUserKey}`);
+		assert.equal(calls[0]?.accountHeader, "acc_7");
+		assertNoKeys(out.content[0].text);
 	});
 
 	it("uses the accountId option to mark the active account when the store is empty", async () => {

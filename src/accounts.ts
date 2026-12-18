@@ -94,6 +94,11 @@ function accountIdOf(membership: Qdiv0Membership): string | undefined {
 	return membership.account_id ?? membership.account?.id;
 }
 
+/** The active account sent as X-Account-Id, matching the other personal-key tools. */
+function activeAccountOf(options: Qdiv0AccountOptions): string | undefined {
+	return options.accountId?.() ?? qdiv0ActiveAccount.get();
+}
+
 async function accountsRequest(
 	ctx: Qdiv0KeyContext,
 	options: Qdiv0AccountOptions,
@@ -143,6 +148,7 @@ export async function qdiv0AccountsResult(
 			apiKey,
 			method: "GET",
 			path: ACCOUNTS_PATH,
+			accountId: activeAccountOf(options),
 			fetch: options.fetchImpl,
 			noun: NOUN,
 		});
@@ -176,6 +182,7 @@ export async function qdiv0AccountUseResult(
 			apiKey,
 			method: "GET",
 			path: ACCOUNTS_PATH,
+			accountId: activeAccountOf(options),
 			fetch: options.fetchImpl,
 			noun: NOUN,
 		});

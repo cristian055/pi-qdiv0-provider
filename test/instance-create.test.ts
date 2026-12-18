@@ -74,7 +74,7 @@ function options(calls: Call[], status = 201, body: unknown = created): Instance
 	};
 }
 
-const created = { id: "inst_new", name: "qwen-prod", state: "pending" };
+const created = { id: "inst_new", name: "qwen-prod", state: "running" };
 const noSchedulerMessage =
 	"Choose a GPU with --gpu <public_gpu_id>[:count] (see /qdiv0:gpus) or cap the price with --max-price <eur/h> to let qdiv0 pick one.";
 const ggufHint =
@@ -320,7 +320,7 @@ describe("qdiv0CreateResult", () => {
 		assert.equal(result.level, "info");
 		assert.match(result.text, /inst_new/);
 		assert.match(result.text, /qwen-prod/);
-		assert.match(result.text, /pending/);
+		assert.match(result.text, /state=running/);
 		assert.ok(!result.text.includes(fakeUserKey));
 	});
 
@@ -359,7 +359,7 @@ describe("qdiv0CreateResult", () => {
 			source: "command",
 		});
 		assert.equal(result.level, "info");
-		assert.match(result.text, /^Created deployment inst_new · name=qwen-prod · state=pending · est_vram=34\.3 GB$/);
+		assert.match(result.text, /^Created deployment inst_new · name=qwen-prod · state=running · est_vram=34\.3 GB$/);
 	});
 
 	it("omits est_vram when the response does not report it", async () => {
@@ -542,7 +542,8 @@ describe("qdiv0CreateResult", () => {
 		it("warns and keeps the key after an invalid 2xx payload", async () => {
 			const { calls, results } = await run("life/badjson --gpu a100", [[200, "not json"], [201, ok]]);
 			assert.equal(results[0]!.level, "warning");
-			assert.match(results[0]!.text, /may already exist and be billing/);
+			assert.match(results[0]!.text, /may or may not exist/);
+			assert.match(results[0]!.text, /\/qdiv0:deployments/);
 			assert.equal(keyOf(calls[0]!), keyOf(calls[1]!));
 		});
 	});
@@ -562,8 +563,10 @@ describe("qdiv0CreateResult", () => {
 	describe("ambiguous outcomes", () => {
 		const check = (result: { text: string; level: string }) => {
 			assert.equal(result.level, "warning");
-			assert.match(result.text, /may already exist and be billing/);
+			assert.match(result.text, /may or may not exist/);
 			assert.match(result.text, /\/qdiv0:deployments/);
+			assert.match(result.text, /confirm/i);
+			assert.doesNotMatch(result.text, /may already exist/);
 			assert.ok(!result.text.includes(fakeUserKey));
 			assert.ok(!uuidPattern.test(result.text) && !/[0-9a-f]{8}-[0-9a-f]{4}-/.test(result.text));
 		};
@@ -617,7 +620,7 @@ describe("qdiv0CreateResult", () => {
 			};
 			const result = await qdiv0CreateResult("amb/r --gpu a100", ctx, opts);
 			assert.equal(calls.length, 0);
-			assert.ok(!/may already exist/.test(result.text));
+			assert.ok(!/may or may not exist/.test(result.text));
 		});
 
 		it("keeps the generic message for other 4xx", async () => {
@@ -652,6 +655,128 @@ describe("qdiv0CreateResult", () => {
 			});
 			assert.equal(result.level, "error");
 			assert.ok(!result.text.includes(ggufHint));
+		});
+
+		it("adds a compatibility hint on a 400 invalid GPU selection", async () => {
+			const calls: Call[] = [];
+			const { ctx } = makeCtx(true);
+			const result = await qdiv0CreateResult("amb/video --max-price 0.25", ctx, {
+				...options(calls, 400, { message: "invalid GPU selection" }),
+				source: "command",
+			});
+			assert.equal(result.level, "error");
+			assert.ok(result.text.includes("invalid GPU selection"));
+			assert.match(result.text, /not compatible with this model/i);
+			assert.match(result.text, /max[-_]price/);
+			assert.match(result.text, /\/qdiv0:gpus/);
+		});
+	});
+
+	describe("startup after create", () => {
+		const instanceUrl = `${QDIV0_BASE_URL}/instances/inst_new`;
+
+		it("starts a newly created deployment that is not starting or running, keeping one confirmation", async () => {
+			const calls: Call[] = [];
+			let answer = 0;
+			const fetchImpl = (async (input: unknown, init?: RequestInit) => {
+				calls.push({ url: String(input), init: init ?? {} });
+				answer += 1;
+				if (answer === 1) {
+					return new Response(
+						JSON.stringify({ id: "inst_new", name: "qwen-prod", state: "non_bootstrap", started_at: null }),
+						{ status: 201, headers: { "content-type": "application/json" } },
+					);
+				}
+				return new Response(JSON.stringify({ id: "inst_new", state: "starting" }), {
+					status: 200,
+					headers: { "content-type": "application/json" },
+				});
+			}) as typeof fetch;
+			const { ctx, ui } = makeCtx(true);
+			const result = await qdiv0CreateResult("org/model --gpu a100", ctx, {
+				readStoredCredential: () => personalCredential,
+				fetchImpl,
+				source: "command",
+				accountId: () => "acc_1",
+			});
+			assert.equal(ui.confirms.length, 1, "create must keep the same single confirmation");
+			assert.equal(calls.length, 2);
+			assert.equal(calls[1]!.url, `${instanceUrl}/start`);
+			assert.equal(calls[1]!.init.method, "POST");
+			const headers = calls[1]!.init.headers as Record<string, string>;
+			assert.equal(headers.Authorization, `Bearer ${fakeUserKey}`);
+			assert.equal(headers["X-Account-Id"], "acc_1");
+			assert.equal(result.level, "info");
+			assert.match(result.text, /^Created deployment inst_new/);
+			assert.match(result.text, /Started deployment inst_new/);
+		});
+
+		it("does not start a deployment that is already running or starting", async () => {
+			for (const state of ["running", "starting"]) {
+				const calls: Call[] = [];
+				const { ctx } = makeCtx(true);
+				await qdiv0CreateResult("org/model --gpu a100", ctx, {
+					...options(calls, 201, { id: "inst_new", name: "qwen-prod", state }),
+					source: "command",
+				});
+				assert.equal(calls.length, 1, `state ${state} must not trigger a start`);
+			}
+		});
+
+		it("reports the exact start command when the automatic start fails", async () => {
+			const calls: Call[] = [];
+			let answer = 0;
+			const fetchImpl = (async (input: unknown, init?: RequestInit) => {
+				calls.push({ url: String(input), init: init ?? {} });
+				answer += 1;
+				if (answer === 1) return new Response(JSON.stringify({ id: "inst_new", name: "qwen-prod", state: "non_bootstrap" }), { status: 201 });
+				return new Response(JSON.stringify({ message: "boom" }), { status: 500 });
+			}) as typeof fetch;
+			const { ctx } = makeCtx(true);
+			const result = await qdiv0CreateResult("org/model --gpu a100", ctx, {
+				readStoredCredential: () => personalCredential,
+				fetchImpl,
+				source: "command",
+			});
+			assert.equal(result.level, "warning");
+			assert.match(result.text, /^Created deployment inst_new/);
+			assert.ok(result.text.includes("/qdiv0:start inst_new"));
+		});
+	});
+
+	describe("video workload idle timeout", () => {
+		it("defaults the idle timeout to 3600 s for a video-generation model", async () => {
+			const calls: Call[] = [];
+			const { ctx, ui } = makeCtx(true);
+			const result = await qdiv0CreateResult("Wan-AI/Wan2.2-T2V-A14B --gpu a100", ctx, {
+				...options(calls, 201, { id: "inst_new", name: "wan", state: "running", idle_timeout_seconds: 3600 }),
+				source: "command",
+			});
+			assert.equal(result.level, "info");
+			assert.equal(calls.length, 1);
+			const body = JSON.parse(String(calls[0]!.init.body));
+			assert.ok(body.idle_timeout_seconds >= 3600, `expected >= 3600, got ${body.idle_timeout_seconds}`);
+			assert.match(ui.confirms[0]!.message, /Idle timeout: 3600 s/);
+		});
+
+		it("keeps an explicit idle timeout for a video-generation model", async () => {
+			const calls: Call[] = [];
+			const { ctx } = makeCtx(true);
+			await qdiv0CreateResult("Wan-AI/Wan2.2-T2V-A14B --gpu a100 --idle-timeout 600", ctx, {
+				...options(calls, 201, { id: "inst_new", name: "wan", state: "running", idle_timeout_seconds: 600 }),
+				source: "command",
+			});
+			assert.equal(JSON.parse(String(calls[0]!.init.body)).idle_timeout_seconds, 600);
+		});
+
+		it("does not add an idle timeout for a non-video model", async () => {
+			const calls: Call[] = [];
+			const { ctx } = makeCtx(true);
+			await qdiv0CreateResult("Qwen/Qwen3-8B --gpu a100", ctx, {
+				...options(calls),
+				source: "command",
+			});
+			assert.equal("idle_timeout_seconds" in JSON.parse(String(calls[0]!.init.body)), false);
 		});
 	});
 
