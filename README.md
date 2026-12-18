@@ -116,7 +116,7 @@ On Pi builds that support `pi.registerTool`, the plugin registers these read and
 | `qdiv0_video` | Generate video through QDivZero's video-jobs API: submits the job, waits, downloads the MP4 and reports the saved path. Needs a personal `uk_` key. [docs/video.md](docs/video.md) |
 | `qdiv0_deployments`, `qdiv0_gpus` | List your GPU deployments and the GPU catalog. [docs/deployments.md](docs/deployments.md) |
 | `qdiv0_deployment`, `qdiv0_usage` | Show one deployment and its usage (24h, 7d or 30d). |
-| `qdiv0_create` | Create a deployment from a Hugging Face repo (confirmed). |
+| `qdiv0_create` | Create a deployment from a Hugging Face repo, auto-start it when it is not starting/running, and default video-generation repos to a 3600 s idle timeout (confirmed). |
 | `qdiv0_start`, `qdiv0_stop`, `qdiv0_delete` | Start, stop or delete a deployment (confirmed). |
 | `qdiv0_update`, `qdiv0_preview` | Change deployment settings (confirmed) or dry-run an update. |
 | `qdiv0_scale`, `qdiv0_wait` | Scale replicas (confirmed) or poll until a deployment reaches a state. |
@@ -124,7 +124,7 @@ On Pi builds that support `pi.registerTool`, the plugin registers these read and
 | `qdiv0_balance`, `qdiv0_pricing` | Account billing balance and banked resets (personal key), and public price catalogs (no key). |
 | `qdiv0_use_reset` | Redeem one banked reset (confirmed, irreversible). Never call unless the user explicitly asks and confirms. |
 | `qdiv0_me`, `qdiv0_accounts` | User and accounts behind your personal key. |
-| `qdiv0_models` | The fixed model catalog. |
+| `qdiv0_models` | The qdiv0 model catalog (`GET /v1/models`), sent with the personal key and active `X-Account-Id`. |
 | `qdiv0_keys`, `qdiv0_key_create`, `qdiv0_key_revoke` | List, create and revoke API keys (create and revoke confirmed). |
 
 Write tools (`qdiv0_create`, the lifecycle tools, `qdiv0_update`, `qdiv0_scale`, `qdiv0_serving_create`, `qdiv0_key_create`, `qdiv0_key_revoke`, `qdiv0_use_reset`) also require `confirmed: true`, set only after you agreed in chat; it never skips Pi's confirm dialog. They do nothing when you decline, when the dialog times out, or when Pi has no interactive UI. Agents must never redeem a banked reset unless the user explicitly asks and confirms. Details: [docs/deployments.md](docs/deployments.md) and [docs/credits-and-account.md](docs/credits-and-account.md).
@@ -144,7 +144,7 @@ Banked resets use `GET /v1/billing/subscriptions` and `POST /v1/billing/subscrip
 | `/qdiv0:me` | Current user behind your personal key. |
 | `/qdiv0:accounts` | List your accounts; the active one is marked `*`. |
 | `/qdiv0:account-use <id>` | Select the account sent as `X-Account-Id` (in memory only). |
-| `/qdiv0:models [--limit N] [--json]` | Fixed model catalog (`--limit` 1–50, default 15). |
+| `/qdiv0:models [--limit N] [--json]` | Model catalog (`--limit` 1–50, default 15). |
 | `/qdiv0:model-filter [hide\|show\|only <pattern>...\|all\|clear]` | Choose which qdiv0 models Pi lists. No key needed. |
 | `/qdiv0:serving [--json]` | List serving endpoints. |
 | `/qdiv0:serving-create <name> --instance <id> [--display-name <text>] [--type <type>]` | Create a serving endpoint (confirmed). |
@@ -152,7 +152,7 @@ Banked resets use `GET /v1/billing/subscriptions` and `POST /v1/billing/subscrip
 | `/qdiv0:gpus [--tier <value>] [--min-vram <n>] [--limit <n>] [--refresh]` | GPU catalog, cheapest first. |
 | `/qdiv0:deployment <id> [--json]` | Show one deployment. |
 | `/qdiv0:usage <id> [--range 24h\|7d\|30d] [--json]` | Deployment usage. |
-| `/qdiv0:create <hf-repo> [--gpu <id>[:count]]... [--max-price <eur/h>] [--gguf-file <file>] [--context-size <tokens>] [--name <n>] [--serving-name <n>] [--serverless] [--idle-timeout <seconds>] [--region <r>] [--min-tflops <n>] [--min-gpu-class <c>]` | Create a deployment from a Hugging Face repo; needs `--gpu` or `--max-price` (confirmed, billed per second). |
+| `/qdiv0:create <hf-repo> [--gpu <id>[:count]]... [--max-price <eur/h>] [--gguf-file <file>] [--context-size <tokens>] [--name <n>] [--serving-name <n>] [--serverless] [--idle-timeout <seconds>] [--region <r>] [--min-tflops <n>] [--min-gpu-class <c>]` | Create a deployment from a Hugging Face repo and start it when it is not starting/running; needs `--gpu` or `--max-price` (confirmed, billed per second). Video-generation repos default to a 3600 s idle timeout. |
 | `/qdiv0:start <id> [--wait]` | Start a deployment (confirmed). |
 | `/qdiv0:stop <id> [--wait]` | Stop a deployment (confirmed). |
 | `/qdiv0:delete <id>` | Delete a deployment (confirmed, irreversible). |
@@ -205,7 +205,7 @@ Or add `qdiv0.json` with `visibleModels` and `hiddenModels`; see [Choosing which
 | --- | --- |
 | `qdiv0 concurrency limit (HTTP 429)…` or a non-429 message such as `409: concurrency limit exceeded`, with "The plan allows only a limited number of simultaneous requests (Unlimited Lite: 2)" | Unlimited Lite allows 2 requests in flight. Another request from Pi (a subagent or a background task) may hold the slot. Wait for it or retry. |
 | `402: {"message":"insufficient AI Credits"}` | Your plan's AI credits for this period ran out. With an interactive Pi session and at least one active banked reset, the plugin shows one short modal: `Out of AI credits — use a banked reset?`, then `6 resets available · next expires Dec 20, 7:00 PM GMT-5` and, when credits were spent, `Restores up to 7,234 spent credits.` Choose `Use 1 reset` to redeem with the usual safeguards; a confirmed reset restores spent credits and resumes the interrupted task. Without an interactive UI (or when the modal cannot be shown) and with at least one active reset, the error text keeps the gateway message and adds one line: `You have 6 banked resets (next expires Dec 20, 7:00 PM GMT-5). Run /qdiv0:balance use-reset to restore spent credits.` With zero active resets or a failed or timed-out lookup the message stays unchanged. When no credits were spent this period, no modal appears and the error adds one line: `A reset would not help: no credits were spent this period.` |
-| `qdiv0 … (needs/require) a personal uk_ key … (HTTP 401)` or `(HTTP 403)` | The command or tool needs your personal `uk_` key. Run `/login qdiv0` and add it, or set `QDIV0_USER_API_KEY`. |
+| `qdiv0 … (needs/require) a personal uk_ key … (HTTP 401)` or `(HTTP 403)` | The command or tool needs your personal `uk_` key. Run `/login qdiv0` and add it, or set `QDIV0_USER_API_KEY`. `qdiv0_models` and `qdiv0_accounts` also send the active account as `X-Account-Id`; if the 401 persists after the key is stored, select one with `/qdiv0:account-use <id>`. |
 | `Missing qdiv0 API key. Run /login qdiv0 or set QDIV0_API_KEY.` | No account key is stored and `QDIV0_API_KEY` is unset. |
 | A model is missing from `/model` | Check the model filter: `/qdiv0:model-filter` shows it. `hiddenModels` wins, and a non-empty `visibleModels` lists only its matches. `/qdiv0:models` shows the raw API catalog, unfiltered. After editing, reopen `/model` or run `/reload`. |
 | `qdiv0 document request does not fit the model's context window …` | The document is larger than the model context. Split the file and call the tool once per part, or ask a narrower question, or retry with `model: "subscription:z.ai/glm-5.3-flash"` (1M context, costs AI credits). |
@@ -214,11 +214,14 @@ Or add `qdiv0.json` with `visibleModels` and `hiddenModels`; see [Choosing which
 | `qdiv0_web_search` returns `No search results found` | The service answered with no results; the tool returns an explicit warning, not a success. |
 | Creating a GGUF deployment fails with a 400 mentioning `GGUF model_path required` | Pass `--gguf-file <file>` (tool parameter `gguf_file`) with the `.gguf` filename from the repo. |
 | `/qdiv0:create` creates nothing and warns about `--gpu` or `--max-price` | Pass `--gpu <public_gpu_id>[:count]` (ids come from `/qdiv0:gpus`) or `--max-price <eur/h>`. |
+| `qdiv0_create` fails with HTTP 400 `invalid GPU selection` | The chosen GPU or price cap is not compatible with this model. Raise `max_price_per_hour_eur` (or `--max-price`) so qdiv0 picks a compatible GPU, or choose a compatible GPU id from `/qdiv0:gpus`. |
+| `qdiv0_create` reports `The create request outcome is unknown` | The request may or may not have created a deployment. Run `/qdiv0:deployments` to confirm before retrying. |
 | `Could not start deployment …: insufficient balance (HTTP 402)` | Add balance in QDivZero; check `/qdiv0:balance` with a personal key. |
 | A write tool refuses: "needs an interactive Pi session to confirm" or "requires explicit confirmation (confirmed=true)" | Write tools act only in an interactive Pi session after the confirm dialog, and need `confirmed: true` from the agent. |
 | API-key create or revoke returns 401/403 | It needs a personal `uk_` key; an account key is rejected. |
-| `qdiv0_video` reports a job is still running after a timeout | The wait limit (`timeoutMs`, default 600000 ms) passed. The job was not cancelled or resubmitted; check it later with `/qdiv0:video --job <id> status` or `qdiv0_video` with `jobId` and `action: "status"`. A 15 s job can outlive a 900 s deployment idle timeout. |
-| `qdiv0_video` fails with `Video generation failed at the runtime` | Check the job error with `/qdiv0:video --job <id> status`. A transparent PNG reference is a known cause: flatten it onto an opaque JPEG frame, and keep the serving deployment active while the job runs. |
+| `qdiv0_video` reports a job is still running after a timeout | The wait limit (`timeoutMs`, default 600000 ms) passed. The job was not cancelled or resubmitted; check it later with `/qdiv0:video --job <id> status` or `qdiv0_video` with `jobId` and `action: "status"`. A 15 s job can outlive a 900 s deployment idle timeout; video deployments created by `/qdiv0:create` default to 3600 s. |
+| A video job fails with `Insufficient balance or video billing unavailable` | `public:` video models bill against your euro balance; `subscription:` models bill against AI credits. Use the `subscription:` variant of the same model (for example `subscription:minimax/h3-lite`) when your account has credits. |
+| `qdiv0_video` fails with `Video generation failed at the runtime` | Check the job error with `/qdiv0:video --job <id> status`. A transparent PNG reference is a known cause: the tool warns when a PNG has an alpha channel, so replace it with the same logo flattened onto an opaque JPEG frame, and keep the serving deployment active while the job runs. |
 | A saved session uses `qwen-3.8-27b` | qdiv0 routes it to Qwen 4 35B-A3B; the id stays registered and labelled `Qwen 3.8 27B (alias of Qwen4 35B-A3B)`. |
 
 More detail: [docs/documents.md](docs/documents.md), [docs/web-search.md](docs/web-search.md), [docs/video.md](docs/video.md), [docs/deployments.md](docs/deployments.md), [docs/models.md](docs/models.md), [docs/prompt-cache.md](docs/prompt-cache.md).

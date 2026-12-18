@@ -4,6 +4,27 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.20.0] - 2026-12-18
+
+### Added
+
+- `qdiv0_create` / `/qdiv0:create` now start a newly created deployment when the create response reports a state other than `starting` or `running` (for example `non_bootstrap` with `started_at: null`), keeping the single confirmation; a failed automatic start reports the exact `/qdiv0:start <id>` command.
+- Video-generation models use a 3600 s default idle timeout on create unless `--idle-timeout` / `idle_timeout_seconds` is passed, shown in the confirmation summary and still configurable.
+- `qdiv0_video` warns when a reference PNG has an alpha channel (transparent PNG), still submits it, and documents the flatten-onto-opaque workaround; a failed job whose error mentions balance or billing appends a hint naming the `subscription:` variant of the same model and that it uses AI credits, without retrying or resubmitting.
+- `docs/video.md` documents that `public:` video models bill against the euro balance while `subscription:` models bill against AI credits, with the observed `Insufficient balance or video billing unavailable` error and the recommendation to use the subscription variant when the account has credits.
+
+### Changed
+
+- `qdiv0_models` and `/qdiv0:models` call `GET /v1/models` (OpenAI-style `data` payload, legacy `models` payload also accepted) instead of `/v1/models/fixed`, and include the `subscription:`/`unlimited:` model catalog details.
+- `qdiv0_accounts`, `/qdiv0:accounts` and `/qdiv0:account-use` send the active account as `X-Account-Id`, matching the other personal-key tools.
+- The ambiguous create message now says the outcome is unknown and a deployment may or may not exist, and tells the user to run `/qdiv0:deployments` to confirm before retrying; it never claims a deployment exists.
+- An HTTP 400 `invalid GPU selection` from create adds a hint that the chosen GPU or price cap is not compatible with this model and to raise `max_price` or pick a compatible GPU id from `/qdiv0:gpus`.
+
+### Fixed
+
+- `qdiv0_create` / `/qdiv0:create` no longer leaves a new deployment in `non_bootstrap` for a separate manual start, and video jobs are less likely to be cut off by the 900 s default idle timeout.
+- `qdiv0_models` / `/qdiv0:models` and `qdiv0_accounts` / `/qdiv0:accounts` no longer return 401 while other personal-key tools work: the models path and the accounts account header now match the working endpoints.
+
 ## [0.19.0] - 2026-12-18
 
 ### Added
