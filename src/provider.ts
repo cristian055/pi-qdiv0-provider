@@ -11,6 +11,7 @@ import {
 } from "./catalog.ts";
 import { rewriteConcurrencyErrorMessage } from "./concurrency.ts";
 import { beginQdiv0Request, endQdiv0Request } from "./in-flight.ts";
+import { isInsufficientCreditsFailure } from "./insufficient-credits.ts";
 import { filterQdiv0Models } from "./model-filter.ts";
 import { SNAPSHOT_CREDITS, SNAPSHOT_MODELS } from "./snapshot.ts";
 import { sanitizeQdiv0Payload } from "./sanitizer.ts";
@@ -123,6 +124,11 @@ export interface CreateQdiv0ProviderOptions {
 	resolveApi?: () => Promise<OpenAICompletionsStreams>;
 	/** Overrides how login and the deployments commands read the stored credential. */
 	readStoredCredential?: StoredCredentialReader;
+	/**
+	 * Optional best-effort rewrite for a stream error message. The extension wires the
+	 * reset hint here; without it, insufficient-credit errors stay unchanged.
+	 */
+	rewriteErrorMessage?: (message: string) => Promise<string>;
 }
 
 /** The bundled snapshot's tier/chat models before the user's model filter is applied. */
@@ -403,17 +409,49 @@ interface AssistantStreamLike {
 	[key: string]: unknown;
 }
 
-function rewriteStreamEvent(event: AssistantStreamEventLike): AssistantStreamEventLike {
+interface ProviderErrorHooks {
+	rewriteErrorMessage?: (message: string) => Promise<string>;
+}
+
+type ErrorRewriteCache = Map<string, Promise<string>>;
+
+async function rewriteProviderErrorMessage(
+	message: string,
+	hooks: ProviderErrorHooks,
+	cache: ErrorRewriteCache,
+): Promise<string> {
+	const concurrency = rewriteConcurrencyErrorMessage(message);
+	if (concurrency !== message) return concurrency;
+	if (!hooks.rewriteErrorMessage || !isInsufficientCreditsFailure({ message })) return message;
+	const cached = cache.get(message);
+	if (cached) return cached;
+	const pending = Promise.resolve()
+		.then(() => hooks.rewriteErrorMessage?.(message))
+		.then((rewritten) => (typeof rewritten === "string" && rewritten.length > 0 ? rewritten : message))
+		.catch(() => message);
+	cache.set(message, pending);
+	return pending;
+}
+
+async function rewriteStreamEvent(
+	event: AssistantStreamEventLike,
+	hooks: ProviderErrorHooks,
+	cache: ErrorRewriteCache,
+): Promise<AssistantStreamEventLike> {
 	const error = event.error;
 	if (event.type !== "error" || !error || typeof error.errorMessage !== "string") return event;
-	const rewritten = rewriteConcurrencyErrorMessage(error.errorMessage);
+	const rewritten = await rewriteProviderErrorMessage(error.errorMessage, hooks, cache);
 	if (rewritten === error.errorMessage) return event;
 	return { ...event, error: { ...error, errorMessage: rewritten } };
 }
 
-function rewriteStreamMessage(message: StreamErrorMessageLike): StreamErrorMessageLike {
+async function rewriteStreamMessage(
+	message: StreamErrorMessageLike,
+	hooks: ProviderErrorHooks,
+	cache: ErrorRewriteCache,
+): Promise<StreamErrorMessageLike> {
 	if (typeof message.errorMessage !== "string") return message;
-	const rewritten = rewriteConcurrencyErrorMessage(message.errorMessage);
+	const rewritten = await rewriteProviderErrorMessage(message.errorMessage, hooks, cache);
 	if (rewritten === message.errorMessage) return message;
 	return { ...message, errorMessage: rewritten };
 }
@@ -426,6 +464,8 @@ function wrapQdiv0Iterator(
 	iteratorSource: Qdiv0IteratorSource,
 	onClosed: () => void,
 	onAcquireFailure: () => void,
+	hooks: ProviderErrorHooks,
+	cache: ErrorRewriteCache,
 ): AsyncIterableIterator<AssistantStreamEventLike> {
 	let closed = false;
 	let released = false;
@@ -502,7 +542,7 @@ function wrapQdiv0Iterator(
 					release();
 					return step;
 				}
-				return { done: false, value: rewriteStreamEvent(step.value) };
+				return { done: false, value: await rewriteStreamEvent(step.value, hooks, cache) };
 			} catch (error) {
 				return failClosed(error);
 			}
@@ -529,7 +569,7 @@ function wrapQdiv0Iterator(
 						release();
 						return step;
 					}
-					return { done: false, value: rewriteStreamEvent(step.value) };
+					return { done: false, value: await rewriteStreamEvent(step.value, hooks, cache) };
 				} catch (thrown) {
 					return failClosed(thrown);
 				}
@@ -545,7 +585,7 @@ function wrapQdiv0Iterator(
  * Keeps the in-flight counter correct for the whole stream and rewrites a concurrency or
  * rate-limit error message. Other stream events and messages pass through unchanged.
  */
-function watchQdiv0Stream(stream: unknown): object {
+function watchQdiv0Stream(stream: unknown, hooks: ProviderErrorHooks): object {
 	const candidate = stream as AssistantStreamLike | null;
 	if (!candidate || typeof candidate !== "object") {
 		endQdiv0Request();
@@ -557,6 +597,7 @@ function watchQdiv0Stream(stream: unknown): object {
 		endQdiv0Request();
 		return candidate;
 	}
+	const rewriteCache: ErrorRewriteCache = new Map();
 	let finished = false;
 	const finish = (): void => {
 		if (finished) return;
@@ -586,6 +627,8 @@ function watchQdiv0Stream(stream: unknown): object {
 							if (!hasResult) finish();
 						},
 						finish,
+						hooks,
+						rewriteCache,
 					);
 				};
 			}
@@ -594,7 +637,7 @@ function watchQdiv0Stream(stream: unknown): object {
 					try {
 						const message = await (target.result as () => Promise<StreamErrorMessageLike>).call(target);
 						finish();
-						return rewriteStreamMessage(message);
+						return await rewriteStreamMessage(message, hooks, rewriteCache);
 					} catch (error) {
 						finish();
 						throw error;
@@ -608,10 +651,10 @@ function watchQdiv0Stream(stream: unknown): object {
 	});
 }
 
-function runQdiv0Stream(invoke: () => unknown): object {
+function runQdiv0Stream(invoke: () => unknown, hooks: ProviderErrorHooks = {}): object {
 	beginQdiv0Request();
 	try {
-		return watchQdiv0Stream(invoke());
+		return watchQdiv0Stream(invoke(), hooks);
 	} catch (error) {
 		endQdiv0Request();
 		throw error;
@@ -623,6 +666,7 @@ export async function createQdiv0Provider(
 ): Promise<Qdiv0Provider> {
 	const resolveApi = options.resolveApi ?? defaultResolveOpenAICompletionsApi;
 	const api = await resolveApi();
+	const errorHooks: ProviderErrorHooks = { rewriteErrorMessage: options.rewriteErrorMessage };
 	const readStoredCredential = options.readStoredCredential ?? readQdiv0StoredCredential;
 
 	let currentCatalog: Qdiv0PiModel[] = snapshotCatalogModels();
@@ -779,24 +823,28 @@ export async function createQdiv0Provider(
 			});
 		},
 		stream: (model, context, streamOptions) =>
-			runQdiv0Stream(() =>
-				api.stream(
-						model,
-						rewritesMidSessionSystemMessages((model as { id?: string }).id ?? "")
-								? rewriteMidSessionSystemMessages(context as ContextLike & Record<string, unknown>)
-								: context,
-						withSanitizer(streamOptions),
-				),
-			),
-		streamSimple: (model, context, streamOptions) =>
-			runQdiv0Stream(() =>
-				api.streamSimple(
+			runQdiv0Stream(
+				() =>
+					api.stream(
 							model,
 							rewritesMidSessionSystemMessages((model as { id?: string }).id ?? "")
-								? rewriteMidSessionSystemMessages(context as ContextLike & Record<string, unknown>)
-								: context,
+									? rewriteMidSessionSystemMessages(context as ContextLike & Record<string, unknown>)
+									: context,
 							withSanitizer(streamOptions),
-				),
+					),
+				errorHooks,
+			),
+		streamSimple: (model, context, streamOptions) =>
+			runQdiv0Stream(
+				() =>
+					api.streamSimple(
+								model,
+								rewritesMidSessionSystemMessages((model as { id?: string }).id ?? "")
+									? rewriteMidSessionSystemMessages(context as ContextLike & Record<string, unknown>)
+									: context,
+								withSanitizer(streamOptions),
+					),
+				errorHooks,
 			),
 	};
 }

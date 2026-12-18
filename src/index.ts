@@ -1,11 +1,12 @@
 import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID } from "./catalog.ts";
-import { registerCacheWarming, type CacheWarmingHandler } from "./cache-warming.ts";
+import { registerCacheWarming } from "./cache-warming.ts";
 import { registerCreditsCommand, type CreditsContext } from "./credits.ts";
 import { registerDeploymentsCommands } from "./deployments.ts";
 import { registerDocumentTools, type Qdiv0UsageRecord } from "./documents.ts";
 import { qdiv0ActiveAccount, registerAccountsCommands, registerAccountsTools } from "./accounts.ts";
 import { registerApiKeysCommands, registerApiKeysTools } from "./api-keys.ts";
 import { registerBillingCommands, registerBillingTools } from "./billing.ts";
+import { errorMessageWithResetHint, registerResetOffer, type ResetOfferHost } from "./reset-offer.ts";
 import { registerInstanceCreateCommands, registerInstanceCreateTools } from "./instance-create.ts";
 import { registerInstanceLifecycleCommands, registerInstanceLifecycleTools } from "./instance-lifecycle.ts";
 import { registerInstanceReadCommands, registerInstanceReadTools } from "./instance-read.ts";
@@ -37,7 +38,11 @@ export interface ExtensionAPI {
 	): void;
 	registerTool?(tool: Qdiv0ToolDefinition): void;
 	appendUsage?(record: Qdiv0UsageRecord): void;
-	on?(event: "cache_warming_decision", handler: CacheWarmingHandler): void;
+	on?(event: string, handler: (...args: any[]) => unknown): void;
+	sendMessage?(
+		message: { customType: string; content: string; display?: boolean },
+		options?: { triggerTurn?: boolean },
+	): void;
 }
 
 export interface ExtensionDeps {
@@ -54,6 +59,11 @@ export default async function qdiv0ProviderExtension(
 	await initModelFilterAgentDir();
 	// Registered before the provider so the legacy fallback path keeps the cache warm too.
 	registerCacheWarming(pi);
+	// SAFETY: ExtensionAPI.on/sendMessage have the same runtime shape the offer hooks call.
+	registerResetOffer(pi as ResetOfferHost, {
+		fetchImpl: deps.fetchImpl,
+		accountId,
+	});
 	let currentProvider: Qdiv0Provider | undefined;
 	if (typeof pi.registerCommand === "function") {
 		const commandPi = { registerCommand: pi.registerCommand.bind(pi) };
@@ -99,7 +109,16 @@ export default async function qdiv0ProviderExtension(
 		registerWebSearchTools(toolPi, { fetchImpl: deps.fetchImpl });
 	}
 
-	const buildProvider = deps.createProvider ?? (() => createQdiv0Provider());
+	const buildProvider =
+		deps.createProvider ??
+		(() =>
+			createQdiv0Provider({
+				rewriteErrorMessage: (message) =>
+					errorMessageWithResetHint(message, {
+						fetchImpl: deps.fetchImpl,
+						accountId,
+					}),
+			}));
 	let provider: Qdiv0Provider;
 	try {
 		provider = await buildProvider();
