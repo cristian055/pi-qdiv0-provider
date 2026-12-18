@@ -1108,6 +1108,51 @@ describe("qdiv0_web_search inference reliability (S3)", () => {
 		}
 	});
 
+	it("retries a 5xx whose body mentions a rate limit, and applies the concurrency message only after retries are exhausted", async () => {
+		{
+			let attempt = 0;
+			const { fetchImpl, calls } = makeFetch(() => {
+				attempt++;
+				if (attempt === 1) return jsonResponse({ error: "rate limit exceeded" }, 503);
+				return jsonResponse({ output_text: "Recovered after 5xx." });
+			});
+			const result = await qdiv0WebSearchResult(
+				{ query: "retry 5xx rate limit" },
+				makeCtx(fakeAccountKey),
+				searchOptions(fetchImpl),
+			);
+			assert.equal(result.level, "info");
+			assert.equal(result.text, `Route: model (${DEFAULT_WEB_SEARCH_MODEL})\nRecovered after 5xx.`);
+			assert.equal(calls.length, 2, "a 503 mentioning a rate limit is still retried");
+		}
+		{
+			const { fetchImpl, calls } = makeFetch(() => jsonResponse({ error: "too many requests" }, 503));
+			const result = await qdiv0WebSearchResult(
+				{ query: "exhausted 5xx rate limit" },
+				makeCtx(fakeAccountKey),
+				searchOptions(fetchImpl),
+			);
+			assert.equal(result.level, "error");
+			assert.equal(calls.length, 2, "one retry and then stop");
+			assert.match(result.text, /simultaneous requests/);
+			assert.match(result.text, /HTTP 503/);
+		}
+		{
+			const { fetchImpl, calls } = makeFetch(() =>
+				jsonResponse({ error: "rate limit exceeded" }, 429, { "retry-after": "120" }),
+			);
+			const result = await qdiv0WebSearchResult(
+				{ query: "429 rate limit immediate" },
+				makeCtx(fakeAccountKey),
+				searchOptions(fetchImpl),
+			);
+			assert.equal(result.level, "error");
+			assert.equal(calls.length, 1, "a 429 with a long Retry-After is not retried");
+			assert.match(result.text, /simultaneous requests/);
+			assert.match(result.text, /HTTP 429/);
+		}
+	});
+
 	it("honors Retry-After of 30 seconds or less by waiting before the retry", async () => {
 		await withMockTimers(async ({ tick, activeDelays }) => {
 			let attempt = 0;

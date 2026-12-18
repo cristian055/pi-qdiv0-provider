@@ -20,7 +20,7 @@ export interface ConcurrencyLimitFailure {
 
 const STATUS_429_PATTERN = /(?:^|\bHTTP\s*|\bstatus(?:\s*code)?\s*|\(\s*)429\b/i;
 const CONCURRENCY_MESSAGE_PATTERN =
-	/\b(?:concurrent(?:ly)?|in[- ]flight|simultaneous(?:ly)?|parallel requests?|rate[- ]?limit(?:ed|ing)?|too many requests)\b/i;
+	/\b(?:concurren(?:cy|t(?:ly)?)|in[- ]flight|simultaneous(?:ly)?|parallel requests?|rate[- ]?limit(?:s|ed|ing)?|too many requests)\b/i;
 
 /** True for an HTTP 429 or a message that names a concurrency or rate limit. */
 export function isConcurrencyLimitFailure(failure: ConcurrencyLimitFailure): boolean {

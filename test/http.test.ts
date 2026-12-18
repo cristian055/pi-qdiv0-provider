@@ -353,7 +353,16 @@ describe("concurrency limit handling", () => {
 		assert.equal(isConcurrencyLimitFailure({ message: "429: limit reached" }), true);
 		assert.equal(isConcurrencyLimitFailure({ message: "Too many concurrent requests" }), true);
 		assert.equal(isConcurrencyLimitFailure({ message: "2 requests already in flight" }), true);
+		assert.equal(isConcurrencyLimitFailure({ status: 409, message: "409: concurrency limit exceeded" }), true);
+		assert.equal(isConcurrencyLimitFailure({ message: "concurrency limit exceeded" }), true);
+		assert.equal(isConcurrencyLimitFailure({ message: "rate limits exceeded" }), true);
+		assert.equal(isConcurrencyLimitFailure({ message: "rate-limited by the gateway" }), true);
+		assert.equal(isConcurrencyLimitFailure({ message: "rate limiting is active" }), true);
+		assert.equal(isConcurrencyLimitFailure({ message: "too many requests" }), true);
+		assert.equal(isConcurrencyLimitFailure({ message: "simultaneous request limit reached" }), true);
 		assert.equal(isConcurrencyLimitFailure({ status: 400, message: "400: bad request" }), false);
+		assert.equal(isConcurrencyLimitFailure({ status: 409, message: "409: conflict: version mismatch" }), false);
+		assert.equal(isConcurrencyLimitFailure({ message: "422: validation failed for field email" }), false);
 		assert.equal(isConcurrencyLimitFailure({ message: "500: internal error" }), false);
 	});
 
@@ -371,7 +380,10 @@ describe("concurrency limit handling", () => {
 	it("rewrites concurrency errors and leaves other messages unchanged", () => {
 		assert.match(rewriteConcurrencyErrorMessage("429: too many concurrent\nrequests"), /simultaneous requests/);
 		assert.match(rewriteConcurrencyErrorMessage("too many concurrent requests"), /Unlimited Lite: 2/);
+		assert.match(rewriteConcurrencyErrorMessage("409: concurrency limit exceeded"), /simultaneous requests/);
+		assert.match(rewriteConcurrencyErrorMessage("rate limits exceeded"), /simultaneous requests/);
 		assert.equal(rewriteConcurrencyErrorMessage("400: {\"message\":\"bad request\"}"), "400: {\"message\":\"bad request\"}");
+		assert.equal(rewriteConcurrencyErrorMessage("422: validation failed"), "422: validation failed");
 	});
 
 	it("maps a qdiv0Request HTTP 429 to the concurrency message", async () => {
