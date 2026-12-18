@@ -1,5 +1,15 @@
 # Project documentation
 
+## User documentation
+
+- [documents.md](documents.md) — `qdiv0_read_document`.
+- [web-search.md](web-search.md) — `qdiv0_web_search`.
+- [deployments.md](deployments.md) — deployments, GPUs and serving endpoints.
+- [credits-and-account.md](credits-and-account.md) — credits, balance, pricing, account and API keys.
+- [models.md](models.md) — tiers, labels, the model filter and the offline snapshot.
+- [prompt-cache.md](prompt-cache.md) — prompt cache and warming.
+- [migration.md](migration.md) — migrating from `qdivzero-cli`.
+
 ## Path-protection records
 
 Some paths in this repository, such as test files, are protected by the path-protection guard of the `@gtrabanco/pi-agentic-workflow` extension. An agent may write or edit a protected path only when a decision record authorizes it. These records are the `decisions.md` files under this directory.
