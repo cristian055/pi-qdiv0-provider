@@ -8,7 +8,7 @@ Run `/login qdiv0` in Pi. Login opens the personal key page (`https://platform.q
 - If you belong to more than one account, login asks which account the models are billed to and selects it in memory the same way `/qdiv0:account-use` does. With one account there is no question.
 - Login offers to create a models key (`tk_…`) with the suggested description `Pi · <hostname without .local> · <YYYY-MM-DD>` (for example `Pi · MacBook-de-Cristian · 2026-12-18`). The name is editable and Enter accepts it. The key is created with `POST /v1/api-keys`, the account as `X-Account-Id` and `{ "description": "<name>" }`, stored as the account key and never printed. Declining stores only the personal key and says chat needs a models key.
 - A pasted models key (`tk_…`) is accepted by prefix and stored as the account key; login explains that commands and tools still need the personal key. Any other value is rejected and nothing is stored.
-- When both keys are already stored, login shows their status marks (`✓ saved`, `✓ from QDIV0_API_KEY`, `✓ from QDIV0_USER_API_KEY`, or `not set`) and lets you replace one key without losing the other. Pasting a models key manually stays available as the advanced option.
+- When both keys are already stored, login shows the status of each key (`✓ saved`) and lets you replace one key without losing the other. Pasting a models key manually stays available as the advanced option.
 - Login closes with a summary that names you, the selected account and the created key name. If a key was created but saving the login fails, revoke it by that name in the QDivZero console under <https://platform.qdiv0.com/en/account/api-keys>.
 
 Cancelling any prompt or a failed step leaves the stored credential as it was. `QDIV0_API_KEY` and `QDIV0_USER_API_KEY` keep working as fallbacks; both keys live in Pi's credential store.
@@ -66,7 +66,6 @@ When no credits were spent this period, a reset cannot help: no modal is shown a
 Without an interactive UI (for example print or RPC mode) or when the modal cannot be shown, the 402 error text keeps the original gateway message and, with at least one active reset, adds one line: `You have 6 banked resets (next expires Dec 20, 7:00 PM GMT-5). Run /qdiv0:balance use-reset to restore spent credits.` With zero active resets or a failed lookup, the message stays unchanged. `/qdiv0:balance use-reset` and the `qdiv0_use_reset` tool keep their own confirmation dialog in the same short style and the same safeguards.
 
 ## User and accounts
-
 
 All of these need a personal `uk_` key.
 

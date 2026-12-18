@@ -342,6 +342,7 @@ describe("one-key login — S3 validation and greeting", () => {
 	it("verifies through /accounts/current and greets from members when /auth/me rejects API keys", async () => {
 		const server = makeServer({
 			"GET /auth/me": text("missing credentials", 401),
+			"GET /accounts": text("missing credentials", 401),
 			"GET /accounts/current": json({ id: "acc_live", name: "Sapientia", created_at_unix: 1 }),
 			"GET /accounts/current/members": json({
 				members: [{ account_id: "acc_live", user_id: "u_1", email: "owner@example.com", role: "owner" }],
@@ -431,6 +432,50 @@ describe("one-key login — S4 account choice", () => {
 		await provider.auth.apiKey.login!(interaction);
 
 		assert.equal(qdiv0ActiveAccount.get(), "acc_2");
+	});
+
+	it("asks which account when /auth/me rejects API keys but the account list works", async () => {
+		const selected: string[] = [];
+		const server = makeServer({
+			"GET /auth/me": text("missing credentials", 401),
+			"GET /accounts": json({ memberships: twoAccounts }),
+			"GET /accounts/current": json({ id: "acc_1", name: "Ana Workspace" }),
+			"GET /accounts/current/members": json({
+				members: [{ account_id: "acc_1", user_id: "u_1", email: "ana@example.com", role: "owner" }],
+			}),
+			"POST /api-keys": json(
+				{ id: "key_1", key_prefix: "tk_abc123", plaintext_key: CREATED_KEY, created_at: "2026-12-18T10:00:00Z" },
+				201,
+			),
+		});
+		const provider = await makeProvider({
+			fetchImpl: server.fetchImpl,
+			selectAccount: (id) => selected.push(id),
+		});
+		const { interaction, notices, prompts } = makeInteraction((prompt) => {
+			if (prompt.type === "secret") return PERSONAL_KEY;
+			if (prompt.message.includes("Which qdiv0 account")) return "acc_2";
+			if (prompt.message.includes("Create a models")) return "create";
+			return "";
+		});
+
+		await provider.auth.apiKey.login!(interaction);
+
+		const accountPrompt = selectPrompts(prompts).find((prompt) =>
+			prompt.message.includes("Which qdiv0 account"),
+		);
+		assert.ok(accountPrompt, "the account question is shown on the fallback path too");
+		assert.deepEqual(
+			accountPrompt.options?.map((option) => option.id),
+			["acc_1", "acc_2"],
+		);
+		assert.deepEqual(selected, ["acc_2"]);
+		const createCall = server.calls.find((call) => call.method === "POST" && call.path === "/api-keys");
+		assert.equal(createCall?.headers["x-account-id"], "acc_2");
+		assert.ok(
+			infoMessages(notices).some((message) => message.includes("Connected as ana@example.com")),
+			"the greeting still uses the account owner email",
+		);
 	});
 
 	it("falls back to the current account when listing accounts is rejected", async () => {
@@ -846,6 +891,41 @@ describe("one-key login — S8 fail closed and cancel", () => {
 
 		await assert.rejects(() => provider.auth.apiKey.login!(interaction), /Login cancelled/);
 		assert.equal(server.calls.length, 0);
+	});
+
+	it("names the created key for revocation when login is aborted during key creation", async () => {
+		const controller = new AbortController();
+		const server = makeServer(
+			happyRoutes({
+				"POST /api-keys": () => {
+					controller.abort(new Error("Login cancelled"));
+					throw new Error("aborted");
+				},
+			}),
+		);
+		const provider = await makeProvider({ fetchImpl: server.fetchImpl });
+		const notices: AuthEvent[] = [];
+		const prompts: AuthPrompt[] = [];
+		await assert.rejects(
+			() =>
+				provider.auth.apiKey.login!({
+					signal: controller.signal,
+					async prompt(prompt) {
+						prompts.push(prompt);
+						if (prompt.type === "secret") return PERSONAL_KEY;
+						if (prompt.message.includes("Create a models")) return "create";
+						return "Aborted key";
+					},
+					notify(event) {
+						notices.push(event);
+					},
+				}),
+			/Login cancelled|aborted/,
+		);
+		const rendered = infoMessages(notices).join("\n");
+		assert.match(rendered, /Aborted key/);
+		assert.match(rendered, /revoke/i);
+		assert.ok(!rendered.includes(PERSONAL_KEY));
 	});
 
 	it("leaves everything unchanged when the user cancels after the key was validated", async () => {

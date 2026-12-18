@@ -209,13 +209,12 @@ export function createQdiv0Login(options: Qdiv0LoginOptions) {
 		personalKey: string,
 		knownCurrent: AccountOption | undefined,
 	): Promise<AccountOption[] | undefined> {
-		if (knownCurrent) return [knownCurrent];
 		try {
 			const payload = asRecord(
 				await request(interaction, personalKey, "GET", ACCOUNTS_PATH, { noun: NOUN_ACCOUNTS }),
 			);
 			const memberships = payload.memberships;
-			if (!Array.isArray(memberships)) return undefined;
+			if (!Array.isArray(memberships)) return knownCurrent ? [knownCurrent] : undefined;
 			const list: AccountOption[] = [];
 			for (const membership of memberships) {
 				const record = asRecord(membership);
@@ -225,10 +224,13 @@ export function createQdiv0Login(options: Qdiv0LoginOptions) {
 				const role = nonEmptyString(record.role);
 				if (id !== undefined || name !== undefined) list.push({ id, name, role });
 			}
-			return list;
+			return list.length === 0 && knownCurrent ? [knownCurrent] : list;
 		} catch (error) {
 			interaction.signal.throwIfAborted();
 			if (error instanceof Qdiv0HttpError && (error.status === 401 || error.status === 403)) {
+				// The live gateway accepts API keys on the selected-account endpoint but not
+				// on the account list, so an account already proven during validation is used.
+				if (knownCurrent) return [knownCurrent];
 				try {
 					const payload = asRecord(
 						await request(interaction, personalKey, "GET", CURRENT_ACCOUNT_PATH, {
@@ -297,7 +299,15 @@ export function createQdiv0Login(options: Qdiv0LoginOptions) {
 				}),
 			);
 		} catch (error) {
-			interaction.signal.throwIfAborted();
+			if (interaction.signal.aborted) {
+				// The request was cancelled after it may have reached the server: name the key so
+				// the user can still revoke it if it was created.
+				notify(interaction, {
+					type: "info",
+					message: `Could not confirm whether the models key "${description}" was created before login stopped. Check /qdiv0:keys and revoke it by that name if it exists.`,
+				});
+				interaction.signal.throwIfAborted();
+			}
 			if (error instanceof Qdiv0HttpError) {
 				throw new Error(
 					`Could not create the models key: ${safeErrorText(error, [personalKey])}. Nothing was saved.`,

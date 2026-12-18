@@ -44,7 +44,7 @@ Prerequisites: Pi installed and a QDivZero account. Create a personal API key at
 
    If you paste a models key (`tk_…`) by mistake, the plugin stores it as the models key and tells you that commands and tools still need the personal key. Any other value is rejected and nothing is saved.
 
-   If both keys are already stored, `/login qdiv0` shows their status (`✓ saved`, `✓ from QDIV0_API_KEY`, `✓ from QDIV0_USER_API_KEY`, or `not set`) and lets you replace one key while the other stays stored. Pasting a models key manually remains available as the advanced option.
+   If both keys are already stored, `/login qdiv0` shows the status of each key (`✓ saved`) and lets you replace one key while the other stays stored. Pasting a models key manually remains available as the advanced option.
 
    Both keys live in Pi's credential store (`~/.pi/agent/auth.json` under `qdiv0`); the plugin writes no file of its own. Instead of `/login qdiv0`, you can set `QDIV0_API_KEY` (models key) or `QDIV0_USER_API_KEY` (personal key). See [Configuration and environment variables](#configuration-and-environment-variables).
 
