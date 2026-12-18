@@ -1,7 +1,8 @@
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import { QDIV0_BASE_URL } from "./catalog.ts";
 import {
 	errorText,
@@ -35,13 +36,17 @@ export const DEFAULT_VIDEO_TIMEOUT_MS = 600_000;
 export const MIN_VIDEO_TIMEOUT_MS = 5_000;
 export const MAX_VIDEO_TIMEOUT_MS = 1_800_000;
 export const DEFAULT_VIDEO_POLL_INTERVAL_MS = 5_000;
+export const VIDEO_AUDIO_MODES = ["mix", "replace"] as const;
+export const VIDEO_AUDIO_FORMATS = ["wav", "mp3", "m4a", "ogg", "flac"] as const;
+export const DEFAULT_VIDEO_AUDIO_MODE = "mix";
+export const DEFAULT_VIDEO_AUDIO_VOLUME = 0.35;
 
 const API_REQUEST_TIMEOUT_MS = 30_000;
 const SUBMIT_TIMEOUT_MS = 120_000;
 const DOWNLOAD_TIMEOUT_MS = 120_000;
 
 export const VIDEO_USAGE =
-	"Usage: /qdiv0:video <model> <prompt> [--task t2va|fl2va|ref2va] [--duration 4-15] [--aspect-ratio adaptive|21:9|16:9|4:3|1:1|3:4|9:16] [--short-edge 480|768] [--reference <path>]... [--output <path>] [--no-wait] [--timeout-ms <ms>] or /qdiv0:video --job <id> [--action status|cancel|download] [--output <path>]";
+	"Usage: /qdiv0:video <model> <prompt> [--task t2va|fl2va|ref2va] [--duration 4-15] [--aspect-ratio adaptive|21:9|16:9|4:3|1:1|3:4|9:16] [--short-edge 480|768] [--reference <path>]... [--audio <path>] [--audio-mode mix|replace] [--video-audio-volume 0-1] [--output <path>] [--no-wait] [--timeout-ms <ms>] or /qdiv0:video --job <id> [--action status|cancel|download] [--output <path>]";
 
 export interface Qdiv0VideoResultText {
 	text: string;
@@ -58,6 +63,8 @@ export interface Qdiv0VideoFsOps {
 	readFile(path: string): Promise<Buffer>;
 	writeFile(path: string, data: Uint8Array): Promise<void>;
 	mkdir(path: string, options: { recursive: true }): Promise<unknown>;
+	rename(from: string, to: string): Promise<void>;
+	rm(path: string, options?: { force?: boolean }): Promise<void>;
 }
 
 const defaultFsOps: Qdiv0VideoFsOps = {
@@ -65,7 +72,51 @@ const defaultFsOps: Qdiv0VideoFsOps = {
 	readFile: (filePath) => readFile(filePath),
 	writeFile: (filePath, data) => writeFile(filePath, data),
 	mkdir: (dirPath, options) => mkdir(dirPath, options),
+	rename: (from, to) => rename(from, to),
+	rm: (target, options) => rm(target, options),
 };
+
+export interface Qdiv0CommandResult {
+	ok: boolean;
+	code?: number | null;
+	stderr?: string;
+	stdout?: string;
+	error?: string;
+	missing?: boolean;
+}
+
+/** Injectable command runner used for ffmpeg; tests pass a fake to stay offline. */
+export type Qdiv0CommandRunner = (command: string, args: string[]) => Promise<Qdiv0CommandResult>;
+
+const MAX_CAPTURED_OUTPUT = 200_000;
+
+const defaultFfmpegRunner: Qdiv0CommandRunner = (command, args) =>
+	new Promise((resolveRun) => {
+		let settled = false;
+		const finish = (result: Qdiv0CommandResult) => {
+			if (settled) return;
+			settled = true;
+			resolveRun(result);
+		};
+		let child: ReturnType<typeof spawn>;
+		try {
+			child = spawn(command, args, { stdio: ["ignore", "ignore", "pipe"] });
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException).code;
+			finish({ ok: false, missing: code === "ENOENT", error: errorText(error) });
+			return;
+		}
+		let stderr = "";
+		child.stderr?.on("data", (chunk: Buffer | string) => {
+			stderr += String(chunk);
+			if (stderr.length > MAX_CAPTURED_OUTPUT) stderr = stderr.slice(-MAX_CAPTURED_OUTPUT);
+		});
+		child.on("error", (error) => {
+			const code = (error as NodeJS.ErrnoException).code;
+			finish({ ok: false, missing: code === "ENOENT", error: errorText(error), stderr });
+		});
+		child.on("close", (code) => finish({ ok: code === 0, code, stderr }));
+	});
 
 export interface Qdiv0VideoOptions {
 	fetchImpl?: typeof fetch;
@@ -82,6 +133,8 @@ export interface Qdiv0VideoOptions {
 	/** Base directory for relative reference and output paths; defaults to ctx.cwd, then process.cwd(). */
 	cwd?: string;
 	fsOps?: Partial<Qdiv0VideoFsOps>;
+	/** Injectable runner for ffmpeg; tests pass a fake to stay offline. */
+	ffmpegRunner?: Qdiv0CommandRunner;
 }
 
 export interface Qdiv0VideoContext extends Qdiv0KeyContext {
@@ -105,6 +158,9 @@ export interface Qdiv0VideoParams {
 	timeoutMs?: unknown;
 	jobId?: unknown;
 	action?: unknown;
+	audio?: unknown;
+	audioMode?: unknown;
+	videoAudioVolume?: unknown;
 }
 
 interface PreparedReference {
@@ -124,6 +180,13 @@ interface PreparedSubmit {
 	outputPath?: string;
 	wait: boolean;
 	timeoutMs: number;
+	audio?: PreparedAudio;
+}
+
+interface PreparedAudio {
+	path: string;
+	mode: "mix" | "replace";
+	videoAudioVolume: number;
 }
 
 type PrepareResult = { ok: true; value: PreparedSubmit } | { ok: false; result: Qdiv0VideoResultText };
@@ -360,6 +423,208 @@ async function validateReferences(
 	return { ok: true, references, warnings };
 }
 
+function audioInvalid(message: string): { ok: false; result: Qdiv0VideoResultText } {
+	return { ok: false, result: warn(`${message} Nothing was sent.`) };
+}
+
+async function prepareAudioOptions(
+	params: Qdiv0VideoParams,
+	ctx: Qdiv0VideoContext,
+	options: Qdiv0VideoOptions,
+	fs: Qdiv0VideoFsOps,
+): Promise<{ ok: true; audio?: PreparedAudio } | { ok: false; result: Qdiv0VideoResultText }> {
+	const rawAudio = params.audio;
+	const hasAudioField = rawAudio !== undefined && rawAudio !== null;
+	const rawMode = params.audioMode;
+	const hasModeField = rawMode !== undefined && rawMode !== null;
+	const rawVolume = params.videoAudioVolume;
+	const hasVolumeField = rawVolume !== undefined && rawVolume !== null;
+	if (!hasAudioField) {
+		if (hasModeField) return audioInvalid("audioMode requires audio.");
+		if (hasVolumeField) return audioInvalid("videoAudioVolume requires audio.");
+		return { ok: true };
+	}
+	if (typeof rawAudio !== "string" || rawAudio.trim().length === 0) {
+		return audioInvalid("audio must be a non-empty file path.");
+	}
+	const rawPath = rawAudio.trim();
+	let mode: "mix" | "replace" = DEFAULT_VIDEO_AUDIO_MODE;
+	if (hasModeField) {
+		if (typeof rawMode !== "string" || !(VIDEO_AUDIO_MODES as readonly string[]).includes(rawMode)) {
+			return audioInvalid(`Invalid audioMode "${String(rawMode)}". audioMode must be mix or replace.`);
+		}
+		mode = rawMode as "mix" | "replace";
+	}
+	let videoAudioVolume = DEFAULT_VIDEO_AUDIO_VOLUME;
+	if (hasVolumeField) {
+		if (typeof rawVolume !== "number" || !Number.isFinite(rawVolume) || rawVolume < 0 || rawVolume > 1) {
+			return audioInvalid("Invalid videoAudioVolume. videoAudioVolume must be a number from 0 to 1.");
+		}
+		if (mode === "replace") {
+			return audioInvalid('videoAudioVolume is only valid with audioMode "mix".');
+		}
+		videoAudioVolume = rawVolume;
+	}
+	const resolved = resolve(baseDirectory(ctx, options), rawPath);
+	let fileStat: Qdiv0VideoStatLike;
+	try {
+		fileStat = await fs.stat(resolved);
+	} catch {
+		return audioInvalid(`Audio file not found: ${rawPath}.`);
+	}
+	if (!fileStat.isFile()) return audioInvalid(`Audio path is not a file: ${rawPath}.`);
+	const ext = extname(resolved).toLowerCase();
+	const format = ext.startsWith(".") ? ext.slice(1) : ext;
+	if (!(VIDEO_AUDIO_FORMATS as readonly string[]).includes(format)) {
+		return audioInvalid(
+			`Unsupported audio format "${ext || "(none)"}". Supported audio formats: wav, mp3, m4a, ogg, flac.`,
+		);
+	}
+	try {
+		await fs.readFile(resolved);
+	} catch {
+		return audioInvalid(`Audio file is not readable: ${rawPath}.`);
+	}
+	return { ok: true, audio: { path: resolved, mode, videoAudioVolume } };
+}
+
+function collectDurationSeconds(stderr: string): number | undefined {
+	const durations: number[] = [];
+	for (const match of stderr.matchAll(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/g)) {
+		const hours = Number(match[1] ?? 0);
+		const minutes = Number(match[2] ?? 0);
+		const seconds = Number(match[3] ?? 0);
+		if ([hours, minutes, seconds].every((value) => Number.isFinite(value))) {
+			durations.push(hours * 3600 + minutes * 60 + seconds);
+		}
+	}
+	if (durations.length > 0) return Math.min(...durations);
+	let lastTime: number | undefined;
+	for (const match of stderr.matchAll(/time=(\d+):(\d+):(\d+(?:\.\d+)?)/g)) {
+		const hours = Number(match[1] ?? 0);
+		const minutes = Number(match[2] ?? 0);
+		const seconds = Number(match[3] ?? 0);
+		if ([hours, minutes, seconds].every((value) => Number.isFinite(value))) {
+			lastTime = hours * 3600 + minutes * 60 + seconds;
+		}
+	}
+	return lastTime;
+}
+
+function formatDurationSeconds(seconds: number): string {
+	return String(Math.round(seconds * 100) / 100);
+}
+
+function buildFfmpegArgs(audio: PreparedAudio, rawVideoPath: string, partialOutputPath: string): string[] {
+	const inputs = ["-y", "-i", rawVideoPath, "-i", audio.path];
+	if (audio.mode === "replace") {
+		return [
+			...inputs,
+			"-map", "0:v:0",
+			"-map", "1:a:0",
+			"-c:v", "copy",
+			"-c:a", "aac",
+			"-b:a", "192k",
+			"-ar", "48000",
+			"-ac", "2",
+			"-shortest",
+			partialOutputPath,
+		];
+	}
+	const filter = `[0:a:0]volume=${audio.videoAudioVolume}[videoaudio];[1:a:0]volume=1.0[voice];[videoaudio][voice]amix=inputs=2:duration=shortest:dropout_transition=0:normalize=0[mixed]`;
+	return [
+		...inputs,
+		"-filter_complex", filter,
+		"-map", "0:v:0",
+		"-map", "[mixed]",
+		"-c:v", "copy",
+		"-c:a", "aac",
+		"-b:a", "192k",
+		"-ar", "48000",
+		"-ac", "2",
+		"-shortest",
+		partialOutputPath,
+	];
+}
+
+function lastOutputLine(text: string | undefined): string | undefined {
+	if (!text) return undefined;
+	const lines = text
+		.split(/\r?\n/)
+		.map((line) => line.trim())
+		.filter((line) => line.length > 0);
+	return lines.length > 0 ? lines[lines.length - 1] : undefined;
+}
+
+async function cleanupPaths(fs: Qdiv0VideoFsOps, paths: string[]): Promise<void> {
+	for (const target of paths) {
+		try {
+			await fs.rm(target, { force: true });
+		} catch {
+			// Best-effort cleanup: the error path already reports the failure.
+		}
+	}
+}
+
+function audioOutputPath(jobId: string, tempDir: string | undefined): string {
+	const native = defaultOutputPath(jobId, tempDir);
+	const stem = native.toLowerCase().endsWith(".mp4") ? native.slice(0, -4) : native;
+	return `${stem}-with-audio.mp4`;
+}
+
+async function combineVideoAudio(
+	jobId: string,
+	rawVideoPath: string,
+	finalPath: string,
+	audio: PreparedAudio,
+	fs: Qdiv0VideoFsOps,
+	options: Qdiv0VideoOptions,
+): Promise<Qdiv0VideoResultText> {
+	const runner = options.ffmpegRunner ?? defaultFfmpegRunner;
+	const partialPath = join(dirname(finalPath), `.${basename(finalPath)}.${randomUUID()}.partial.mp4`);
+	let runnerResult: Qdiv0CommandResult;
+	try {
+		runnerResult = await runner("ffmpeg", buildFfmpegArgs(audio, rawVideoPath, partialPath));
+	} catch (error) {
+		runnerResult = { ok: false, error: errorText(error) };
+	}
+	if (!runnerResult.ok) {
+		await cleanupPaths(fs, [partialPath, rawVideoPath]);
+		const missing = runnerResult.missing === true || /ENOENT|not found|no such file/i.test(runnerResult.error ?? "");
+		if (missing) {
+			return fail(
+				`Audio combine failed: ffmpeg is required but was not found on PATH (${runnerResult.error ?? "ENOENT"}). Install ffmpeg and try again; no combined or partial file was left.`,
+			);
+		}
+		const detail =
+			lastOutputLine(runnerResult.stderr) ??
+			runnerResult.error ??
+			`exit status ${runnerResult.code ?? "unknown"}`;
+		return fail(`Audio combine failed: ffmpeg exited with an error: ${detail}. No combined or partial file was left.`);
+	}
+	try {
+		await fs.rename(partialPath, finalPath);
+	} catch (error) {
+		await cleanupPaths(fs, [partialPath, rawVideoPath]);
+		return fail(`Audio combine failed: could not move the combined video to ${finalPath}: ${errorText(error)}`);
+	}
+	await cleanupPaths(fs, [rawVideoPath]);
+	const durationSeconds = collectDurationSeconds(runnerResult.stderr ?? "");
+	const durationText = durationSeconds === undefined ? "duration unknown" : `duration ${formatDurationSeconds(durationSeconds)}s`;
+	let sizeText = "?";
+	try {
+		const finalStat = await fs.stat(finalPath);
+		sizeText = String(finalStat.size);
+	} catch {
+		sizeText = "?";
+	}
+	const modeText =
+		audio.mode === "mix"
+			? `mixed with voice at 1.0 and video audio at ${audio.videoAudioVolume}`
+			: "replaced with voice";
+	return info(`Video job ${jobId} succeeded: saved ${finalPath} (${sizeText} bytes, ${durationText}; audio ${modeText}).`);
+}
+
 async function prepareSubmit(
 	params: Qdiv0VideoParams,
 	ctx: Qdiv0VideoContext,
@@ -475,6 +740,8 @@ async function prepareSubmit(
 	const fs = videoFs(options);
 	const referencesResult = await validateReferences(params.references, ctx, options, fs);
 	if (!referencesResult.ok) return { ok: false, result: referencesResult.result };
+	const audioResult = await prepareAudioOptions(params, ctx, options, fs);
+	if (!audioResult.ok) return { ok: false, result: audioResult.result };
 
 	return {
 		ok: true,
@@ -490,6 +757,7 @@ async function prepareSubmit(
 			outputPath,
 			wait,
 			timeoutMs,
+			audio: audioResult.audio,
 		},
 	};
 }
@@ -706,6 +974,7 @@ async function downloadJob(
 	options: Qdiv0VideoOptions,
 	signal: AbortSignal | undefined,
 	outputPath: string | undefined,
+	audio?: PreparedAudio,
 ): Promise<Qdiv0VideoResultText> {
 	let contentPayload: unknown;
 	try {
@@ -742,6 +1011,21 @@ async function downloadJob(
 		}
 		const bytes = new Uint8Array(await response.arrayBuffer());
 		const fs = videoFs(options);
+		if (audio) {
+			const finalTarget = outputPath ?? audioOutputPath(jobId, options.tempDir);
+			const rawTarget = outputPath
+				? join(dirname(outputPath), `.${basename(outputPath)}.${randomUUID()}.raw.mp4`)
+				: defaultOutputPath(jobId, options.tempDir);
+			try {
+				await fs.mkdir(dirname(rawTarget), { recursive: true });
+				await fs.writeFile(rawTarget, bytes);
+				await fs.mkdir(dirname(finalTarget), { recursive: true });
+			} catch (error) {
+				await cleanupPaths(fs, [rawTarget]);
+				return fail(`Could not save the video to ${rawTarget}: ${errorText(error)}`);
+			}
+			return await combineVideoAudio(jobId, rawTarget, finalTarget, audio, fs, options);
+		}
 		const target = outputPath ?? defaultOutputPath(jobId, options.tempDir);
 		try {
 			await fs.mkdir(dirname(target), { recursive: true });
@@ -787,6 +1071,12 @@ async function runExistingJob(
 			return warn("outputPath must be a non-empty file path. Nothing was sent.");
 		}
 		outputPath = resolve(baseDirectory(ctx, options), params.outputPath);
+	}
+	let audio: PreparedAudio | undefined;
+	if (action === "download") {
+		const audioResult = await prepareAudioOptions(params, ctx, options, videoFs(options));
+		if (!audioResult.ok) return audioResult.result;
+		audio = audioResult.audio;
 	}
 
 	const apiKey = await resolveKey(ctx, options);
@@ -834,7 +1124,7 @@ async function runExistingJob(
 				`Video job ${jobId} is still ${status}, not succeeded yet; nothing was downloaded. Check it later with /qdiv0:video --job ${jobId} --action status.`,
 			);
 		}
-		return await downloadJob(jobId, apiKey, accountId, options, signal, outputPath);
+		return await downloadJob(jobId, apiKey, accountId, options, signal, outputPath, audio);
 	} catch (error) {
 		if (signal?.aborted) return cancelledResult();
 		return requestFailure("read", error, jobId);
@@ -875,7 +1165,7 @@ async function runSubmit(
 			return withReferenceWarnings(timeoutResult(jobId, outcome.job, outcome.waited), prepared.warnings);
 		}
 		return withReferenceWarnings(
-			await downloadJob(jobId, apiKey, accountId, options, signal, prepared.outputPath),
+			await downloadJob(jobId, apiKey, accountId, options, signal, prepared.outputPath, prepared.audio),
 			prepared.warnings,
 		);
 	} catch (error) {
@@ -973,7 +1263,10 @@ function parseCommandArgs(args: string): { params?: Qdiv0VideoParams; error?: st
 			token === "--output" ||
 			token === "--timeout-ms" ||
 			token === "--job" ||
-			token === "--action"
+			token === "--action" ||
+			token === "--audio" ||
+			token === "--audio-mode" ||
+			token === "--video-audio-volume"
 		) {
 			const value = tokens[++i];
 			if (value === undefined) return { error: VIDEO_USAGE };
@@ -983,6 +1276,9 @@ function parseCommandArgs(args: string): { params?: Qdiv0VideoParams; error?: st
 			else if (token === "--short-edge") params.short_edge = parseNumeric(value);
 			else if (token === "--reference") references.push(value);
 			else if (token === "--output") params.outputPath = value;
+			else if (token === "--audio") params.audio = value;
+			else if (token === "--audio-mode") params.audioMode = value;
+			else if (token === "--video-audio-volume") params.videoAudioVolume = parseNumeric(value);
 			else if (token === "--timeout-ms") {
 				if (!/^\d+$/.test(value)) return { error: VIDEO_USAGE };
 				params.timeoutMs = Number(value);
@@ -1044,7 +1340,7 @@ export interface Qdiv0VideoToolDefinition {
 }
 
 const VIDEO_TOOL_DESCRIPTION =
-	"Generate video through QDivZero's video-jobs API and save the MP4; use this instead of writing throwaway scripts or calling /video-jobs directly. Pass model (a video serving name such as h3-release-video or public:h3-lite; list yours with /qdiv0:serving or /qdiv0:deployments) and prompt (up to 7000 characters): the tool submits the job with one Idempotency-Key, waits for it, downloads the MP4 and reports the saved path. task defaults to t2va (text to video); fl2va is first/last frame and ref2va uses reference images. duration is 4-15 integer seconds (default 5); aspect_ratio is adaptive, 21:9, 16:9, 4:3, 1:1, 3:4 or 9:16 (default 16:9); short_edge (480 or 768) is only valid with aspect_ratio adaptive; references are local images attached in order as input_reference (each must exist, be readable and at most 30 MB); wait defaults true; timeoutMs bounds the wait (default 600000, clamped 5000-1800000) and a timeout reports the still-running jobId without cancelling or resubmitting. For an existing job pass jobId with action status, cancel or download. Needs a personal uk_ key and a running video-capable serving endpoint, which bills per second while active. A 4 s clip took about 8 minutes, a 15 s job can outlive a 900 s idle timeout, and a transparent PNG reference can be accepted and then fail at the runtime.";
+	"Generate video through QDivZero's video-jobs API and save the MP4; use this instead of writing throwaway scripts or calling /video-jobs directly. Pass model (a video serving name such as h3-release-video, public:h3-lite or a short alias like h3-lite; list yours with /qdiv0:serving or /qdiv0:deployments) and prompt (up to 7000 characters): the tool submits the job with one Idempotency-Key, waits for it, downloads the MP4 and reports the saved path. task defaults to t2va (text to video); fl2va is first/last frame and ref2va uses reference images. duration is 4-15 integer seconds (default 5); aspect_ratio is adaptive, 21:9, 16:9, 4:3, 1:1, 3:4 or 9:16 (default 16:9); short_edge (480 or 768) is only valid with aspect_ratio adaptive; references are local images attached in order as input_reference (each must exist, be readable and at most 30 MB); wait defaults true; timeoutMs bounds the wait (default 600000, clamped 5000-1800000) and a timeout reports the still-running jobId without cancelling or resubmitting. Optional audio (a local wav, mp3, m4a, ogg or flac file) combines a voice track with ffmpeg when the video is saved: audioMode replace drops the native video audio; mix (default) keeps both with voice at 1.0 and video audio at videoAudioVolume (0-1, default 0.35), copies the video stream, encodes AAC 192k stereo 48 kHz and uses the shortest duration; the final file is saved beside the video (or at outputPath) and reported with path and duration. A missing ffmpeg or an ffmpeg failure returns an error and leaves no partial combined file. For an existing job pass jobId with action status, cancel or download. Needs a personal uk_ key and a running video-capable serving endpoint, which bills per second while active. A 4 s clip took about 8 minutes, a 15 s job can outlive a 900 s idle timeout, and a transparent PNG reference can be accepted and then fail at the runtime.";
 
 const VIDEO_PROMPT_SNIPPET =
 	"Generate video through QDivZero with qdiv0_video: pass model (serving name) and prompt; it submits, waits, downloads the MP4 and reports the saved path";
@@ -1057,6 +1353,8 @@ const VIDEO_PROMPT_GUIDELINES = [
 	"When qdiv0_video times out waiting, the job is still running: report its jobId and check it later with qdiv0_video jobId and action status; never cancel or resubmit on timeout and never reuse an Idempotency-Key.",
 	"qdiv0_video download writes the MP4 to outputPath (or a temp folder when omitted) and reports its size and path; a deployment bills per second while active and a 15 s job can outlive a 900 s idle timeout.",
 	"For an existing job use qdiv0_video with jobId and action status, cancel or download.",
+	"qdiv0_video accepts a short serving alias such as h3-lite and resolves it through the serving catalog, preferring the subscription: endpoint (AI credits), then an unprefixed name, then public:.",
+	"qdiv0_video optional audio combines a local wav, mp3, m4a, ogg or flac voice track with ffmpeg: audioMode mix (default, voice at 1.0 and video audio at videoAudioVolume 0.35) or replace; ffmpeg is required and a failure leaves no partial combined file.",
 ];
 
 const VIDEO_PARAMETERS = {
@@ -1124,6 +1422,23 @@ const VIDEO_PARAMETERS = {
 			type: "string",
 			description:
 				'Action for an existing job: "status" (default), "cancel" or "download". Requires jobId.',
+		},
+		audio: {
+			type: "string",
+			description:
+				"Optional local audio file (wav, mp3, m4a, ogg or flac) to combine with the saved video using ffmpeg. Validated before any request: the file must exist, be a file and be readable.",
+		},
+		audioMode: {
+			type: "string",
+			description:
+				'How to combine the audio: "mix" (default; voice at 1.0 plus video audio at videoAudioVolume) or "replace" (drops the native video audio).',
+		},
+		videoAudioVolume: {
+			type: "number",
+			minimum: 0,
+			maximum: 1,
+			description:
+				"Volume of the video's own audio in mix mode, a number from 0 to 1 (default 0.35). Only valid with audioMode mix.",
 		},
 	},
 	additionalProperties: false as const,
