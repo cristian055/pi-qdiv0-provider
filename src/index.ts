@@ -21,6 +21,7 @@ import { registerModelsCommands, registerModelsTools } from "./models.ts";
 import { registerScaleCommands, registerScaleTools } from "./scale.ts";
 import { registerServingCommands, registerServingTools } from "./serving.ts";
 import { registerWaitCommands, registerWaitTools } from "./wait.ts";
+import { registerVideoCommands, registerVideoTools } from "./video.ts";
 import { registerWebSearchTools } from "./web-search.ts";
 import { registerDeploymentsTools, type Qdiv0ToolDefinition } from "./tools.ts";
 import {
@@ -93,6 +94,7 @@ export default async function qdiv0ProviderExtension(
 		registerScaleCommands(commandPi, opts);
 		registerApiKeysCommands(commandPi, opts);
 		registerWaitCommands(commandPi, opts);
+		registerVideoCommands(commandPi, opts);
 	}
 
 	if (typeof pi.registerTool === "function") {
@@ -114,6 +116,7 @@ export default async function qdiv0ProviderExtension(
 		registerScaleTools(toolPi, opts);
 		registerApiKeysTools(toolPi, opts);
 		registerWaitTools(toolPi, opts);
+		registerVideoTools(toolPi, opts);
 		registerWebSearchTools(toolPi, { fetchImpl: deps.fetchImpl });
 	}
 

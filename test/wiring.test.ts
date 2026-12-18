@@ -9,13 +9,13 @@ import type { Qdiv0Provider } from "../src/provider.ts";
 const commands = [
 	"credits", "deployments", "gpus", "me", "accounts", "account-use", "models", "serving", "serving-create",
 	"balance", "pricing", "deployment", "usage", "create", "start", "stop", "delete", "update", "preview",
-	"scale", "keys", "key-create", "key-revoke", "wait", "model-filter",
+	"scale", "keys", "key-create", "key-revoke", "wait", "model-filter", "video",
 ];
 const tools = [
 	"qdiv0_deployments", "qdiv0_gpus", "qdiv0_me", "qdiv0_accounts", "qdiv0_models", "qdiv0_serving",
 	"qdiv0_serving_create", "qdiv0_balance", "qdiv0_pricing", "qdiv0_deployment", "qdiv0_usage", "qdiv0_create",
 	"qdiv0_start", "qdiv0_stop", "qdiv0_delete", "qdiv0_update", "qdiv0_preview", "qdiv0_scale", "qdiv0_keys",
-	"qdiv0_key_create", "qdiv0_key_revoke", "qdiv0_wait", "qdiv0_use_reset",
+	"qdiv0_key_create", "qdiv0_key_revoke", "qdiv0_wait", "qdiv0_use_reset", "qdiv0_video",
 ];
 const writeTools = [
 	"qdiv0_create", "qdiv0_start", "qdiv0_stop", "qdiv0_delete", "qdiv0_update", "qdiv0_scale",
