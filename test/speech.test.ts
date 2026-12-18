@@ -1,4 +1,4 @@
-import { after, afterEach, beforeEach, describe, it } from "node:test";
+import { after, afterEach, beforeEach, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,6 +16,7 @@ import {
 const fakeUserKey = "uk_dummy_speech_key_do_not_leak_111";
 const speechUrl = `${QDIV0_BASE_URL}/audio/speech`;
 const servingUrl = `${QDIV0_BASE_URL}/serving-endpoints`;
+const voicesUrl = `${QDIV0_BASE_URL}/audio/voices`;
 
 interface RecordedCall {
 	url: string;
@@ -124,11 +125,15 @@ describe("qdiv0_speech registration", () => {
 
 		const tool = makeTool();
 		assert.equal(tool.name, "qdiv0_speech");
-		assert.deepEqual(tool.parameters.required, ["model", "text"]);
+		assert.deepEqual(tool.parameters.required, ["model"]);
 		assert.ok(tool.parameters.properties.model);
 		assert.ok(tool.parameters.properties.text);
 		assert.ok(tool.parameters.properties.voice);
 		assert.ok(tool.parameters.properties.outputPath);
+		assert.equal(tool.parameters.properties.list_voices?.type, "boolean");
+		assert.equal(tool.parameters.properties.timeoutMs?.type, "integer");
+		assert.equal(tool.parameters.properties.timeoutMs?.minimum, 5000);
+		assert.equal(tool.parameters.properties.timeoutMs?.maximum, 1800000);
 		assert.equal((tool.parameters.properties.speed as { exclusiveMinimum?: number }).exclusiveMinimum, 0);
 		assert.equal(tool.parameters.additionalProperties, false);
 	});
@@ -190,7 +195,7 @@ describe("qdiv0 speech synthesis", () => {
 		const { fetchImpl, calls } = makeFetch(() => audioResponse(bytes));
 		const output = join(tempRoot, "voice.mp3");
 		const result = await qdiv0SpeechResult(
-			`duende-expressive "Hello there" --voice serena --language en --instructions "calm" --speed 1.2 --seed 7 --output "${output}"`,
+			`subscription:valendra/duende-expressive-1.7b-experimental "Hello there" --voice serena --language en --instructions "calm" --speed 1.2 --seed 7 --output "${output}"`,
 			fakeCtx(),
 			{ fetchImpl, readStoredCredential: noStoredCredential, accountId: () => "acct_1" },
 		);
@@ -203,7 +208,7 @@ describe("qdiv0 speech synthesis", () => {
 		assert.equal(calls[0]!.headers.get("x-account-id"), "acct_1");
 		assert.equal(calls[0]!.headers.get("content-type"), "application/json");
 		assert.deepEqual(JSON.parse(String(calls[0]!.body)), {
-			model: "duende-expressive",
+			model: "subscription:valendra/duende-expressive-1.7b-experimental",
 			input: "Hello there",
 			voice: "serena",
 			language: "en",
@@ -221,7 +226,7 @@ describe("qdiv0 speech synthesis", () => {
 
 	it("explains the personal key requirement on 401", async () => {
 		const { fetchImpl } = makeFetch(() => jsonResponse({ message: "no" }, 401));
-		const result = await qdiv0SpeechResult('duende-expressive "hi"', fakeCtx(), {
+		const result = await qdiv0SpeechResult('subscription:valendra/duende-expressive-1.7b-experimental "hi"', fakeCtx(), {
 			fetchImpl,
 			readStoredCredential: noStoredCredential,
 		});
@@ -232,7 +237,7 @@ describe("qdiv0 speech synthesis", () => {
 	it("reports an empty audio body as an error and never writes a file", async () => {
 		const output = join(tempRoot, "empty.mp3");
 		const { fetchImpl } = makeFetch(() => audioResponse(Buffer.alloc(0)));
-		const result = await qdiv0SpeechResult(`duende-expressive "hi" --output "${output}"`, fakeCtx(), {
+		const result = await qdiv0SpeechResult(`subscription:valendra/duende-expressive-1.7b-experimental "hi" --output "${output}"`, fakeCtx(), {
 			fetchImpl,
 			readStoredCredential: noStoredCredential,
 		});
@@ -287,7 +292,7 @@ describe("qdiv0 speech synthesis", () => {
 		const output = join(tempRoot, "tool.mp3");
 		const toolResult = await tool.execute(
 			"call-1",
-			{ model: "duende-expressive", text: "hello", voice: "serena", outputPath: output },
+			{ model: "subscription:valendra/duende-expressive-1.7b-experimental", text: "hello", voice: "serena", outputPath: output },
 			undefined,
 			undefined,
 			fakeCtx(),
@@ -304,8 +309,202 @@ describe("qdiv0 speech synthesis", () => {
 		);
 		const notes: string[] = [];
 		const commandCtx = { ...fakeCtx(), ui: { notify: (message: string) => notes.push(message) } };
-		await commands.get("qdiv0:speech")?.handler(`duende-expressive "hello" --output "${commandOutput}"`, commandCtx);
+		await commands.get("qdiv0:speech")?.handler(`subscription:valendra/duende-expressive-1.7b-experimental "hello" --output "${commandOutput}"`, commandCtx);
 		assert.match(notes[0]!, /cmd\.mp3/);
 		assert.equal(existsSync(commandOutput), true);
+	});
+});
+
+describe("qdiv0 speech model aliases, voices and timeouts", () => {
+	it("resolves a short model alias to the subscription endpoint before synthesis", async () => {
+		const bytes = Buffer.from("ALIAS_SPEECH");
+		const { fetchImpl, calls } = makeFetch((call) => {
+			if (call.url === servingUrl) return jsonResponse(catalogFixture);
+			if (call.url === speechUrl) return audioResponse(bytes);
+			throw new Error(`unexpected request ${call.method} ${call.url}`);
+		});
+		const output = join(tempRoot, "alias.mp3");
+		const result = await qdiv0SpeechResult(
+			`duende-expressive-1.7b-experimental "hello" --output "${output}"`,
+			fakeCtx(),
+			{ fetchImpl, readStoredCredential: noStoredCredential },
+		);
+		assert.equal(result.level, "info");
+		assert.equal(calls.length, 2);
+		assert.equal(calls[0]!.url, servingUrl);
+		assert.equal(calls[0]!.method, "GET");
+		assert.equal(calls[1]!.url, speechUrl);
+		assert.deepEqual(JSON.parse(String(calls[1]!.body)), {
+			model: "subscription:valendra/duende-expressive-1.7b-experimental",
+			input: "hello",
+			response_format: "mp3",
+		});
+		assert.match(result.text, /subscription:valendra\/duende-expressive-1\.7b-experimental/);
+		assert.deepEqual(readFileSync(output), bytes);
+	});
+
+	it("fails with candidate names on an ambiguous alias before any paid request", async () => {
+		const ambiguous = {
+			endpoints: [
+				{ name: "subscription:valendra/duende-expressive-1.7b-experimental", endpoint_type: "subscription", workload_kind: "audio-generation" },
+				{ name: "subscription:other/duende-expressive-1.7b-experimental", endpoint_type: "subscription", workload_kind: "audio-generation" },
+			],
+		};
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse(ambiguous));
+		const output = join(tempRoot, "ambiguous.mp3");
+		const result = await qdiv0SpeechResult(
+			`duende-expressive-1.7b-experimental "hi" --output "${output}"`,
+			fakeCtx(),
+			{ fetchImpl, readStoredCredential: noStoredCredential },
+		);
+		assert.equal(result.level, "warning");
+		assert.match(result.text, /several serving endpoints|ambiguous/i);
+		assert.ok(result.text.includes("subscription:valendra/duende-expressive-1.7b-experimental"));
+		assert.ok(result.text.includes("subscription:other/duende-expressive-1.7b-experimental"));
+		assert.match(result.text, /Nothing was sent/);
+		assert.equal(calls.length, 1);
+		assert.equal(calls[0]!.url, servingUrl);
+		assert.equal(existsSync(output), false);
+	});
+
+	it("fails with candidate names when no endpoint matches the alias", async () => {
+		const { fetchImpl, calls } = makeFetch(() => jsonResponse(catalogFixture));
+		const result = await qdiv0SpeechResult('nope-voice-model "hi"', fakeCtx(), {
+			fetchImpl,
+			readStoredCredential: noStoredCredential,
+		});
+		assert.equal(result.level, "warning");
+		assert.match(result.text, /nope-voice-model/);
+		assert.ok(result.text.includes("subscription:valendra/duende-expressive-1.7b-experimental"), result.text);
+		assert.match(result.text, /Nothing was sent/);
+		assert.equal(calls.length, 1);
+		assert.equal(calls[0]!.url, servingUrl);
+	});
+
+	it("lists voices and languages through the tool without generating audio", async () => {
+		const { fetchImpl, calls } = makeFetch((call) => {
+			if (call.url === servingUrl) return jsonResponse(catalogFixture);
+			if (call.url.startsWith(voicesUrl)) {
+				return jsonResponse({
+					voices: [
+						{ name: "serena", languages: ["en", "es"] },
+						{ id: "dora", language: "es" },
+					],
+				});
+			}
+			throw new Error(`unexpected request ${call.method} ${call.url}`);
+		});
+		const tool = makeTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		const out = await tool.execute(
+			"voices_1",
+			{ model: "duende-expressive-1.7b-experimental", list_voices: true },
+			undefined,
+			undefined,
+			fakeCtx(),
+		);
+		const text = out.content[0]!.text;
+		assert.match(text, /serena/);
+		assert.match(text, /en/);
+		assert.match(text, /es/);
+		assert.match(text, /dora/);
+		assert.equal(calls.length, 2);
+		assert.equal(calls[0]!.url, servingUrl);
+		const voicesCall = calls[1]!;
+		assert.equal(voicesCall.method, "GET");
+		assert.equal(voicesCall.url.startsWith(`${voicesUrl}?model=`), true);
+		assert.equal(new URL(voicesCall.url).searchParams.get("model"), "subscription:valendra/duende-expressive-1.7b-experimental");
+		assert.equal(voicesCall.headers.get("authorization"), `Bearer ${fakeUserKey}`);
+		assert.equal(calls.some((call) => call.url === speechUrl), false, "listing voices must not generate audio");
+	});
+
+	it("lists voices through /qdiv0:speech --voices <model> with an alternate payload shape", async () => {
+		const { fetchImpl, calls } = makeFetch((call) => {
+			if (call.url === servingUrl) return jsonResponse(catalogFixture);
+			if (call.url.startsWith(voicesUrl)) {
+				return jsonResponse({ data: [{ voice: "dora", language: "es" }] });
+			}
+			throw new Error(`unexpected request ${call.method} ${call.url}`);
+		});
+		const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
+		registerSpeechCommands(
+			{ registerCommand: (name, options) => void commands.set(name, options as never) },
+			{ fetchImpl, readStoredCredential: noStoredCredential },
+		);
+		const notes: Array<{ message: string; type?: string }> = [];
+		const commandCtx = { ...fakeCtx(), ui: { notify: (message: string, type?: string) => notes.push({ message, type }) } };
+		await commands.get("qdiv0:speech")?.handler("--voices duende-expressive-1.7b-experimental --timeout-ms 9000", commandCtx);
+		assert.equal(notes.length, 1);
+		assert.equal(notes[0]!.type, "info");
+		assert.match(notes[0]!.message, /dora/);
+		assert.match(notes[0]!.message, /es/);
+		assert.equal(calls.length, 2);
+		assert.equal(calls.some((call) => call.url === speechUrl), false);
+	});
+
+	it("validates timeoutMs before any request", async () => {
+		const { fetchImpl, calls } = makeFetch(() => audioResponse());
+		const tool = makeTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		const out = await tool.execute(
+			"bad_timeout",
+			{ model: "subscription:valendra/duende-expressive-1.7b-experimental", text: "hi", timeoutMs: "fast" },
+			undefined,
+			undefined,
+			fakeCtx(),
+		);
+		assert.match(out.content[0]!.text, /timeoutMs/);
+		assert.match(out.content[0]!.text, /Nothing was sent/);
+		assert.equal(calls.length, 0);
+
+		for (const args of [
+			'subscription:valendra/duende-expressive-1.7b-experimental "hi" --timeout-ms abc',
+			'subscription:valendra/duende-expressive-1.7b-experimental "hi" --timeout-ms -5',
+			"--voices",
+		]) {
+			const commandResult = await qdiv0SpeechResult(args, fakeCtx(), {
+				fetchImpl,
+				readStoredCredential: noStoredCredential,
+			});
+			assert.equal(commandResult.level, "warning", args);
+			assert.match(commandResult.text, /Usage: \/qdiv0:speech/, args);
+			assert.equal(calls.length, 0, args);
+		}
+	});
+
+	it("clamps timeoutMs and names the elapsed time when speech times out", async () => {
+		const cases: Array<{ flag: string; expected: number }> = [
+			{ flag: "", expected: 120000 },
+			{ flag: " --timeout-ms 1", expected: 5000 },
+			{ flag: " --timeout-ms 9999999", expected: 1800000 },
+		];
+		for (const entry of cases) {
+			mock.timers.enable({ apis: ["setTimeout"] });
+			try {
+				let calledResolve: (() => void) | undefined;
+				const called = new Promise<void>((resolve) => {
+					calledResolve = resolve;
+				});
+				const hangingFetch = ((_input: unknown, init?: RequestInit) =>
+					new Promise<Response>((_resolve, reject) => {
+						calledResolve?.();
+						init?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+					})) as typeof fetch;
+				const output = join(tempRoot, "timeout.mp3");
+				const pending = qdiv0SpeechResult(
+					`subscription:valendra/duende-expressive-1.7b-experimental "hi" --output "${output}"${entry.flag}`,
+					fakeCtx(),
+					{ fetchImpl: hangingFetch, readStoredCredential: noStoredCredential },
+				);
+				await called;
+				await new Promise<void>((resolve) => setImmediate(resolve));
+				mock.timers.tick(entry.expected);
+				await new Promise<void>((resolve) => setImmediate(resolve));
+				const result = await pending;
+				assert.equal(result.level, "error", entry.flag);
+				assert.match(result.text, new RegExp(`timed out after ${entry.expected} ms`), entry.flag);
+				assert.equal(existsSync(output), false);
+			} finally {
+				mock.timers.reset();
+			}
+		}
 	});
 });

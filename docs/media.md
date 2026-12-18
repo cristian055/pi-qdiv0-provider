@@ -13,6 +13,15 @@ QDivZero serves media models (image generation, video, speech synthesis and audi
 
 All three tools need a personal `uk_` key (same resolution as the other personal-key commands: `QDIV0_USER_API_KEY`, the key stored by `/login qdiv0`, then the account key) and send the active account as `X-Account-Id` (select it with `/qdiv0:account-use`). Validation failures return a warning that says `Nothing was sent.` and make no request. Failed requests return an error and never claim success.
 
+## Model aliases
+
+Media serving names are long (`subscription:valendra/duende-expressive-1.7b-experimental`, `subscription:minimax/h3-lite`, `subscription:openai/whisper-large-v3`). `qdiv0_video`, `qdiv0_speech` and `qdiv0_transcribe` accept a short alias instead:
+
+- A name containing `:` (for example `subscription:minimax/h3-lite` or `public:h3-lite`) is used exactly as given, with no catalog lookup.
+- A name that matches a serving endpoint exactly is used as-is.
+- Otherwise the tool calls `GET /v1/serving-endpoints`, matches by model/family suffix (for example `h3-lite` or `duende-expressive-1.7b-experimental`) and prefers, in order: the `subscription:` endpoint (billed against AI credits), then an unprefixed deployment, then a `public:` endpoint (euro balance), then `unlimited:`.
+- An ambiguous alias or an alias with no match fails before any paid request and lists the candidate serving names, followed by `Nothing was sent.`
+
 ## `public:` and `subscription:` billing lanes
 
 The serving name and `endpoint_type` say which balance pays:
@@ -70,7 +79,7 @@ Tool call:
 
 | Tool field | Command flag | Default | Meaning |
 | --- | --- | --- | --- |
-| `model` | first positional | required | Speech serving endpoint name, for example `duende-expressive-1.7b-experimental` or `subscription:valendra/duende-expressive-1.7b-experimental`. |
+| `model` | first positional | required | Speech serving endpoint name or short alias, for example `duende-expressive-1.7b-experimental` or `subscription:valendra/duende-expressive-1.7b-experimental`. |
 | `text` | remaining positionals (quote it) | required | Text to synthesize; sent as the API `input` field. |
 | `voice` | `--voice` | unset | Voice name for the model. |
 | `language` | `--language` | unset | Language code such as `en` or `es`. |
@@ -79,8 +88,28 @@ Tool call:
 | `speed` | `--speed` | unset | Positive number. |
 | `seed` | `--seed` | unset | Integer seed. |
 | `outputPath` | `--output` | temp folder | Saved audio file. Relative paths resolve against the working directory. When omitted, the file is saved under `<temp dir>/qdiv0-speech/<model>.<ext>`. |
+| `list_voices` | `--voices <model>` | `false` | Lists the model's voices without generating audio: calls `GET /v1/audio/voices?model=<resolved name>` and reports each voice and its languages. `text` is not required. |
+| `timeoutMs` | `--timeout-ms` | `120000` | Request timeout in milliseconds, an integer clamped to 5000–1800000. The timeout error names the elapsed time. |
 
 The saved extension follows the response `Content-Type` when the API reports one (`audio/mpeg` → `.mp3`), otherwise the requested format.
+
+List the voices of a speech model without generating audio:
+
+```text
+/qdiv0:speech --voices duende-expressive-1.7b-experimental
+```
+
+Tool call:
+
+```json
+{ "model": "duende-expressive-1.7b-experimental", "list_voices": true }
+```
+
+The tool resolves the alias, calls `GET /v1/audio/voices?model=<resolved name>` and reports each voice with its languages (for example `- serena · languages: en, es`).
+
+### Pronunciation tip
+
+Speech models can mispronounce plugin and package names: `pi-qdiv0-provider` was heard as "PD Video Provider". Write the narration with a natural phrase or phonetic spelling instead (for example "pi q-div-zero provider" or "the qdiv0 provider"), and keep the literal command in the end card or on-screen text. This keeps the spoken line clear without changing the command the viewer must run.
 
 ## Transcription (`qdiv0_transcribe` / `/qdiv0:transcribe`)
 
@@ -98,16 +127,17 @@ Tool call:
 
 | Tool field | Command flag | Default | Meaning |
 | --- | --- | --- | --- |
-| `model` | first positional | required | Transcription serving endpoint name, for example `whisper-large-v3` or `subscription:openai/whisper-large-v3`. |
+| `model` | first positional | required | Transcription serving endpoint name or short alias, for example `whisper-large-v3` or `subscription:openai/whisper-large-v3`. |
 | `file` | second positional | required | Local audio file path. It must exist, be a file and be readable; all checks run before any request. |
 | `language` | `--language` | unset | Source language code. |
 | `response_format` | `--format` | API default (`json`) | `json`, `verbose_json` or `diarized_json`. |
 | `timestamp_granularities` | `--timestamps word\|segment` (repeatable) | unset | Word or segment timestamps; requires `response_format: verbose_json`. |
 | `outputPath` | `--output` | unset | Optional file where the transcript text is saved. |
+| `timeoutMs` | `--timeout-ms` | `120000` | Request timeout in milliseconds, an integer clamped to 5000–1800000. The timeout error names the elapsed time. |
 
 ## Related documentation
 
-- [video.md](video.md) — `qdiv0_video` and `/qdiv0:video`.
+- [video.md](video.md) — `qdiv0_video` and `/qdiv0:video`, including audio mixing and the video with a voice-over recipe.
 - [deployments.md](deployments.md) — serving endpoints and deployments.
 - [credits-and-account.md](credits-and-account.md) — personal `uk_` keys, accounts and `X-Account-Id`.
 - [README.md](../README.md) — installation, commands and configuration.

@@ -9,19 +9,22 @@ import {
 	type Qdiv0KeyContext,
 } from "./http.ts";
 import { mediaBillingHint } from "./media-catalog.ts";
+import { resolveMediaModelAlias } from "./model-alias.ts";
 import { readQdiv0StoredCredential, type StoredCredentialReader } from "./provider.ts";
 import type { Qdiv0ToolResult } from "./tools.ts";
 
 const TRANSCRIPTIONS_PATH = "/audio/transcriptions";
 const NOUN = "audio transcriptions";
-const TRANSCRIBE_TIMEOUT_MS = 120_000;
+export const DEFAULT_TRANSCRIBE_TIMEOUT_MS = 120_000;
+export const MIN_TRANSCRIBE_TIMEOUT_MS = 5_000;
+export const MAX_TRANSCRIBE_TIMEOUT_MS = 1_800_000;
 const MAX_ERROR_MESSAGE_CHARS = 200;
 
 export const TRANSCRIBE_FORMATS = ["json", "verbose_json", "diarized_json"] as const;
 export const TRANSCRIPTION_TIMESTAMP_GRANULARITIES = ["word", "segment"] as const;
 
 export const TRANSCRIBE_USAGE =
-	"Usage: /qdiv0:transcribe <model> <file> [--language <lang>] [--format json|verbose_json|diarized_json] [--timestamps word|segment]... [--output <path>]";
+	"Usage: /qdiv0:transcribe <model> <file> [--language <lang>] [--format json|verbose_json|diarized_json] [--timestamps word|segment]... [--output <path>] [--timeout-ms <ms>]";
 
 export interface Qdiv0TranscribeResultText {
 	text: string;
@@ -73,6 +76,7 @@ export interface Qdiv0TranscribeParams {
 	response_format?: unknown;
 	timestamp_granularities?: unknown;
 	outputPath?: unknown;
+	timeoutMs?: unknown;
 }
 
 interface PreparedTranscribeRequest {
@@ -83,6 +87,7 @@ interface PreparedTranscribeRequest {
 	responseFormat?: string;
 	timestampGranularities: string[];
 	outputPath?: string;
+	timeoutMs: number;
 }
 
 type PrepareResult =
@@ -151,6 +156,15 @@ async function prepareTranscribeRequest(
 	const file = optionalString(params.file);
 	if (!model || !file) return { ok: false, result: warn(`${TRANSCRIBE_USAGE} Nothing was sent.`) };
 
+	let timeoutMs: number = DEFAULT_TRANSCRIBE_TIMEOUT_MS;
+	if (params.timeoutMs !== undefined && params.timeoutMs !== null) {
+		const value = params.timeoutMs;
+		if (typeof value !== "number" || !Number.isFinite(value)) {
+			return invalid(`Invalid timeoutMs ${String(value)}. timeoutMs must be a number of milliseconds.`);
+		}
+		timeoutMs = Math.min(MAX_TRANSCRIBE_TIMEOUT_MS, Math.max(MIN_TRANSCRIBE_TIMEOUT_MS, Math.trunc(value)));
+	}
+
 	const audioPath = resolve(baseDirectory(ctx, options), file);
 	const fs = transcribeFs(options);
 	let fileStat: Qdiv0TranscribeStatLike;
@@ -214,6 +228,7 @@ async function prepareTranscribeRequest(
 			responseFormat,
 			timestampGranularities: granularities ?? [],
 			outputPath,
+			timeoutMs,
 		},
 	};
 }
@@ -232,7 +247,13 @@ function parseCommandArgs(args: string): { params?: Qdiv0TranscribeParams; error
 	for (let i = 0; i < tokens.length; i++) {
 		const token = tokens[i] ?? "";
 		if (token.startsWith("--")) {
-			if (token !== "--language" && token !== "--format" && token !== "--timestamps" && token !== "--output") {
+			if (
+				token !== "--language" &&
+				token !== "--format" &&
+				token !== "--timestamps" &&
+				token !== "--output" &&
+				token !== "--timeout-ms"
+			) {
 				return { error: `${TRANSCRIBE_USAGE} Nothing was sent.` };
 			}
 			const value = tokens[++i];
@@ -240,7 +261,10 @@ function parseCommandArgs(args: string): { params?: Qdiv0TranscribeParams; error
 			if (token === "--language") params.language = value;
 			else if (token === "--format") params.response_format = value;
 			else if (token === "--timestamps") granularities.push(value);
-			else params.outputPath = value;
+			else if (token === "--timeout-ms") {
+				if (!/^\d+$/.test(value)) return { error: `${TRANSCRIBE_USAGE} Nothing was sent.` };
+				params.timeoutMs = Number(value);
+			} else params.outputPath = value;
 			continue;
 		}
 		positionals.push(token);
@@ -327,9 +351,20 @@ async function runTranscribe(
 	if (!apiKey) return warn(MISSING_KEY_MESSAGE);
 	const accountId = options.accountId?.();
 
+	const resolved = await resolveMediaModelAlias({
+		model: prepared.model,
+		mediaKind: "transcription",
+		apiKey,
+		accountId,
+		fetchImpl: options.fetchImpl,
+		signal,
+	});
+	if (!resolved.ok) return warn(`${resolved.error} Nothing was sent.`);
+	prepared.model = resolved.model;
+
 	const fetchFn = options.fetchImpl ?? globalThis.fetch;
 	const controller = new AbortController();
-	const timer = setTimeout(() => controller.abort(), TRANSCRIBE_TIMEOUT_MS);
+	const timer = setTimeout(() => controller.abort(), prepared.timeoutMs);
 	const onOuterAbort = () => controller.abort();
 	signal?.addEventListener("abort", onOuterAbort, { once: true });
 	let payload: unknown;
@@ -362,7 +397,7 @@ async function runTranscribe(
 		if (signal?.aborted) return warn("qdiv0 transcription request was cancelled.");
 		if (controller.signal.aborted) {
 			return fail(
-				`Transcription failed: the request timed out after ${Math.round(TRANSCRIBE_TIMEOUT_MS / 1000)}s.`,
+				`Transcription failed: the request timed out after ${prepared.timeoutMs} ms (${Math.round(prepared.timeoutMs / 1000)}s).`,
 			);
 		}
 		return fail(`Transcription failed: ${errorText(error)}.`);
@@ -432,6 +467,8 @@ export interface Qdiv0TranscribeToolProperty {
 	type: string;
 	description: string;
 	items?: { type: string };
+	minimum?: number;
+	maximum?: number;
 }
 
 export interface Qdiv0TranscribeToolDefinition {
@@ -456,7 +493,7 @@ export interface Qdiv0TranscribeToolDefinition {
 }
 
 const TRANSCRIBE_TOOL_DESCRIPTION =
-	"Transcribe a local audio file to text through QDivZero's audio transcriptions API. Pass model (a transcription serving name such as whisper-large-v3 or subscription:openai/whisper-large-v3; list yours with /qdiv0:serving or qdiv0_serving) and file (a local audio path): the tool posts multipart/form-data to POST /v1/audio/transcriptions, returns the transcript text and optionally saves it to outputPath. Optional confirmed API fields: language, response_format (json default, verbose_json or diarized_json) and timestamp_granularities (word or segment, requires verbose_json). Validation failures warn and send nothing. Needs a personal uk_ key and sends the active account as X-Account-Id. A failed request never claims success; a balance or credits failure names the working billing variant when the serving catalog reports one.";
+	"Transcribe a local audio file to text through QDivZero's audio transcriptions API. Pass model (a transcription serving name such as subscription:openai/whisper-large-v3 or a short alias like whisper-large-v3; list yours with /qdiv0:serving or qdiv0_serving) and file (a local audio path): the tool posts multipart/form-data to POST /v1/audio/transcriptions, returns the transcript text and optionally saves it to outputPath. Short aliases resolve through GET /v1/serving-endpoints and prefer the subscription: endpoint (AI credits), then an unprefixed name, then public:. Optional confirmed API fields: language, response_format (json default, verbose_json or diarized_json), timestamp_granularities (word or segment, requires verbose_json) and timeoutMs (default 120000, clamped 5000-1800000; the timeout error names the elapsed time). Validation failures warn and send nothing. Needs a personal uk_ key and sends the active account as X-Account-Id. A failed request never claims success; a balance or credits failure names the working billing variant when the serving catalog reports one.";
 
 const TRANSCRIBE_PROMPT_SNIPPET =
 	"Transcribe a local audio file with qdiv0_transcribe: pass a whisper serving model and file; it returns the transcript and optionally saves it";
@@ -466,6 +503,8 @@ const TRANSCRIBE_PROMPT_GUIDELINES = [
 	"qdiv0_transcribe needs model (a transcription serving name from /qdiv0:serving, for example whisper-large-v3) and file (a local audio path that exists and is readable).",
 	"qdiv0_transcribe optional fields follow the confirmed API: language, response_format (json default, verbose_json or diarized_json), timestamp_granularities (word or segment, only with verbose_json) and outputPath; validation failures warn and send nothing.",
 	"qdiv0_transcribe prints the transcript and saves it to outputPath when given; never claim success on a failed request.",
+	"qdiv0_transcribe accepts a short serving alias and resolves it through the serving catalog, preferring the subscription: endpoint (AI credits), then an unprefixed name, then public:.",
+	"qdiv0_transcribe timeoutMs (default 120000, clamped 5000-1800000) bounds the request and the timeout error names the elapsed time.",
 	"When qdiv0_transcribe fails for balance or credits, report the error and the suggested billing variant.",
 ];
 
@@ -492,6 +531,13 @@ const TRANSCRIBE_PARAMETERS = {
 			type: "string",
 			description:
 				"Optional file path where the transcript text is saved. Relative paths resolve against the current working directory.",
+		},
+		timeoutMs: {
+			type: "integer",
+			minimum: MIN_TRANSCRIBE_TIMEOUT_MS,
+			maximum: MAX_TRANSCRIBE_TIMEOUT_MS,
+			description:
+				"Optional request timeout in milliseconds (default 120000, clamped 5000-1800000). On timeout the error names the elapsed time.",
 		},
 	},
 	required: ["model", "file"],

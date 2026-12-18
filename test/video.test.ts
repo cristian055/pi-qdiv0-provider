@@ -1,16 +1,22 @@
 import { after, afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { QDIV0_BASE_URL } from "../src/catalog.ts";
 import { MISSING_KEY_MESSAGE } from "../src/http.ts";
 import { QDIV0_API_KEY_ENV, QDIV0_USER_API_KEY_ENV } from "../src/provider.ts";
 import { registerVideoCommands, registerVideoTools } from "../src/video.ts";
-import type { Qdiv0VideoOptions, Qdiv0VideoToolDefinition } from "../src/video.ts";
+import type {
+	Qdiv0CommandResult,
+	Qdiv0CommandRunner,
+	Qdiv0VideoOptions,
+	Qdiv0VideoToolDefinition,
+} from "../src/video.ts";
 
 const fakeUserKey = "uk_dummy_video_key_do_not_leak_111";
 const jobsUrl = `${QDIV0_BASE_URL}/video-jobs`;
+const servingUrl = `${QDIV0_BASE_URL}/serving-endpoints`;
 const missingReferenceMessage = /Nothing was sent/;
 
 interface RecordedCall {
@@ -25,7 +31,27 @@ interface RecordedCall {
 	contentType: string | null;
 }
 
-function makeFetch(respond: (call: RecordedCall) => Response | Promise<Response>): {
+const defaultVideoCatalog = {
+	endpoints: [
+		{
+			name: "h3-release-video",
+			state: "running",
+			enabled: true,
+			workload_kind: "video-generation",
+			model_ids: ["h3-release-video"],
+		},
+	],
+};
+
+interface MakeFetchOptions {
+	servingCatalog?: unknown | "pass";
+	recordCatalog?: boolean;
+}
+
+function makeFetch(
+	respond: (call: RecordedCall) => Response | Promise<Response>,
+	options: MakeFetchOptions = {},
+): {
 	fetchImpl: typeof fetch;
 	calls: RecordedCall[];
 } {
@@ -44,6 +70,10 @@ function makeFetch(respond: (call: RecordedCall) => Response | Promise<Response>
 			idempotencyKey: headers.get("idempotency-key"),
 			contentType: headers.get("content-type"),
 		};
+		if (call.url === servingUrl && options.servingCatalog !== "pass") {
+			if (options.recordCatalog) calls.push(call);
+			return jsonResponse(options.servingCatalog ?? defaultVideoCatalog);
+		}
 		calls.push(call);
 		return respond(call);
 	}) as typeof fetch;
@@ -173,6 +203,11 @@ describe("qdiv0_video registration metadata", () => {
 		assert.equal(properties.timeoutMs?.maximum, 1800000);
 		assert.equal(properties.jobId?.type, "string");
 		assert.equal(properties.action?.type, "string");
+		assert.equal(properties.audio?.type, "string");
+		assert.equal(properties.audioMode?.type, "string");
+		assert.equal(properties.videoAudioVolume?.type, "number");
+		assert.equal(properties.videoAudioVolume?.minimum, 0);
+		assert.equal(properties.videoAudioVolume?.maximum, 1);
 	});
 
 	it("registers the /qdiv0:video command once", () => {
@@ -1104,5 +1139,556 @@ describe("qdiv0:video command", () => {
 		assert.equal(calls[0]!.url, `${jobsUrl}/vj_9/cancel`);
 		assert.equal(notifications[0]!.type, "info");
 		assert.match(notifications[0]!.message, /status=cancelled/);
+	});
+});
+
+function makeAudioJobFetch(mp4: Buffer, jobId: string) {
+	return makeFetch((call) => {
+		if (call.method === "POST" && call.url === jobsUrl) {
+			return jsonResponse({ ...queuedJob, id: jobId }, 202);
+		}
+		if (call.url === `${jobsUrl}/${jobId}`) {
+			return jsonResponse({ ...queuedJob, id: jobId, status: "succeeded" });
+		}
+		if (call.url === `${jobsUrl}/${jobId}/content`) {
+			return jsonResponse({ url: `${jobsUrl}/${jobId}/content/file` });
+		}
+		if (call.url === `${jobsUrl}/${jobId}/content/file`) {
+			return new Response(new Uint8Array(mp4), { status: 200 });
+		}
+		throw new Error(`unexpected request ${call.method} ${call.url}`);
+	});
+}
+
+function makeFfmpegRunner(
+	respond: (command: string, args: string[]) => Qdiv0CommandResult | Promise<Qdiv0CommandResult>,
+): { ffmpegRunner: Qdiv0CommandRunner; calls: Array<{ command: string; args: string[] }> } {
+	const calls: Array<{ command: string; args: string[] }> = [];
+	const ffmpegRunner: Qdiv0CommandRunner = async (command, args) => {
+		calls.push({ command, args });
+		return respond(command, args);
+	};
+	return { ffmpegRunner, calls };
+}
+
+const ffmpegSuccessStderr =
+	"Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'vj.mp4':\n  Duration: 00:00:15.08, start: 0.000000, bitrate: 1000 kb/s\n" +
+	"Input #1, mp3, from 'voice.mp3':\n  Duration: 00:00:15.04, start: 0.000000, bitrate: 128 kb/s\n" +
+	"size=       0kB time=00:00:15.04 bitrate=   0.1kbits/s speed= 120x\n";
+
+function successRunner(writeBytes = "COMBINED_MP4"): {
+	ffmpegRunner: Qdiv0CommandRunner;
+	calls: Array<{ command: string; args: string[] }>;
+} {
+	return makeFfmpegRunner((_command, args) => {
+		const outPath = args[args.length - 1]!;
+		writeFileSync(outPath, Buffer.from(writeBytes));
+		return { ok: true, code: 0, stderr: ffmpegSuccessStderr };
+	});
+}
+
+describe("qdiv0_video audio mixing", () => {
+	it("mixes the voice into the default temp video and reports path, size and duration", async () => {
+		const mp4 = Buffer.from("NATIVE_MP4");
+		const voice = join(tempRoot, "mix-voice.mp3");
+		writeFileSync(voice, Buffer.from("VOICE_BYTES"));
+		const { fetchImpl, calls } = makeAudioJobFetch(mp4, "vj_mix");
+		const { ffmpegRunner, calls: ffmpegCalls } = successRunner("MIXED_MP4");
+		const tool = makeVideoTool({
+			fetchImpl,
+			ffmpegRunner,
+			readStoredCredential: noStoredCredential,
+			tempDir: tempRoot,
+			sleep: async () => {},
+		});
+		const out = await tool.execute(
+			"audio_mix",
+			{ model: "h3-release-video", prompt: "a cat", audio: voice },
+			undefined,
+			undefined,
+			toolCtx as never,
+		);
+		const text = out.content[0]?.text ?? "";
+		const expectedFinal = join(tempRoot, "qdiv0-video", "vj_mix-with-audio.mp4");
+		const expectedRaw = join(tempRoot, "qdiv0-video", "vj_mix.mp4");
+		assert.ok(existsSync(expectedFinal), text);
+		assert.equal(readFileSync(expectedFinal, "utf8"), "MIXED_MP4");
+		assert.equal(existsSync(expectedRaw), false, "the raw video must be cleaned up after combining");
+		assert.ok(text.includes(expectedFinal), text);
+		assert.match(text, /duration 15\.04s/);
+		assert.match(text, new RegExp(`${Buffer.byteLength("MIXED_MP4")} bytes`));
+		assert.match(text, /mixed with voice at 1\.0 and video audio at 0\.35/);
+		assert.equal(calls.filter((call) => call.method === "POST").length, 1);
+		assert.equal(ffmpegCalls.length, 1);
+		const { command, args } = ffmpegCalls[0]!;
+		assert.equal(command, "ffmpeg");
+		const joined = args.join(" ");
+		assert.ok(args.includes("-i"), "ffmpeg gets input files");
+		assert.ok(args.includes(expectedRaw), "ffmpeg reads the downloaded raw video");
+		assert.ok(args.includes(voice), "ffmpeg reads the voice audio");
+		assert.match(joined, /volume=0\.35/);
+		assert.match(joined, /volume=1(\.0)?/);
+		assert.match(joined, /amix/);
+		assert.match(joined, /-c:v copy/);
+		assert.match(joined, /-c:a aac/);
+		assert.match(joined, /-b:a 192k/);
+		assert.match(joined, /-ar 48000/);
+		assert.match(joined, /-ac 2/);
+		assert.match(joined, /-shortest/);
+		assert.notEqual(args[args.length - 1], expectedFinal, "ffmpeg writes a partial file first");
+		assert.equal(args[args.length - 1]!.endsWith(".mp4"), true);
+		const files = existsSync(join(tempRoot, "qdiv0-video")) ? readdirSync(join(tempRoot, "qdiv0-video")) : [];
+		assert.equal(files.some((name) => name.includes("partial")), false, "no partial file may remain");
+	});
+
+	it("mixes at a custom volume to outputPath when given", async () => {
+		const mp4 = Buffer.from("NATIVE_MP4");
+		const voice = join(tempRoot, "custom-voice.wav");
+		writeFileSync(voice, Buffer.from("WAV_BYTES"));
+		const { fetchImpl } = makeAudioJobFetch(mp4, "vj_custom");
+		const { ffmpegRunner, calls: ffmpegCalls } = successRunner("CUSTOM_MP4");
+		const tool = makeVideoTool({
+			fetchImpl,
+			ffmpegRunner,
+			readStoredCredential: noStoredCredential,
+			tempDir: tempRoot,
+			sleep: async () => {},
+		});
+		const outputPath = join(tempRoot, "audio-out", "combined.mp4");
+		const out = await tool.execute(
+			"audio_custom_volume",
+			{ model: "h3-release-video", prompt: "a cat", audio: voice, videoAudioVolume: 0.5, outputPath },
+			undefined,
+			undefined,
+			toolCtx as never,
+		);
+		const text = out.content[0]?.text ?? "";
+		assert.ok(existsSync(outputPath), text);
+		assert.equal(readFileSync(outputPath, "utf8"), "CUSTOM_MP4");
+		assert.ok(text.includes(outputPath));
+		assert.match(text, /duration 15\.04s/);
+		assert.match(text, /video audio at 0\.5/);
+		assert.equal(ffmpegCalls.length, 1);
+		const args = ffmpegCalls[0]!.args;
+		assert.match(args.join(" "), /volume=0\.5/);
+		const dirFiles = readdirSync(join(tempRoot, "audio-out"));
+		assert.deepEqual(dirFiles, ["combined.mp4"], "raw and partial files must be cleaned up");
+	});
+
+	it("replaces the native video audio when audioMode is replace", async () => {
+		const mp4 = Buffer.from("NATIVE_MP4");
+		const voice = join(tempRoot, "replace-voice.m4a");
+		writeFileSync(voice, Buffer.from("M4A_BYTES"));
+		const { fetchImpl } = makeAudioJobFetch(mp4, "vj_replace");
+		const { ffmpegRunner, calls: ffmpegCalls } = successRunner("REPLACED_MP4");
+		const tool = makeVideoTool({
+			fetchImpl,
+			ffmpegRunner,
+			readStoredCredential: noStoredCredential,
+			tempDir: tempRoot,
+			sleep: async () => {},
+		});
+		const outputPath = join(tempRoot, "replace-out.mp4");
+		const out = await tool.execute(
+			"audio_replace",
+			{ model: "h3-release-video", prompt: "a cat", audio: voice, audioMode: "replace", outputPath },
+			undefined,
+			undefined,
+			toolCtx as never,
+		);
+		const text = out.content[0]?.text ?? "";
+		assert.ok(existsSync(outputPath), text);
+		assert.match(text, /replaced with voice/);
+		assert.equal(ffmpegCalls.length, 1);
+		const joined = ffmpegCalls[0]!.args.join(" ");
+		assert.ok(!/amix|volume=/.test(joined), "replace must not mix the native audio");
+		assert.match(joined, /-map 0:v:0/);
+		assert.match(joined, /-map 1:a:0/);
+		assert.match(joined, /-c:v copy/);
+		assert.match(joined, /-shortest/);
+	});
+
+	it("validates the audio options before any request or ffmpeg call", async () => {
+		const voice = join(tempRoot, "valid.mp3");
+		writeFileSync(voice, Buffer.from("VOICE"));
+		const cases: Array<{ name: string; params: Record<string, unknown>; pattern: RegExp; fsOps?: Qdiv0VideoOptions["fsOps"] }> = [
+			{
+				name: "missing audio",
+				params: { audio: join(tempRoot, "nope.mp3") },
+				pattern: /Audio file not found/,
+			},
+			{
+				name: "audio is a directory",
+				params: { audio: tempRoot },
+				pattern: /Audio path is not a file/,
+			},
+			{
+				name: "unsupported extension",
+				params: { audio: join(tempRoot, "notes.txt") },
+				pattern: /Unsupported audio format/,
+			},
+			{
+				name: "unreadable audio",
+				params: { audio: voice },
+				pattern: /Audio file is not readable/,
+				fsOps: {
+					readFile: async () => {
+						throw new Error("EACCES: permission denied");
+					},
+				},
+			},
+			{
+				name: "invalid audioMode",
+				params: { audio: voice, audioMode: "fade" },
+				pattern: /audioMode must be mix or replace/,
+			},
+			{
+				name: "volume below range",
+				params: { audio: voice, videoAudioVolume: -0.1 },
+				pattern: /videoAudioVolume must be a number from 0 to 1/,
+			},
+			{
+				name: "volume above range",
+				params: { audio: voice, videoAudioVolume: 1.5 },
+				pattern: /videoAudioVolume must be a number from 0 to 1/,
+			},
+			{
+				name: "volume not a number",
+				params: { audio: voice, videoAudioVolume: "loud" },
+				pattern: /videoAudioVolume must be a number from 0 to 1/,
+			},
+			{
+				name: "volume with replace",
+				params: { audio: voice, audioMode: "replace", videoAudioVolume: 0.5 },
+				pattern: /only valid with audioMode "mix"/,
+			},
+			{
+				name: "audioMode without audio",
+				params: { audioMode: "mix" },
+				pattern: /audioMode requires audio/,
+			},
+			{
+				name: "videoAudioVolume without audio",
+				params: { videoAudioVolume: 0.5 },
+				pattern: /videoAudioVolume requires audio/,
+			},
+		];
+		writeFileSync(join(tempRoot, "notes.txt"), Buffer.from("not audio"));
+		for (const invalid of cases) {
+			const { fetchImpl, calls } = makeFetch(() => {
+				throw new Error(`no request expected for ${invalid.name}`);
+			});
+			const { ffmpegRunner, calls: ffmpegCalls } = makeFfmpegRunner(() => {
+				throw new Error(`no ffmpeg expected for ${invalid.name}`);
+			});
+			const tool = makeVideoTool({
+				fetchImpl,
+				ffmpegRunner,
+				readStoredCredential: noStoredCredential,
+				fsOps: invalid.fsOps,
+			});
+			const out = await tool.execute(
+				"invalid_audio",
+				{ model: "h3-release-video", prompt: "a cat", outputPath: join(tempRoot, "never-audio.mp4"), ...invalid.params },
+				undefined,
+				undefined,
+				toolCtx as never,
+			);
+			const text = out.content[0]?.text ?? "";
+			assert.match(text, invalid.pattern, invalid.name);
+			assert.match(text, /Nothing was sent/, invalid.name);
+			assert.equal(calls.length, 0, invalid.name);
+			assert.equal(ffmpegCalls.length, 0, invalid.name);
+			assert.equal(existsSync(join(tempRoot, "never-audio.mp4")), false, invalid.name);
+		}
+	});
+
+	it("reports a missing ffmpeg as an error and leaves no combined or partial file", async () => {
+		const mp4 = Buffer.from("NATIVE_MP4");
+		const voice = join(tempRoot, "missing-ffmpeg.mp3");
+		writeFileSync(voice, Buffer.from("VOICE"));
+		const { fetchImpl } = makeAudioJobFetch(mp4, "vj_no_ffmpeg");
+		const { ffmpegRunner } = makeFfmpegRunner(() => ({
+			ok: false,
+			missing: true,
+			error: "spawn ffmpeg ENOENT",
+		}));
+		const tool = makeVideoTool({
+			fetchImpl,
+			ffmpegRunner,
+			readStoredCredential: noStoredCredential,
+			tempDir: tempRoot,
+			sleep: async () => {},
+		});
+		const outDir = join(tempRoot, "no-ffmpeg-out");
+		const outputPath = join(outDir, "combined.mp4");
+		const out = await tool.execute(
+			"no_ffmpeg",
+			{ model: "h3-release-video", prompt: "a cat", audio: voice, outputPath },
+			undefined,
+			undefined,
+			toolCtx as never,
+		);
+		const text = out.content[0]?.text ?? "";
+		assert.match(text, /ffmpeg/i);
+		assert.match(text, /not found|install/i);
+		assert.doesNotMatch(text, /succeeded/i);
+		assert.equal(existsSync(outputPath), false);
+		assert.equal(existsSync(outDir) ? readdirSync(outDir).length : 0, 0, "no raw or partial file may remain");
+	});
+
+	it("reports an ffmpeg failure with its detail and leaves no partial file", async () => {
+		const mp4 = Buffer.from("NATIVE_MP4");
+		const voice = join(tempRoot, "fail-ffmpeg.ogg");
+		writeFileSync(voice, Buffer.from("VOICE"));
+		const { fetchImpl } = makeAudioJobFetch(mp4, "vj_ffmpeg_fail");
+		const { ffmpegRunner } = makeFfmpegRunner(() => ({
+			ok: false,
+			code: 1,
+			stderr: "Invalid data found when processing input",
+		}));
+		const tool = makeVideoTool({
+			fetchImpl,
+			ffmpegRunner,
+			readStoredCredential: noStoredCredential,
+			tempDir: tempRoot,
+			sleep: async () => {},
+		});
+		const outDir = join(tempRoot, "ffmpeg-fail-out");
+		const outputPath = join(outDir, "combined.mp4");
+		const out = await tool.execute(
+			"ffmpeg_fail",
+			{ model: "h3-release-video", prompt: "a cat", audio: voice, outputPath },
+			undefined,
+			undefined,
+			toolCtx as never,
+		);
+		const text = out.content[0]?.text ?? "";
+		assert.match(text, /ffmpeg/i);
+		assert.match(text, /Invalid data found when processing input/);
+		assert.doesNotMatch(text, /succeeded/i);
+		assert.equal(existsSync(outputPath), false);
+		assert.equal(existsSync(outDir) ? readdirSync(outDir).length : 0, 0, "no raw or partial file may remain");
+	});
+
+	it("parses the audio flags in /qdiv0:video and submits without ffmpeg on --no-wait", async () => {
+		const voice = join(tempRoot, "cmd-voice.flac");
+		writeFileSync(voice, Buffer.from("FLAC"));
+		const { fetchImpl, calls } = makeFetch((call) => {
+			if (call.method === "POST" && call.url === jobsUrl) {
+				return jsonResponse({ ...queuedJob, id: "vj_cmd_audio" }, 202);
+			}
+			throw new Error(`unexpected request ${call.method} ${call.url}`);
+		});
+		const { ffmpegRunner, calls: ffmpegCalls } = makeFfmpegRunner(() => {
+			throw new Error("no ffmpeg expected with --no-wait");
+		});
+		const commands = new Map<string, { handler: (args: string, ctx: any) => Promise<void> }>();
+		registerVideoCommands(
+			{ registerCommand: (name, opts) => void commands.set(name, opts as never) },
+			{ fetchImpl, ffmpegRunner, readStoredCredential: noStoredCredential, cwd: tempRoot },
+		);
+		const notes: Array<{ message: string; type?: string }> = [];
+		const ctx = makeContext();
+		ctx.ui.notify = (message: string, type?: string) => {
+			notes.push({ message, type });
+		};
+		await commands.get("qdiv0:video")?.handler(
+			`h3-release-video "a cat" --audio "${voice}" --audio-mode mix --video-audio-volume 0.2 --no-wait`,
+			ctx,
+		);
+		assert.equal(notes.length, 1);
+		assert.equal(notes[0]!.type, "info");
+		assert.equal(calls.length, 1);
+		assert.equal(ffmpegCalls.length, 0);
+	});
+});
+
+const videoAliasCatalog = {
+	endpoints: [
+		{
+			name: "public:h3-lite",
+			state: "running",
+			enabled: true,
+			endpoint_type: "public_model",
+			workload_kind: "video-generation",
+			model_ids: ["h3-lite"],
+		},
+		{
+			name: "subscription:minimax/h3-lite",
+			state: "running",
+			enabled: true,
+			endpoint_type: "subscription",
+			workload_kind: "video-generation",
+			model_ids: ["subscription:minimax/h3-lite"],
+		},
+	],
+};
+
+describe("qdiv0_video model aliases", () => {
+	it("resolves a short alias to the subscription endpoint before submitting", async () => {
+		const { fetchImpl, calls } = makeFetch(
+			(call) => {
+				if (call.method === "POST" && call.url === jobsUrl) {
+					return jsonResponse({ ...queuedJob, id: "vj_alias", model: "subscription:minimax/h3-lite" }, 202);
+				}
+				throw new Error(`unexpected request ${call.method} ${call.url}`);
+			},
+			{ servingCatalog: videoAliasCatalog, recordCatalog: true },
+		);
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		const out = await tool.execute(
+			"alias",
+			{ model: "h3-lite", prompt: "a cat", wait: false },
+			undefined,
+			undefined,
+			toolCtx as never,
+		);
+		const text = out.content[0]?.text ?? "";
+		assert.equal(calls.length, 2);
+		assert.equal(calls[0]!.method, "GET");
+		assert.equal(calls[0]!.url, servingUrl);
+		assert.equal(calls[0]!.auth, `Bearer ${fakeUserKey}`);
+		assert.equal(calls[1]!.method, "POST");
+		assert.equal(fieldOf(calls[1]!.form!, "model"), "subscription:minimax/h3-lite");
+		assert.match(text, /vj_alias/);
+	});
+
+	it("prefers an unprefixed deployment over public: after the subscription endpoint", async () => {
+		const catalog = {
+			endpoints: [
+				{
+					name: "public:h3-lite",
+					state: "running",
+					enabled: true,
+					endpoint_type: "public_model",
+					workload_kind: "video-generation",
+					model_ids: ["h3-lite"],
+				},
+				{
+					name: "my-h3-lite",
+					state: "running",
+					enabled: true,
+					workload_kind: "video-generation",
+					model_ids: ["my-h3-lite"],
+				},
+			],
+		};
+		const { fetchImpl, calls } = makeFetch(
+			(call) => {
+				if (call.method === "POST" && call.url === jobsUrl) {
+					return jsonResponse({ ...queuedJob, id: "vj_unprefixed" }, 202);
+				}
+				throw new Error(`unexpected request ${call.method} ${call.url}`);
+			},
+			{ servingCatalog: catalog, recordCatalog: true },
+		);
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		await tool.execute("alias_unprefixed", { model: "h3-lite", prompt: "a cat", wait: false }, undefined, undefined, toolCtx as never);
+		assert.equal(fieldOf(calls[1]!.form!, "model"), "my-h3-lite");
+	});
+
+	it("falls back to the public: endpoint when no subscription or unprefixed match exists", async () => {
+		const catalog = { endpoints: [videoAliasCatalog.endpoints[0]!] };
+		const { fetchImpl, calls } = makeFetch(
+			(call) => {
+				if (call.method === "POST" && call.url === jobsUrl) {
+					return jsonResponse({ ...queuedJob, id: "vj_public" }, 202);
+				}
+				throw new Error(`unexpected request ${call.method} ${call.url}`);
+			},
+			{ servingCatalog: catalog, recordCatalog: true },
+		);
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		await tool.execute("alias_public", { model: "h3-lite", prompt: "a cat", wait: false }, undefined, undefined, toolCtx as never);
+		assert.equal(fieldOf(calls[1]!.form!, "model"), "public:h3-lite");
+	});
+
+	it("uses an exact serving endpoint name as-is even when a subscription variant exists", async () => {
+		const catalog = {
+			endpoints: [
+				{ name: "h3-release-video", workload_kind: "video-generation" },
+				{ name: "subscription:minimax/h3-release-video", endpoint_type: "subscription", workload_kind: "video-generation" },
+			],
+		};
+		const { fetchImpl, calls } = makeFetch(
+			(call) => {
+				if (call.method === "POST" && call.url === jobsUrl) {
+					return jsonResponse({ ...queuedJob, id: "vj_exact" }, 202);
+				}
+				throw new Error(`unexpected request ${call.method} ${call.url}`);
+			},
+			{ servingCatalog: catalog, recordCatalog: true },
+		);
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		await tool.execute("alias_exact", { model: "h3-release-video", prompt: "a cat", wait: false }, undefined, undefined, toolCtx as never);
+		assert.equal(calls.length, 2);
+		assert.equal(fieldOf(calls[1]!.form!, "model"), "h3-release-video");
+	});
+
+	it("fails with the candidate names when an alias is ambiguous and sends nothing paid", async () => {
+		const catalog = {
+			endpoints: [
+				{ name: "subscription:minimax/h3-lite", endpoint_type: "subscription", workload_kind: "video-generation" },
+				{ name: "subscription:other/h3-lite", endpoint_type: "subscription", workload_kind: "video-generation" },
+			],
+		};
+		const { fetchImpl, calls } = makeFetch(
+			() => {
+				throw new Error("no paid request expected");
+			},
+			{ servingCatalog: catalog, recordCatalog: true },
+		);
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		const out = await tool.execute("alias_ambiguous", { model: "h3-lite", prompt: "a cat" }, undefined, undefined, toolCtx as never);
+		const text = out.content[0]?.text ?? "";
+		assert.match(text, /several serving endpoints|ambiguous/i);
+		assert.ok(text.includes("subscription:minimax/h3-lite"), text);
+		assert.ok(text.includes("subscription:other/h3-lite"), text);
+		assert.match(text, /Nothing was sent/);
+		assert.equal(calls.length, 1);
+		assert.equal(calls[0]!.method, "GET");
+		assert.ok(!calls.some((call) => call.method === "POST"));
+	});
+
+	it("fails with the candidate names when no serving endpoint matches the alias", async () => {
+		const { fetchImpl, calls } = makeFetch(
+			() => {
+				throw new Error("no paid request expected");
+			},
+			{ servingCatalog: videoAliasCatalog, recordCatalog: true },
+		);
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		const out = await tool.execute("alias_none", { model: "unknown-video", prompt: "a cat" }, undefined, undefined, toolCtx as never);
+		const text = out.content[0]?.text ?? "";
+		assert.match(text, /unknown-video/);
+		assert.ok(text.includes("public:h3-lite"), text);
+		assert.ok(text.includes("subscription:minimax/h3-lite"), text);
+		assert.match(text, /Nothing was sent/);
+		assert.equal(calls.length, 1);
+		assert.ok(!calls.some((call) => call.method === "POST"));
+	});
+
+	it("uses a prefixed serving name as-is without a catalog lookup", async () => {
+		const { fetchImpl, calls } = makeFetch(
+			(call) => {
+				if (call.method === "POST" && call.url === jobsUrl) {
+					return jsonResponse({ ...queuedJob, id: "vj_prefixed" }, 202);
+				}
+				throw new Error(`unexpected request ${call.method} ${call.url}`);
+			},
+			{ servingCatalog: videoAliasCatalog, recordCatalog: true },
+		);
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		await tool.execute(
+			"alias_prefixed",
+			{ model: "public:h3-lite", prompt: "a cat", wait: false },
+			undefined,
+			undefined,
+			toolCtx as never,
+		);
+		assert.equal(calls.length, 1);
+		assert.equal(calls[0]!.url, jobsUrl);
+		assert.equal(fieldOf(calls[0]!.form!, "model"), "public:h3-lite");
 	});
 });
