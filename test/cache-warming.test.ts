@@ -403,6 +403,78 @@ describe("qdiv0 cache warming decision override", () => {
 		assert.equal(qdiv0RequestsInFlight(), 0, "the rejected throw releases the slot");
 	});
 
+	it("releases the slot exactly once when acquiring the underlying iterator throws synchronously", async () => {
+		const boom = new Error("iterator factory failed");
+		const fakeStream = {
+			[Symbol.asyncIterator]: () => {
+				throw boom;
+			},
+		};
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => fakeStream as never,
+				streamSimple: () => fakeStream as never,
+			}),
+		});
+		const stream = provider.stream({ id: "unlimited:fusion" }, { messages: [] }) as AsyncIterable<{ type: string }>;
+		assert.equal(qdiv0RequestsInFlight(), 1);
+		assert.throws(() => stream[Symbol.asyncIterator](), boom);
+		assert.equal(qdiv0RequestsInFlight(), 0, "a synchronous acquisition failure releases the slot");
+		assert.equal(qdiv0RequestsInFlight(), 0, "the slot is never released twice");
+	});
+
+	it("releases the slot exactly once when acquiring the underlying iterator rejects", async () => {
+		const boom = new Error("iterator factory rejected");
+		const fakeStream = {
+			async [Symbol.asyncIterator]() {
+				throw boom;
+			},
+		};
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => fakeStream as never,
+				streamSimple: () => fakeStream as never,
+			}),
+		});
+		const stream = provider.stream({ id: "unlimited:fusion" }, { messages: [] }) as AsyncIterable<{ type: string }>;
+		const iterator = stream[Symbol.asyncIterator]();
+		await assert.rejects(iterator.next(), boom);
+		assert.equal(qdiv0RequestsInFlight(), 0, "a rejected acquisition releases the slot");
+	});
+
+	it("closes the underlying iterator when a forwarded throw() rejects", async () => {
+		const boom = new Error("throw failed");
+		let returnCalls = 0;
+		const fakeStream = {
+			[Symbol.asyncIterator]: () => ({
+				async next() {
+					return { done: false, value: { type: "start" } };
+				},
+				async return() {
+					returnCalls += 1;
+					return { done: true, value: undefined };
+				},
+				async throw() {
+					throw boom;
+				},
+			}),
+		};
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => fakeStream as never,
+				streamSimple: () => fakeStream as never,
+			}),
+		});
+		const stream = provider.stream({ id: "unlimited:fusion" }, { messages: [] }) as AsyncIterable<{ type: string }>;
+		const iterator = stream[Symbol.asyncIterator]();
+		await iterator.next();
+		const pending = iterator.throw?.(new Error("consumer stop"));
+		assert.ok(pending, "the wrapped iterator exposes throw()");
+		await assert.rejects(pending, boom);
+		assert.equal(returnCalls, 1, "a rejected forwarded throw closes the underlying iterator");
+		assert.equal(qdiv0RequestsInFlight(), 0, "a rejected forwarded throw releases the slot");
+	});
+
 	it("the extension entry point registers the hook, also on the legacy provider fallback", async () => {
 		for (const createProvider of [
 			async () => ({ id: "qdiv0" }) as unknown as Qdiv0Provider,
