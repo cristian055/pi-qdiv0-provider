@@ -50,18 +50,18 @@ const EMPTY_FILE_NOTE =
 const INVALID_PAYLOAD_ERROR = `qdiv0 document request returned an invalid payload. Try qdiv0_read_document again. ${TOOL_FIRST_RULE}`;
 
 const DOCUMENT_TOOL_DESCRIPTION =
-	"Use this tool first for local PDF, DOCX, PPTX, XLSX (including multi-sheet workbooks) and CSV; do not shell out to python, pdftotext, openpyxl or libreoffice, and do not write a parsing script, while it is available. Pass your exact question in prompt (for example which cells, rows or figures you need): the answer quotes values from the document. With no prompt it returns a structural map (sheets or pages, column headers, row counts) with the first rows of each sheet or page quoted verbatim, not a summary; ask for a summary in prompt when you want one. If a call fails, call it again with one file per call, a higher timeoutMs or a narrower prompt, and say why before falling back to another tool. Reads and analyzes local documents (PDF, DOCX, PPTX, XLSX, CSV, and other supported document formats) via QDivZero's server-side extraction and inference. Accepts 1 to 10 files (max 50 MiB total decoded size) and defaults to unlimited:qwen/qwen4-35b (0 AI credits); the whole request must finish inside the timeout, which is automatic by default (120 s base, +30 s per additional file, +300 s per MiB of input, capped at 30 min) and configurable via timeoutMs or QDIV0_DOCUMENT_TIMEOUT_MS. Several small files can be sent together, but heavy multi-sheet workbooks (for example a large XLSX with many sheets) can take minutes (a ~20-sheet workbook measured 2-4 minutes), so for those prefer one file per call and raise the timeout with timeoutMs or QDIV0_DOCUMENT_TIMEOUT_MS.";
+	"Use this tool first for local PDF, DOCX, PPTX, XLSX (including multi-sheet workbooks) and CSV; while it is available, do not shell out to python, pdftotext, openpyxl or libreoffice, and do not write a parsing script. Pass your exact question in prompt (which cells, rows or figures) so the answer quotes values; with no prompt it returns a structural map (sheets or pages, column headers, row counts) with the first rows quoted verbatim, not a summary; ask for a summary in prompt when you want one. If a call fails, call it again with one file per call, a higher timeoutMs or a narrower prompt, and say why before falling back to another tool. Reads local files via QDivZero server-side extraction and inference: 1-10 files (max 50 MiB total decoded size), default unlimited:qwen/qwen4-35b (0 AI credits). The timeout is automatic (120 s base, +30 s per additional file, +300 s per MiB of input, capped at 30 min) and configurable with timeoutMs or QDIV0_DOCUMENT_TIMEOUT_MS. Several small files can be sent together, but heavy multi-sheet workbooks (a ~20-sheet workbook measured 2-4 minutes) prefer one file per call and a higher timeout.";
 
 const DOCUMENT_PROMPT_SNIPPET =
 	"First choice for local PDF, DOCX, PPTX, XLSX and CSV files: use qdiv0_read_document, not python or a parsing script";
 
 const DOCUMENT_PROMPT_GUIDELINES = [
-	"For local PDF, DOCX, PPTX, XLSX (including multi-sheet workbooks) and CSV, use qdiv0_read_document first; do not shell out to python, pdftotext, openpyxl or libreoffice, and do not write a parsing script, while this tool is available.",
-	"Pass 1 to 10 local file paths (max 50 MiB total) to qdiv0_read_document; it defaults to unlimited:qwen/qwen4-35b (0 AI credits), and the whole request must finish inside the timeout, which is automatic by default (120 s base, +30 s per additional file, +300 s per MiB of input, capped at 30 min) and configurable via timeoutMs or QDIV0_DOCUMENT_TIMEOUT_MS.",
-	"Several small files can be sent together to qdiv0_read_document, but heavy multi-sheet workbooks (for example a large XLSX with many sheets) can take minutes (a ~20-sheet workbook measured 2-4 minutes), so for those prefer one file per call and raise the timeout with timeoutMs or QDIV0_DOCUMENT_TIMEOUT_MS.",
+	"For local PDF, DOCX, PPTX, XLSX (including multi-sheet workbooks) and CSV, use qdiv0_read_document first; do not shell out to python, pdftotext, openpyxl or libreoffice, and do not write a parsing script while this tool is available.",
+	"qdiv0_read_document accepts 1-10 paths (max 50 MiB), defaults to unlimited:qwen/qwen4-35b (0 AI credits), and has an automatic timeout (120 s base, +30 s per additional file, +300 s per MiB of input, capped at 30 min), configurable with timeoutMs or QDIV0_DOCUMENT_TIMEOUT_MS.",
+	"Several small files can be sent together to qdiv0_read_document, but heavy multi-sheet workbooks (a ~20-sheet workbook, 2-4 minutes) prefer one file per call and a higher timeout.",
 	"When a qdiv0_read_document call fails, call it again before any other tool: one file per call, a higher timeoutMs, or a narrower prompt; say why before falling back to another tool.",
 	`When qdiv0_read_document says a document does not fit the model's context window, split the file or ask a narrower question; a paid 1M-context model such as ${DOCUMENT_LARGE_CONTEXT_MODEL} can read it, but it costs AI credits, so tell the user first.`,
-	"Pass your exact question to qdiv0_read_document in prompt (the cells, rows or figures you need) so the answer quotes those values; with no prompt it returns a structural map (sheets or pages, column headers, row counts) with the first rows of each sheet or page quoted verbatim, and a summary only when prompt asks for a summary.",
+	"Pass your exact question to qdiv0_read_document in prompt (cells, rows or figures) so the answer quotes values; with no prompt it returns a structural map (sheets or pages, column headers, row counts) with the first rows verbatim, not a summary.",
 ];
 
 /** Pi validates tool parameters as JSON Schema; typebox is not a dependency of this package. */
@@ -86,24 +86,22 @@ const DOCUMENT_PARAMETERS: DocumentToolParameters = {
 			minItems: 1,
 			maxItems: MAX_DOCUMENT_FILES,
 			description:
-				"One to ten local file paths to read (PDF, DOCX, PPTX, XLSX, CSV, etc.). Relative paths resolve against the current working directory. Total decoded size across all files must not exceed 50 MiB.",
+				"1-10 local file paths (PDF, DOCX, PPTX, XLSX, CSV); relative to cwd; max 50 MiB total decoded.",
 		},
 		prompt: {
 			type: "string",
 			description:
-				"Your exact question about the document(s), for example which cells, rows or figures you need; it is sent unchanged and the answer quotes values from the document. When omitted, the tool returns a structural map (sheets or pages, column headers, row counts) with the first rows of each sheet or page quoted verbatim, not a summary. Ask for a summary here when you want one.",
+				"Your exact question (e.g. which cells, rows or figures); the answer quotes values. With no prompt, returns a structural map (sheets or pages, column headers, row counts) with the first rows verbatim, not a summary.",
 		},
 		model: {
 			type: "string",
-			description:
-				'qdiv0 model id to use for document analysis. Defaults to "unlimited:qwen/qwen4-35b" (0 AI credits).',
+			description: 'Model id; defaults to "unlimited:qwen/qwen4-35b" (0 AI credits).',
 		},
 		timeoutMs: {
 			type: "integer",
 			minimum: MIN_DOCUMENT_TIMEOUT_MS,
 			maximum: MAX_DOCUMENT_TIMEOUT_MS,
-			description:
-				"Optional request timeout in milliseconds (integer, 1000 to 1800000; out-of-range numbers clamp to these bounds). Overrides QDIV0_DOCUMENT_TIMEOUT_MS and the automatic default (120 s base, +30 s per additional file, +300 s per MiB of input, capped at 30 min). Raise it for heavy multi-sheet workbooks, which can take minutes, or send one file per call.",
+			description: `Timeout ms (${MIN_DOCUMENT_TIMEOUT_MS}-${MAX_DOCUMENT_TIMEOUT_MS}; clamped). Overrides ${QDIV0_DOCUMENT_TIMEOUT_ENV} and the automatic default (120 s base, +30 s per additional file, +300 s per MiB, capped at 30 min).`,
 		},
 	},
 	required: ["paths"],

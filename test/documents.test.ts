@@ -249,6 +249,10 @@ describe("qdiv0_read_document registration", () => {
 		}
 		assert.match(tool.promptGuidelines![1]!, /timeout/i);
 		assert.match(tool.promptGuidelines![1]!, /120\s*s/);
+		assert.ok(
+			tool.promptSnippet!.length <= 130,
+			"the prompt snippet must stay a one-line entry in the tools list",
+		);
 
 		assert.equal(tool.parameters.type, "object");
 		assert.equal(tool.parameters.additionalProperties, false);
@@ -2477,8 +2481,7 @@ describe("qdiv0_read_document automatic timeout and guidance (issue #18)", () =>
 		assert.match(timeoutProp.description ?? "", /automatic/i);
 		assert.match(timeoutProp.description ?? "", /120 s base/);
 		assert.match(timeoutProp.description ?? "", /capped at 30 min/);
-		assert.match(timeoutProp.description ?? "", /heavy multi-sheet workbooks/i);
-		assert.match(timeoutProp.description ?? "", /one file per call/i);
+		assert.match(timeoutProp.description ?? "", /QDIV0_DOCUMENT_TIMEOUT_MS/);
 	});
 });
 

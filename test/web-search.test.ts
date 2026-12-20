@@ -295,6 +295,7 @@ describe("qdiv0_web_search tool registration", () => {
 		assert.match(tool.promptSnippet ?? "", /URLs/i);
 		assert.match(tool.promptSnippet ?? "", /personal|uk_/i);
 		assert.match(tool.promptSnippet ?? "", /timeout/i);
+		assert.ok(tool.promptSnippet!.length <= 220, "the prompt snippet must stay a one-line entry");
 		assert.ok(
 			Array.isArray(tool.promptGuidelines) && tool.promptGuidelines.length > 0,
 			"promptGuidelines must be a non-empty array",
