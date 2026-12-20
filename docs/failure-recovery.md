@@ -48,7 +48,7 @@ provider's bounded recovery from being multiplied by automatic Pi retries.
 Recoverable `length` stops and context overflow are left detectable so Pi's own
 bounded compaction-and-retry path can still handle them, and the existing
 concurrency and 402 paths keep their previous messages and semantics.
-When the recovery retry or cap skip produces the final error response, the wrapper marks it `x-should-retry: false` so pi-ai's provider retry layer cannot add extra HTTP attempts; a first non-transient response still keeps its configured provider retries.
+Recovery-owned retries are counted separately from total HTTP requests: pi-ai's configured provider retries stay honored for non-transient responses and across sequences such as 429, 429, 200 or 429, 503, 200. Only when this wrapper consumes its own recovery retry or deliberately skips/caps one does the final error response carry `x-should-retry: false`, so pi-ai cannot retry that wrapper-owned response again.
 
 ## Diagnostics
 

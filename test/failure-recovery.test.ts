@@ -475,6 +475,36 @@ describe("qdiv0 failure recovery and diagnostics", () => {
 		assert.equal(message.content.find((block) => block.type === "text")?.text, "ok");
 	});
 
+
+	it("honors configured provider retries across a 429, 429, 200 sequence", async () => {
+		let calls = 0;
+		const fetchImpl = (async () => {
+			calls += 1;
+			if (calls <= 2) return jsonResponse(429, { error: { message: "Too many concurrent requests; limit is 2" } }, { "retry-after-ms": "1" });
+			return sseResponse([chunk({ role: "assistant", content: "ok" }), chunk({}, "stop")]);
+		}) as typeof fetch;
+		const { message, requestCount } = await harness.stream(fetchImpl, "hello", { maxRetries: 2 });
+		assert.equal(requestCount(), 3);
+		assert.equal(message.stopReason, "stop", message.errorMessage);
+		assert.equal(message.content.find((block) => block.type === "text")?.text, "ok");
+	});
+
+	it("honors configured provider retries across a 429, 503, 200 sequence", async () => {
+		harness.sleeps.length = 0;
+		let calls = 0;
+		const fetchImpl = (async () => {
+			calls += 1;
+			if (calls === 1) return jsonResponse(429, { error: { message: "Too many concurrent requests; limit is 2" } }, { "retry-after-ms": "1" });
+			if (calls === 2) return jsonResponse(503, { error: { message: "upstream busy" } }, { "retry-after-ms": "1" });
+			return sseResponse([chunk({ role: "assistant", content: "ok" }), chunk({}, "stop")]);
+		}) as typeof fetch;
+		const { message, requestCount } = await harness.stream(fetchImpl, "hello", { maxRetries: 2 });
+		assert.equal(requestCount(), 3);
+		assert.deepEqual(harness.sleeps, [1]);
+		assert.equal(message.stopReason, "stop", message.errorMessage);
+		assert.equal(message.content.find((block) => block.type === "text")?.text, "ok");
+	});
+
 	it("shows sanitized recent diagnostics with unavailable metadata never guessed", async () => {
 		const promptSecret = "PROMPT_SECRET_VALUE_XYZ";
 		const apiKeySecret = "tk_api_secret_xyz_123";

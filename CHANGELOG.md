@@ -21,7 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - Aborted chat results, including abort before the first token and results without `errorMessage`, keep `stopReason: "aborted"` and record aborted diagnostics instead of empty-response guidance.
-- After the bounded pre-stream retry or cap skip, the final error response is marked non-retryable for pi-ai's provider retry layer so nonzero `maxRetries` cannot push total HTTP attempts past two, while first non-transient responses keep configured retries.
+- Recovery retries are tracked separately from pi-ai's configured retries: sequences such as 429, 429, 200 and 429, 503, 200 remain honored, while a response after the wrapper's own recovery retry or cap/body skip is marked non-retryable for pi-ai so that wrapper-owned response is never retried again.
 
 ## [0.27.0] - 2026-12-20
 

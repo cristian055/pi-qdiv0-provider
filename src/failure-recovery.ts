@@ -49,6 +49,7 @@ export interface StreamDiagnosticsState {
 	shape: ResponseShape;
 	responseId: string | null;
 	retrySkippedCapMs: number | null;
+	recoveryRetriesUsed: number;
 }
 
 export type RetrySleep = (ms: number, signal?: AbortSignal) => Promise<void>;
@@ -85,6 +86,7 @@ export function createStreamDiagnosticsState(
 		shape: emptyShape(),
 		responseId: null,
 		retrySkippedCapMs: null,
+		recoveryRetriesUsed: 0,
 	};
 }
 
@@ -356,11 +358,12 @@ export function createRecoveryFetch(
 		if (!response.ok) record.category = statusCategory(response.status);
 
 		const transient = !response.ok && isTransientPreStreamStatus(response.status);
-		const canRetry = transient && state.attempts <= PRE_STREAM_MAX_RETRIES;
+		const canRetry = transient && state.recoveryRetriesUsed < PRE_STREAM_MAX_RETRIES;
 		if (!canRetry) {
-			if (!response.ok && state.attempts > PRE_STREAM_MAX_RETRIES) {
-				// The bounded recovery retry produced a final error response. Keep pi-ai's
-				// higher retry layer from sending more HTTP requests for it.
+			if (!response.ok && state.recoveryRetriesUsed >= PRE_STREAM_MAX_RETRIES) {
+				// This wrapper's own bounded retry produced a final error response, or it
+				// deliberately stopped retrying. Keep pi-ai's higher retry layer from adding
+				// more HTTP requests for it; pi-ai retries before our recovery retry stay honored.
 				record.streamPhase = "failed";
 				record.termination = "http_error";
 				record.stopReason = "error";
@@ -380,7 +383,7 @@ export function createRecoveryFetch(
 		}
 		const delayMs = computePreStreamRetryDelayMs({
 			retryAfterMs: retryAfter.ms,
-			attempt: state.attempts,
+			attempt: state.recoveryRetriesUsed + 1,
 		});
 		if (delayMs > PRE_STREAM_RETRY_DELAY_CAP_MS) {
 			record.recovery = "retry_skipped_cap";
@@ -411,6 +414,7 @@ export function createRecoveryFetch(
 			throw abortError;
 		}
 		// The retry creates its own attempt record; the finished attempt keeps its metadata.
+		state.recoveryRetriesUsed += 1;
 		return run(input, init);
 	};
 	return run as typeof fetch;
@@ -529,7 +533,7 @@ export function rewriteFailureErrorMessage(
 		current &&
 		current.status !== null &&
 		isTransientPreStreamStatus(current.status) &&
-		(current.recovery === "retry_skipped_cap" || state.attempts > PRE_STREAM_MAX_RETRIES)
+		(current.recovery === "retry_skipped_cap" || state.recoveryRetriesUsed >= PRE_STREAM_MAX_RETRIES)
 	) {
 		if (state.retrySkippedCapMs !== null) {
 			markDiagnosticAttempt(state, {
