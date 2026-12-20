@@ -4,6 +4,25 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.28.0] - 2026-12-20
+
+### Added
+
+- Chat failure recovery in the qdiv0 streaming path: silent stream termination (`finish_reason` missing), non-recoverable output-limit truncation, context-length overflow, reasoning-only responses with no final answer and empty successful responses now end in clear actionable errors instead of hangs, loops or deceptive empty successes. Recoverable `length` stops are left for Pi's one-shot compact-and-retry, and context-overflow guidance keeps the phrase Pi's own overflow detection recognizes. Existing concurrency (HTTP 429/409) and insufficient-credit (HTTP 402) messages stay unchanged.
+- Bounded pre-stream recovery: one retry (two HTTP attempts total) for transient statuses 408, 500, 502, 503, 504 and 529 before any response stream starts, honoring `retry-after-ms` or `retry-after` (seconds or HTTP-date) up to a 30-second cap, with a bounded 500 ms default backoff and no retry when the requested wait exceeds the cap or once stream content began. Terminal failure wording avoids Pi's automatic retry patterns so retries are not multiplied, and tests assert Pi's retry classifier leaves those errors non-retryable.
+- `/qdiv0:diagnostics [--json]` shows sanitized metadata for the last 20 chat attempts in memory: attempt number, HTTP status, exposed request id, response id, retry-after and waited delay, stream phase/termination, finish/stop reason and response shape/category. Unavailable values show as `unavailable` (JSON `null`). Credentials, private headers, prompts, tool payloads and response text are never stored; token-like values are redacted. The command needs no key and no network.
+
+### Changed
+
+- `src/provider.ts` wraps the pi-ai stream options with the recovery fetch and stream-event observer while preserving caller hooks, the payload sanitizer and the spend soft-budget gate; new recovery and diagnostics logic lives in `src/failure-recovery.ts`, and the extension registers `/qdiv0:diagnostics` alongside the merged spend, budget, image-edit and deferred-tool commands and tools.
+- README, `docs/README.md` and the new `docs/failure-recovery.md` document the handled failure modes, observed Pi retry/compaction semantics, diagnostic fields, redaction and unverified gateway-shape limitations.
+- `package.json` and `package-lock.json` are bumped to 0.28.0.
+
+### Fixed
+
+- Aborted chat results, including abort before the first token and results without `errorMessage`, keep `stopReason: "aborted"` and record aborted diagnostics instead of empty-response guidance.
+- Recovery retries are tracked separately from pi-ai's configured retries: sequences such as 429, 429, 200 and 429, 503, 200 remain honored, while a response after the wrapper's own recovery retry or cap/body skip is marked non-retryable for pi-ai so that wrapper-owned response is never retried again.
+
 ## [0.27.0] - 2026-12-20
 
 ### Added

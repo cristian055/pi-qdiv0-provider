@@ -9,7 +9,7 @@ import type { Qdiv0Provider } from "../src/provider.ts";
 const commands = [
 	"credits", "spend", "budget", "deployments", "gpus", "me", "accounts", "account-use", "models", "serving", "serving-create",
 	"balance", "pricing", "deployment", "usage", "create", "start", "stop", "delete", "update", "preview",
-	"scale", "keys", "key-create", "key-revoke", "wait", "model-filter", "video", "image", "image-edit", "speech", "transcribe",
+	"scale", "keys", "key-create", "key-revoke", "wait", "model-filter", "video", "image", "image-edit", "speech", "transcribe", "diagnostics",
 ];
 const tools = [
 	"qdiv0_deployments", "qdiv0_gpus", "qdiv0_spend", "qdiv0_budget", "qdiv0_me", "qdiv0_accounts", "qdiv0_models", "qdiv0_serving",
