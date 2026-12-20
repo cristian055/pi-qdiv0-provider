@@ -13,6 +13,7 @@ import {
 	type ResetCoordination,
 } from "../src/reset-coordination.ts";
 import {
+	activeResetWaiters,
 	ALREADY_RESTORED_TEXT,
 	createResetOfferState,
 	CREDITS_RESTORED_TEXT,
@@ -90,6 +91,20 @@ function json(body: unknown, status = 200): Response {
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * The wait loop's timer is unref'd so it never keeps a print-mode Pi alive. A test that
+ * awaits something only that timer can finish must keep the event loop alive itself,
+ * as Pi's interactive UI does.
+ */
+async function alive<T>(promise: Promise<T>): Promise<T> {
+	const keepAlive = setInterval(() => {}, 1_000);
+	try {
+		return await promise;
+	} finally {
+		clearInterval(keepAlive);
+	}
+}
 
 async function waitFor(condition: () => boolean, label: string, timeoutMs = 3_000): Promise<void> {
 	const started = Date.now();
@@ -206,6 +221,7 @@ beforeEach(() => {
 
 afterEach(async () => {
 	for (const s of sessions.splice(0)) await s.shutdown();
+	assert.equal(activeResetWaiters(), 0, "no wait timer survives a test");
 	rmSync(dir, { recursive: true, force: true });
 	if (savedUserKey === undefined) delete process.env[QDIV0_USER_API_KEY_ENV];
 	else process.env[QDIV0_USER_API_KEY_ENV] = savedUserKey;
@@ -274,7 +290,7 @@ describe("cross-session reset awareness", () => {
 		assert.equal(server.state.posts, 1);
 		assert.equal(watched.sent[0]?.message.content, RESET_RESUME_MESSAGE);
 
-		await pendingSettle;
+		await alive(pendingSettle);
 		assert.equal(background.selects[0]?.aborted, true, "the modal was closed through its abort signal");
 		assert.equal(background.resumes(), 1);
 		assert.equal(background.sent[0]?.message.content, RESTORED_RESUME_MESSAGE);
@@ -371,7 +387,7 @@ describe("cross-session reset awareness", () => {
 
 		const watched = start(server.fetchImpl, { choice: USE_RESET_OPTION });
 		await watched.fail();
-		await openSettle;
+		await alive(openSettle);
 		const all = [openModal, declined, dismissed, headless, watched];
 		await waitFor(() => all.every((s) => s.resumes() === 1), "every session resumed once");
 		assert.equal(server.state.posts, 1);
@@ -431,6 +447,26 @@ describe("cross-session reset awareness", () => {
 		await s.fail();
 		assert.equal(s.resumes(), 1, "no second resume from the same signal");
 		assert.equal(s.selects.length, 1, "the modal is offered instead");
+	});
+
+	it("a second 402 right after a confirmed reset here resumes once on its own signal and never re-asks", async () => {
+		const server = account();
+		const s = start(server.fetchImpl, { choice: USE_RESET_OPTION });
+		await s.fail();
+		assert.equal(server.state.posts, 1);
+		assert.equal(s.resumes(), 1);
+		await s.nextTurn();
+		// The resumed task spends a little, then the gateway (not caught up yet) refuses again.
+		server.state.available = 470;
+		await s.fail();
+		assert.equal(s.resumes(), 2, "resumed again instead of staying paused");
+		assert.equal(s.sent[1]?.message.content, RESTORED_RESUME_MESSAGE);
+		await s.nextTurn();
+		await s.fail();
+		assert.equal(s.resumes(), 2, "the loop guard stops a third automatic resume");
+		assert.equal(s.selects.length, 1, "no new modal during the two-minute suppression");
+		assert.equal(s.statuses.at(-1), WAITING_STATUS_TEXT, "the session waits instead of stopping silently");
+		assert.equal(server.state.posts, 1);
 	});
 
 	it("announces confirmed and unknown-outcome redeems on the signal, never failed ones", async () => {

@@ -13,6 +13,7 @@ import {
 	ZERO_SPENT_LINE,
 } from "../src/insufficient-credits.ts";
 import {
+	activeResetWaiters,
 	createResetOfferState,
 	errorMessageWithResetHint,
 	NOT_NOW_OPTION,
@@ -426,6 +427,9 @@ function offerCtx(choice: string | undefined, opts: { hasUI?: boolean; provider?
 	};
 }
 
+/** Every offer host a test created, so afterEach can end their waits. */
+const offerHosts: Array<() => Promise<void>> = [];
+
 function offerHost() {
 	const handlers = new Map<string, Array<(event: any, ctx: ResetOfferContext) => unknown>>();
 	const sent: Array<{ message: any; options?: any }> = [];
@@ -446,6 +450,7 @@ function offerHost() {
 		await emit("agent_settled", { aborted }, ctx);
 	};
 	const nextTurn = (ctx: ResetOfferContext) => emit("turn_start", { turnIndex: 1 }, ctx);
+	offerHosts.push(() => emit("session_shutdown", {}, {} as ResetOfferContext));
 	return { host, failed, nextTurn, sent };
 }
 
@@ -456,6 +461,11 @@ function offerOptions(fetchImpl: typeof fetch, now: () => number): ResetOfferOpt
 describe("interactive reset offer after a 402", () => {
 	beforeEach(() => {
 		process.env[QDIV0_USER_API_KEY_ENV] = fakeUserKey;
+	});
+
+	afterEach(async () => {
+		for (const shutdown of offerHosts.splice(0)) await shutdown();
+		assert.equal(activeResetWaiters(), 0, "no wait timer survives a test");
 	});
 
 	it("shows ONE short modal and on selection runs the redeem with no second dialog, then resumes", async () => {

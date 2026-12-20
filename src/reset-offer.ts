@@ -239,6 +239,13 @@ interface Waiter {
 	stop(): void;
 }
 
+let runningWaiters = 0;
+
+/** Sessions in this process currently waiting for AI credits (each holds one poll timer). */
+export function activeResetWaiters(): number {
+	return runningWaiters;
+}
+
 /**
  * Mirrors pi-zai-reset's hook pattern: after_provider_response records a 402 status,
  * agent_end reads the failed assistant message text, turn_start clears per-turn state,
@@ -311,7 +318,16 @@ export function registerResetOffer(pi: ResetOfferHost, options: ResetOfferOption
 		});
 	}
 
+	/**
+	 * After credits come back, a cached read from before would make the next failure look
+	 * restored again, so the next failure always reads its own balance.
+	 */
+	function forgetBalance(): void {
+		state.cache.clear();
+	}
+
 	function resumeRestored(ctx: ResetOfferContext): void {
+		forgetBalance();
 		restoredResumeAt = now();
 		notify(ctx, CREDITS_RESTORED_TEXT, "info");
 		pi.sendMessage?.(
@@ -362,10 +378,12 @@ export function registerResetOffer(pi: ResetOfferHost, options: ResetOfferOption
 				});
 		}, signalPollMs);
 		timer.unref?.();
+		runningWaiters += 1;
 		const handle: Waiter = {
 			stop() {
 				if (stopped) return;
 				stopped = true;
+				runningWaiters -= 1;
 				clearInterval(timer);
 				setWaitingStatus(ctx, undefined);
 				if (waiter === handle) waiter = undefined;
@@ -399,6 +417,7 @@ export function registerResetOffer(pi: ResetOfferHost, options: ResetOfferOption
 			return;
 		}
 		const result = locked.value;
+		if (result.outcome === "confirmed" || result.outcome === "skipped") forgetBalance();
 		if (result.outcome === "skipped") {
 			restoredResumeAt = now();
 			notify(ctx, result.text, "info");
@@ -427,7 +446,7 @@ export function registerResetOffer(pi: ResetOfferHost, options: ResetOfferOption
 		const errorText = pendingError;
 		pending = false;
 		pendingError = "";
-		if (!isQdiv0Model(ctx) || now() < suppressUntil) return;
+		if (!isQdiv0Model(ctx)) return;
 		prompting = true;
 		try {
 			const shortage: Shortage = {
@@ -458,8 +477,13 @@ export function registerResetOffer(pi: ResetOfferHost, options: ResetOfferOption
 				}
 			});
 
+			// Right after a confirmed reset here, a slow refresh must not re-prompt; the wait still runs.
 			const canAsk =
-				ctx.hasUI === true && typeof ctx.ui?.select === "function" && !declined && now() >= cooldownUntil;
+				ctx.hasUI === true &&
+				typeof ctx.ui?.select === "function" &&
+				!declined &&
+				now() >= cooldownUntil &&
+				now() >= suppressUntil;
 			const title = canAsk ? buildResetOfferModal(baseline, now()) : undefined;
 			if (!title) {
 				if (ctx.hasUI === true) notify(ctx, WAITING_TEXT, "info");
