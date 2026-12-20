@@ -2,6 +2,8 @@
 
 The plugin keeps a local, in-memory spend view for the current Pi session and an optional AI-credit soft budget. It needs no key and makes no network request for the view or the budget command.
 
+For historical usage across Pi sessions (today, week, month, all, per model and with previous-period comparison), see [local-stats.md](local-stats.md). Local stats shares the token pricing math (`priceTokenCounts`) with this spend view and does not duplicate budget logic.
+
 ## Spend view
 
 `/qdiv0:spend [--json]` (agent tool `qdiv0_spend` with optional `json: true`) shows the current turn/task and the session total:

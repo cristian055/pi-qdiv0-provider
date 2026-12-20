@@ -10,6 +10,7 @@
 - [deployments.md](deployments.md) — deployments, GPUs and serving endpoints.
 - [credits-and-account.md](credits-and-account.md) — signing in with `/login qdiv0`, credits, balance, pricing, account and API keys.
 - [spend-control.md](spend-control.md) — `/qdiv0:spend`, `qdiv0_spend`, soft budget `/qdiv0:budget`, `qdiv0_budget`, measured vs unknown costs and limitations.
+- [local-stats.md](local-stats.md) — `/qdiv0:stats` and `qdiv0_stats`: local usage periods, model/agent/project/session filters, natural-language queries, estimates, rate reliability and privacy.
 - [models.md](models.md) — tiers, labels, the model filter and the offline snapshot.
 - [prompt-cache.md](prompt-cache.md) — prompt cache and warming.
 - [migration.md](migration.md) — migrating from `qdivzero-cli`.

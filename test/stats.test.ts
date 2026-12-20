@@ -200,4 +200,40 @@ describe("local usage aggregation and estimates", () => {
 			close(cmp.estimatedCreditsPercent ?? Number.NaN, 900);
 		}
 	});
+
+	it("keeps zero-record price reliability unknown instead of reporting it reliable", () => {
+		const empty = aggregateUsage([], base);
+		assert.equal(empty.overall.requests.total, 0);
+		assert.equal(empty.overall.pricing.source, "missing");
+		assert.equal(empty.overall.pricing.reliability, "unknown");
+	});
+
+	it("orders equal-token models by code point independent of locale", () => {
+		const lower = rec({ model: "subscription:a", tokens: tokens(10, 0, 0) });
+		const upper = rec({ model: "subscription:B", tokens: tokens(10, 0, 0) });
+		const stats = aggregateUsage([lower, upper], { ...base, period: "all" });
+		assert.deepEqual(stats.models.map((model) => model.model), ["subscription:B", "subscription:a"]);
+	});
+
+	it("ignores records with non-finite timestamps", () => {
+		const nan = rec({ timestamp: Number.NaN, tokens: tokens(100, 0, 0) });
+		const infinite = rec({ timestamp: Number.POSITIVE_INFINITY, tokens: tokens(200, 0, 0) });
+		const finite = rec({ timestamp: new Date(2026, 2, 15, 12).getTime(), tokens: tokens(1, 0, 0) });
+		const stats = aggregateUsage([nan, infinite, finite], { ...base, period: "all" });
+		assert.equal(stats.overall.requests.total, 1);
+		assert.equal(stats.overall.tokens.totalTokens, 1);
+	});
+
+	it("filters records by case-insensitive model substring", () => {
+		const astra = rec({ model: "subscription:qdiv0/astra-6.3", tokens: tokens(10, 0, 0) });
+		const other = rec({ model: "subscription:z.ai/glm-5.3-flash", tokens: tokens(100, 0, 0) });
+		const stats = aggregateUsage([astra, other], {
+			...base,
+			period: "all",
+			filters: { model: "ASTRA" },
+		});
+		assert.equal(stats.overall.requests.total, 1);
+		assert.equal(stats.overall.tokens.input, 10);
+		assert.deepEqual(stats.models.map((model) => model.model), ["subscription:qdiv0/astra-6.3"]);
+	});
 });

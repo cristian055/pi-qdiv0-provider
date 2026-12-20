@@ -4,6 +4,25 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.27.0] - 2026-12-20
+
+### Added
+
+- `/qdiv0:stats [today|week|month|all] [model <substring>] [compare] [--project p_…] [--session s_…] [--agent <name>] [--json]` and the read-only `qdiv0_stats` tool report local qdiv0 usage aggregated across Pi sessions from session metadata. Default is local today; `week` covers the last seven local days, `month` the current local month and `all`/historical all recorded history; today/week/month include the previous adjacent period and comparison. Reports tokens, cache hit rate, estimated AI credits and cache savings baseline/amount/percent, rate reliability/source, failed requests, diagnostics and local scan counts per model and overall, with opaque project/session ids and attributable agent filters, and never exposes paths, transcripts, entry ids or response ids. No key, network or telemetry is used.
+- `qdiv0_stats` accepts deterministic local natural-language `query` phrases (periods, model substrings, compare, opaque project/session and agent filters) without an external model or network, plus `json: true` / `--json` structured output. It registers deferred like the other infrequent qdiv0 tools and is discovered through Pi's `tool_search` (or direct fallback); the extension now exposes 32 qdiv0 tools (2 direct, 30 deferred).
+- [docs/local-stats.md](docs/local-stats.md) documents the command, tool, query phrases, filters, report fields, estimates and rate reliability, privacy and limits; `docs/spend-control.md` and README cross-link it.
+
+### Changed
+
+- Local stats uses the currently available live, saved or bundled rates through the shared `priceTokenCounts` math in `src/spend.ts`; estimates are labelled local historical estimates, not billed charges or account balance. Missing rates, missing cache rates, partial pricing and zero-record periods are reported as unknown or partial, never as a known zero.
+- `package.json` and `package-lock.json` are bumped to 0.27.0.
+
+### Fixed
+
+- Zero-record aggregation now keeps price reliability `unknown` instead of `reliable` (R4-001).
+- Equal-token models are ordered by code point instead of locale-dependent collation, and records with non-finite timestamps are rejected during aggregation.
+- The shared aggregator supports case-insensitive model substring filtering.
+
 ## [0.26.0] - 2026-12-20
 
 ### Added

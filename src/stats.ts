@@ -13,6 +13,8 @@ export interface StatsFilter {
 	projectId?: string;
 	sessionId?: string;
 	agent?: string;
+	/** Case-insensitive model id substring filter. */
+	model?: string;
 }
 
 export interface UsageStatsOptions {
@@ -108,7 +110,7 @@ function finalize(acc: Accum, source: PriceSource): AggregateStats {
 	const prompt = acc.tokens.input + acc.tokens.cacheRead + acc.tokens.cacheWrite;
 	const hit = prompt > 0 ? acc.tokens.cacheRead / prompt : 0;
 	let reliability: PriceReliability = "unknown";
-	if (acc.unpriced === 0) reliability = "reliable";
+	if (acc.total > 0 && acc.unpriced === 0) reliability = "reliable";
 	else if (acc.priced > 0) reliability = "partial";
 	const diagnostics: string[] = [];
 	if (acc.failed > 0) diagnostics.push(`${acc.failed} of ${acc.total} requests failed`);
@@ -203,7 +205,15 @@ function matchesFilters(record: LocalUsageRecord, filter: StatsFilter): boolean 
 	if (filter.projectId && record.projectId !== filter.projectId) return false;
 	if (filter.sessionId && record.sessionId !== filter.sessionId) return false;
 	if (filter.agent && record.agent !== filter.agent) return false;
+	const model = filter.model?.trim().toLowerCase();
+	if (model && !record.model.toLowerCase().includes(model)) return false;
 	return true;
+}
+
+function compareModelNames(a: string, b: string): number {
+	if (a < b) return -1;
+	if (a > b) return 1;
+	return 0;
 }
 
 function aggregateRange(
@@ -248,7 +258,7 @@ function aggregateRange(
 		}
 		models.push({ model, ...finalize(acc, resolved.source) });
 	}
-	models.sort((a, b) => b.tokens.totalTokens - a.tokens.totalTokens || a.model.localeCompare(b.model));
+	models.sort((a, b) => b.tokens.totalTokens - a.tokens.totalTokens || compareModelNames(a.model, b.model));
 	const sourceList = [...sources];
 	let overallSource: PriceSource = "missing";
 	if (sourceList.length === 1 && sourceList[0]) overallSource = sourceList[0];
@@ -267,7 +277,9 @@ export function aggregateUsage(
 	const period = options.period ?? "today";
 	const now = options.now ?? new Date();
 	const filter = options.filters ?? {};
-	const filtered = records.filter((record) => matchesFilters(record, filter));
+	const filtered = records.filter(
+		(record) => Number.isFinite(record.timestamp) && matchesFilters(record, filter),
+	);
 	const book = createPriceBook(options);
 	let range: TimeRange;
 	let previousRange: TimeRange | undefined;

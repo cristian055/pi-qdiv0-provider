@@ -15,6 +15,7 @@ Pi package that connects Pi to QDivZero: QDivZero chat models in Pi's model pick
 - **A prompt cache that stays warm.** Pi keeps the qdiv0 prompt cache warm during idle breaks, so the turn after a pause is cheaper.
 - **Deployments, GPUs, keys and credits from Pi.** Commands and agent tools list GPUs and serving endpoints, create, start, stop, update, scale or delete GPU deployments, poll their state, and read your usage, API keys and AI credits.
 - **Spend under control and measured per task.** `/qdiv0:spend` (tool `qdiv0_spend`) shows the local spend breakdown per turn/task and the session total from actual gateway usage and official prices, marking unknown amounts. An optional AI-credit soft budget (`QDIV0_SOFT_BUDGET` or `/qdiv0:budget`) asks before a billable action that would exceed it while never blocking free `unlimited:` models. See [docs/spend-control.md](docs/spend-control.md).
+- **Local usage history.** `/qdiv0:stats` (tool `qdiv0_stats`) aggregates local qdiv0 usage across Pi sessions: default today, week (last seven local days), month, all history, per-model tokens and cache hit rate, estimated AI credits and cache savings with rate reliability, previous-period comparison, model substring and opaque project/session or agent filters. It never exposes paths or transcripts and labels missing rates unknown, not zero. See [docs/local-stats.md](docs/local-stats.md).
 
 ## Quick start
 
@@ -111,7 +112,7 @@ Entries are exact model ids or patterns with `*` wildcards, compared without cas
 
 ## Agent tools
 
-On Pi builds that support `pi.registerTool`, the plugin registers these read and write tools for the agent. By default only `qdiv0_read_document` and `qdiv0_web_search` are visible to the model; the other 29 tools (including `qdiv0_spend` and `qdiv0_budget`) keep their names and behavior but are deferred, and the agent discovers and loads one on demand with Pi's `tool_search` tool, which the plugin turns on at session start. Commands are not affected: every `/qdiv0:*` command works as before. On Pi builds without `tool_search`, every tool falls back to being declared directly. Details and the measured reduction: [docs/tool-exposure.md](docs/tool-exposure.md).
+On Pi builds that support `pi.registerTool`, the plugin registers these read and write tools for the agent. By default only `qdiv0_read_document` and `qdiv0_web_search` are visible to the model; the other 30 tools (including `qdiv0_spend`, `qdiv0_budget` and `qdiv0_stats`) keep their names and behavior but are deferred, and the agent discovers and loads one on demand with Pi's `tool_search` tool, which the plugin turns on at session start. Commands are not affected: every `/qdiv0:*` command works as before. On Pi builds without `tool_search`, every tool falls back to being declared directly. Details and the measured reduction: [docs/tool-exposure.md](docs/tool-exposure.md).
 
 | Tool | What it does |
 | --- | --- |
@@ -123,6 +124,7 @@ On Pi builds that support `pi.registerTool`, the plugin registers these read and
 | `qdiv0_transcribe` | Transcribe a local audio file through QDivZero's audio transcriptions API, print the transcript and optionally save it. Accepts short model aliases and `timeoutMs`. Needs a personal `uk_` key. [docs/media.md](docs/media.md) |
 | `qdiv0_spend` | Local spend view per turn/task and session total (input/cached/output, auxiliary calls, media, deployments, unknown costs). No key or network needed. [docs/spend-control.md](docs/spend-control.md) |
 | `qdiv0_budget` | Show (no arguments) or change the session AI-credit soft budget (`limit` or `off: true`, never both); changes need `confirmed: true` and the Pi confirm dialog, so the model cannot silently weaken or disable it. Free `unlimited:` models are never blocked. [docs/spend-control.md](docs/spend-control.md) |
+| `qdiv0_stats` | Read-only local usage statistics across Pi sessions (default today; week/month/all, model substring, compare, opaque project/session and agent filters). Natural-language `query` and optional `json: true`; reports tokens, hit rate, estimated credits/cache savings and rate reliability, marking missing rates unknown or partial. No key, network, paths or transcripts. [docs/local-stats.md](docs/local-stats.md) |
 | `qdiv0_deployments`, `qdiv0_gpus` | List your GPU deployments and the GPU catalog. [docs/deployments.md](docs/deployments.md) |
 | `qdiv0_deployment`, `qdiv0_usage` | Show one deployment and its usage (24h, 7d or 30d). |
 | `qdiv0_create` | Create a deployment from a Hugging Face repo, auto-start it when it is not starting/running, and default video-generation repos to a 3600 s idle timeout (confirmed). |
@@ -142,13 +144,14 @@ Banked resets use `GET /v1/billing/subscriptions` and `POST /v1/billing/subscrip
 
 ## Commands
 
-`--json` is available on `/qdiv0:models`, `/qdiv0:serving`, `/qdiv0:spend`, `/qdiv0:balance`, `/qdiv0:pricing`, `/qdiv0:deployment`, `/qdiv0:usage`, `/qdiv0:me`, `/qdiv0:accounts` and `/qdiv0:keys`. Chat, `/qdiv0:credits`, `qdiv0_read_document`, `/qdiv0:pricing` and `/qdiv0:model-filter` work without a personal `uk_` key (chat, credits and document reading use the account `tk_` key; pricing and the model filter need no key). Every other command needs a personal `uk_` key; an account `tk_` key is rejected with HTTP 401/403.
+`--json` is available on `/qdiv0:models`, `/qdiv0:serving`, `/qdiv0:spend`, `/qdiv0:stats`, `/qdiv0:balance`, `/qdiv0:pricing`, `/qdiv0:deployment`, `/qdiv0:usage`, `/qdiv0:me`, `/qdiv0:accounts` and `/qdiv0:keys`. Chat, `/qdiv0:credits`, `qdiv0_read_document`, `/qdiv0:pricing` and `/qdiv0:model-filter` work without a personal `uk_` key (chat, credits and document reading use the account `tk_` key; pricing and the model filter need no key). Every other command needs a personal `uk_` key; an account `tk_` key is rejected with HTTP 401/403.
 
 | Command | What it does |
 | --- | --- |
 | `/qdiv0:credits` | AI-credit balance for your subscription. |
 | `/qdiv0:spend [--json]` | Local spend view for the current turn/task and the session total; marks unknown/unpriced amounts. No key needed. |
 | `/qdiv0:budget [<ai credits>\|off]` | Show or set the session AI-credit soft budget; asks before a billable action that would exceed it; free models never blocked. |
+| `/qdiv0:stats [today\|week\|month\|all] [model <substring>] [compare] [--project p_…] [--session s_…] [--agent <name>] [--json]` | Local usage statistics across Pi sessions (default today; week = last seven local days), per model with tokens, cache hit rate, estimated AI credits and cache savings baseline/ratio, rate reliability, errors and diagnostics. Missing rates read unknown/partial, never known zero; local estimates only, not billed charges or account balance. No key or network needed. [docs/local-stats.md](docs/local-stats.md) |
 | `/qdiv0:balance [--json]` | Account billing balance, banked resets and credits consumed this period (personal key). |
 | `/qdiv0:balance use-reset` | Redeem one banked reset (confirmed). |
 | `/qdiv0:pricing [gpus\|models] [query] [--json]` | Public GPU or model prices; no key needed. |
@@ -196,6 +199,8 @@ In Pi, costs are shown with a `$` prefix, but for `qdiv0` these numbers are **AI
 
 Run `/qdiv0:spend` (or tool `qdiv0_spend`) for the local spend view: input, cached input, output and reasoning tokens, auxiliary document/web-search calls, media and deployments, separated by AI credits and EUR, with unknown prices marked and never guessed. Set an AI-credit soft budget with `/qdiv0:budget <credits>` (or `QDIV0_SOFT_BUDGET`); before a billable action that would exceed it, Pi asks with the known cost or estimate, and declining sends nothing. Free `unlimited:` calls are never blocked. Details and known limitations (media per-request pricing, euro-balance actions): [docs/spend-control.md](docs/spend-control.md).
 
+For historical local usage across Pi sessions, run `/qdiv0:stats` (or tool `qdiv0_stats`): today by default, week (last seven local days), month or all history, optionally filtered by model substring, opaque project/session id or attributable agent. It reports tokens, cache hit rate, estimated AI credits and cache savings at currently available live/saved/bundled rates with rate reliability, and marks missing or partial pricing unknown/partial instead of zero. Local estimates are not billed charges or account balance. Details: [docs/local-stats.md](docs/local-stats.md).
+
 ## Configuration and environment variables
 
 | Variable | What it does |
@@ -239,6 +244,7 @@ Or add `qdiv0.json` with `visibleModels` and `hiddenModels`; see [Choosing which
 | `qdiv0_create` reports `The create request outcome is unknown` | The request may or may not have created a deployment. Run `/qdiv0:deployments` to confirm before retrying. |
 | `Could not start deployment …: insufficient balance (HTTP 402)` | Add balance in QDivZero; check `/qdiv0:balance` with a personal key. |
 | `/qdiv0:spend` shows an amount as `unpriced` or unknown | The official price for that model is not published, the gateway did not report usage, or the path is a media/deployment action whose per-request cost is not reported. The plugin never invents a price; see [docs/spend-control.md](docs/spend-control.md). |
+| `/qdiv0:stats` shows `estimated AI credits: unknown` or `rate reliability: partial` | No published current rate exists for a model (or cached input/cache-write tokens lack their rate), or records mix priced and unpriced models; zero records also keep reliability unknown. Unknown is never shown as a known zero; local estimates use currently available rates and are not billed charges or account balance. See [docs/local-stats.md](docs/local-stats.md). |
 | A billable action says `qdiv0 soft budget` and asks, or is refused | The AI-credit soft budget (`QDIV0_SOFT_BUDGET` or `/qdiv0:budget`) would be exceeded or the cost is unknown. Confirm to continue; declining sends no paid request. Free `unlimited:` models never ask. Set `/qdiv0:budget off` to clear it. |
 | A write tool refuses: "needs an interactive Pi session to confirm" or "requires explicit confirmation (confirmed=true)" | Write tools act only in an interactive Pi session after the confirm dialog, and need `confirmed: true` from the agent. |
 | API-key create or revoke returns 401/403 | It needs a personal `uk_` key; an account key is rejected. |
@@ -266,6 +272,7 @@ A successful live refresh publishes the live catalog so Pi saves it, and the nex
 - [docs/deployments.md](docs/deployments.md) — deployments, GPUs, serving endpoints and confirmation.
 - [docs/credits-and-account.md](docs/credits-and-account.md) — credits, balance, pricing, accounts and API keys.
 - [docs/spend-control.md](docs/spend-control.md) — spend view, soft budget, confirmations, unknown prices and limitations.
+- [docs/local-stats.md](docs/local-stats.md) — `/qdiv0:stats` and `qdiv0_stats`: local usage periods, model/agent/project/session filters, natural-language queries, estimates, rate reliability and privacy.
 - [docs/models.md](docs/models.md) — tiers, labels, Fusion, Qwen 3.8 27B alias, filter details and the offline snapshot.
 - [docs/prompt-cache.md](docs/prompt-cache.md) — prompt cache, mid-session notes, warming internals and measurements.
 - [docs/migration.md](docs/migration.md) — migrating from `qdivzero-cli`.

@@ -36,6 +36,7 @@ import {
 	registerSpendTools,
 	setActiveSpendTracker,
 } from "./spend.ts";
+import { registerStatsCommands, registerStatsTools } from "./stats-cli.ts";
 import { createToolSurface, type Qdiv0ToolInfo } from "./tool-exposure.ts";
 import { registerDeploymentsTools, type Qdiv0ToolDefinition } from "./tools.ts";
 import {
@@ -100,6 +101,7 @@ export default async function qdiv0ProviderExtension(
 	if (typeof pi.registerCommand === "function") {
 		const commandPi = { registerCommand: pi.registerCommand.bind(pi) };
 		registerSpendCommands(commandPi, { tracker: spendTracker });
+		registerStatsCommands(commandPi);
 		registerCreditsCommand(commandPi, { fetchImpl: deps.fetchImpl });
 		registerDeploymentsCommands(commandPi, { fetchImpl: deps.fetchImpl, accountId });
 		const opts = { fetchImpl: deps.fetchImpl, accountId, spend: spendTracker };
@@ -151,6 +153,7 @@ export default async function qdiv0ProviderExtension(
 			});
 		}
 		registerSpendTools(toolPi, { tracker: spendTracker });
+		registerStatsTools(toolPi);
 		const opts = { fetchImpl: deps.fetchImpl, accountId, spend: spendTracker };
 		registerDeploymentsTools(toolPi, { fetchImpl: deps.fetchImpl, accountId });
 		registerDocumentTools(toolPi, { fetchImpl: deps.fetchImpl, spend: spendTracker });
