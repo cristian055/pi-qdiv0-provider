@@ -49,12 +49,19 @@ Observed on 2026-12-18: an account with 0 € balance and available AI credits f
 | `duration` | `--duration` | `5` | Integer seconds from 4 to 15. Out-of-range and non-integer values are rejected before any request. |
 | `aspect_ratio` | `--aspect-ratio` | `16:9` | `adaptive`, `21:9`, `16:9`, `4:3`, `1:1`, `3:4` or `9:16`. Unknown values are rejected before any request. |
 | `short_edge` | `--short-edge` | unset | `480` or `768` pixels. Only valid with `aspect_ratio: adaptive`; rejected before any request otherwise. |
-| `references` | `--reference <path>` (repeatable) | unset | Local image paths attached in order as `input_reference` multipart fields. Each file must exist, be a readable file and be at most 30 MB (31,457,280 bytes); all are validated before any request. |
+| `seed` | `--seed` | unset | Optional random seed, an integer >= 0, sent as `seed`. Omitted when unset. |
+| `width` | `--width` | unset | Output width in pixels, an integer from 256 to 5760, sent as `width`. Must be provided together with `height`; rejected before any request otherwise. |
+| `height` | `--height` | unset | Output height in pixels, an integer from 256 to 5760, sent as `height`. Must be provided together with `width`; rejected before any request otherwise. |
+| `num_inference_steps` | `--num-inference-steps` | unset | Inference steps, an integer from 1 to 200, sent as `num_inference_steps`. Omitted when unset. |
+| `flow_shift` | `--flow-shift` | unset | Non-negative number sent as `flow_shift`. Omitted when unset. |
+| `audio_flow_shift` | `--audio-flow-shift` | unset | Non-negative number sent as `audio_flow_shift`. Omitted when unset. |
+| `references` | `--reference <path>` (repeatable) | unset | Local image paths (each up to 30 MB / 31,457,280 bytes) and local video paths (each up to 50 MB / 52,428,800 bytes) attached in order as `input_reference` fields. Each file must exist, be a readable file and respect the per-task limits below; all are validated before any request. |
+| `audio_reference` | `--audio-reference <path>` | unset | Local audio reference file (`wav`, `mp3`, `m4a`, `ogg` or `flac`, up to 15 MB / 15,728,640 bytes) attached as `audio_reference`. Only valid with task `ref2va` and requires at least one image or video reference. Validated before any request. |
 | `outputPath` | `--output` | temp folder | Where to save the MP4. Relative paths resolve against the current working directory. |
 | `wait` | `--no-wait` (or `--wait`) | `true` | Wait for the job, then download. `false` returns right after submission. |
 | `timeoutMs` | `--timeout-ms` | `600000` | Bounded wait for the job to finish, clamped to 5000–1800000 ms. |
 | `jobId` | `--job <id>` | unset | Existing job id. Use it with `action` instead of `model` and `prompt`. |
-| `action` | `--action` or positional after `--job` | `status` | For an existing job: `status`, `cancel` or `download`. |
+| `action` | `--action` or positional after `--job` | `status` | For an existing job: `status`, `cancel` or `download` (requires `jobId`). Use `list` without `jobId` (or `--list`) to list the account's recent video jobs. |
 | `audio` | `--audio <path>` | unset | Local audio file to combine with the saved video: `wav`, `mp3`, `m4a`, `ogg` or `flac`. The file must exist, be a readable file and have a supported extension; all checks run before any request or ffmpeg call. |
 | `audioMode` | `--audio-mode` | `mix` | `mix` keeps both tracks (voice at 1.0 and the video's own audio at `videoAudioVolume`); `replace` drops the native video audio. |
 | `videoAudioVolume` | `--video-audio-volume` | `0.35` | Number from 0 to 1 for the video's own audio in `mix` mode. Only valid with `audioMode: mix`. |
@@ -100,12 +107,28 @@ The blog mentions `i2v` only for H3 Lite; the video-jobs API observed on 2026-12
 
 The tool calls the same endpoints the QDivZero gateway exposes:
 
-- `POST /video-jobs` with `Authorization: Bearer <personal uk_ key>`, `X-Account-Id: <account id>` and `Idempotency-Key: <UUID>`, multipart/form-data fields `model`, `task`, `prompt`, `duration`, `aspect_ratio`, optional `short_edge`, and one or more `input_reference` image files. Success returns HTTP 202 with `{ id, model, prompt, status: "queued", ... }`.
+- `POST /video-jobs` with `Authorization: Bearer <personal uk_ key>`, `X-Account-Id: <account id>` and `Idempotency-Key: <UUID>`, multipart/form-data fields `model`, `task`, `prompt`, `duration`, `aspect_ratio`, optional `short_edge`, optional `seed`, `width`, `height`, `num_inference_steps`, `flow_shift` and `audio_flow_shift` (each omitted when unset), one or more `input_reference` image or video files, and optional `audio_reference` audio file. Success returns HTTP 202 with `{ id, model, prompt, status: "queued", ... }`.
+- `GET /video-jobs` returns up to 100 unexpired account-owned jobs, newest first, as `{ data: [...] }`. Each job carries `id`, `status`, `model`, `created_at` and the other documented job fields.
 - `GET /video-jobs/<id>` returns the job. Status values observed: `queued`, `running`, `succeeded`, `failed`, `cancelled`. A failed job carries `error` (for example `Video generation failed at the runtime`).
 - `POST /video-jobs/<id>/cancel` returns HTTP 200 with the job (`cancel_requested: true`).
 - `GET /video-jobs/<id>/content` returns `{ url, download_url }`. The tool downloads the MP4 from `download_url` when present, otherwise from `url`, and sends the `Authorization` header only when that URL has the same origin as the QDivZero API.
 
 `short_edge` is only valid with `aspect_ratio: adaptive`. The gateway rejects the pair `short_edge` without `adaptive` with HTTP 400 `short_edge requires adaptive aspect_ratio`, and the tool also rejects it locally before any request.
+
+A call that sets none of the new fields sends the same multipart fields, in the same order, as before these fields existed.
+
+### Reference limits
+
+The documented limits are enforced locally before any request, and a violation returns a warning saying `Nothing was sent.`:
+
+- Images: `png`, `jpg`, `jpeg`, `webp` or `gif`; each file up to 30 MB (31,457,280 bytes).
+- Videos: `mp4`, `mov`, `webm`, `m4v` or `mkv`; each file up to 50 MB (52,428,800 bytes). Video references are only supported with task `ref2va`.
+- Audio reference: `wav`, `mp3`, `m4a`, `ogg` or `flac`; up to 15 MB (15,728,640 bytes). Only valid with task `ref2va`, and it requires at least one image or video reference.
+- `fl2va`: up to 2 image references.
+- `ref2va`: up to 9 images, up to 3 videos and up to 12 references in total, plus at most one audio reference.
+- Aggregate references plus audio reference: at most 64 MB (67,108,864 bytes).
+
+The documented range for the new numeric fields is also enforced locally: `seed` integer >= 0; `width` and `height` integers from 256 to 5760 and provided together; `num_inference_steps` integer from 1 to 200; `flow_shift` and `audio_flow_shift` numbers >= 0.
 
 ## Pitfalls, errors and timings
 
@@ -133,6 +156,29 @@ Use `jobId` with `action` to inspect or manage a job without submitting a new on
 ```
 
 After a timed-out wait, check the job later with `action: "status"` (or `download` once it has succeeded) using the returned `jobId`. Do not submit the same clip again blindly: each submit creates a new job and a new `Idempotency-Key`.
+
+## Listing recent jobs
+
+List the account's recent video jobs (up to 100, newest first) with `action: "list"` and no `jobId`, or with `/qdiv0:video --list`:
+
+```json
+{ "action": "list" }
+```
+
+```text
+/qdiv0:video --list
+```
+
+The result prints each job's `id`, `status`, `model` when returned and created time, followed by a hint to use `status` or `download` with a `jobId`. An empty list reports that no video jobs were returned, and gateway errors (including the personal-key error on 401/403) are reported as errors without claiming success.
+
+Example output:
+
+```text
+Video jobs (2):
+id=vj_abc123 · status=succeeded · model=h3-release-video · created=2026-12-18T10:00:00Z
+id=vj_def456 · status=running · created=2026-12-18T10:05:00Z
+Check one with /qdiv0:video --job <id> --action status or download, or qdiv0_video with jobId "<id>" and action "status" or "download".
+```
 
 ## Related documentation
 

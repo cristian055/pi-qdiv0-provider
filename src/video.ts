@@ -34,12 +34,26 @@ export const MAX_VIDEO_DURATION = 15;
 export const DEFAULT_VIDEO_ASPECT_RATIO = "16:9";
 export const MAX_VIDEO_PROMPT_CHARS = 7000;
 export const MAX_VIDEO_REFERENCE_BYTES = 30 * 1024 * 1024;
+export const MAX_VIDEO_VIDEO_REFERENCE_BYTES = 50 * 1024 * 1024;
+export const MAX_VIDEO_AUDIO_REFERENCE_BYTES = 15 * 1024 * 1024;
+export const MAX_VIDEO_REFERENCES_TOTAL_BYTES = 64 * 1024 * 1024;
+export const MIN_VIDEO_DIMENSION = 256;
+export const MAX_VIDEO_DIMENSION = 5760;
+export const MIN_VIDEO_INFERENCE_STEPS = 1;
+export const MAX_VIDEO_INFERENCE_STEPS = 200;
+export const MAX_VIDEO_FL2VA_IMAGES = 2;
+export const MAX_VIDEO_REF2VA_IMAGES = 9;
+export const MAX_VIDEO_REF2VA_VIDEOS = 3;
+export const MAX_VIDEO_REF2VA_TOTAL = 12;
+export const VIDEO_REFERENCE_VIDEO_FORMATS = ["mp4", "mov", "webm", "m4v", "mkv"] as const;
 export const DEFAULT_VIDEO_TIMEOUT_MS = 600_000;
 export const MIN_VIDEO_TIMEOUT_MS = 5_000;
 export const MAX_VIDEO_TIMEOUT_MS = 1_800_000;
 export const DEFAULT_VIDEO_POLL_INTERVAL_MS = 5_000;
 export const VIDEO_AUDIO_MODES = ["mix", "replace"] as const;
 export const VIDEO_AUDIO_FORMATS = ["wav", "mp3", "m4a", "ogg", "flac"] as const;
+export const VIDEO_REFERENCE_AUDIO_FORMATS = VIDEO_AUDIO_FORMATS;
+export const VIDEO_LIST_ACTION = "list";
 export const DEFAULT_VIDEO_AUDIO_MODE = "mix";
 export const DEFAULT_VIDEO_AUDIO_VOLUME = 0.35;
 
@@ -48,7 +62,7 @@ const SUBMIT_TIMEOUT_MS = 120_000;
 const DOWNLOAD_TIMEOUT_MS = 120_000;
 
 export const VIDEO_USAGE =
-	"Usage: /qdiv0:video <model> <prompt> [--task t2va|fl2va|ref2va] [--duration 4-15] [--aspect-ratio adaptive|21:9|16:9|4:3|1:1|3:4|9:16] [--short-edge 480|768] [--reference <path>]... [--audio <path>] [--audio-mode mix|replace] [--video-audio-volume 0-1] [--output <path>] [--no-wait] [--timeout-ms <ms>] or /qdiv0:video --job <id> [--action status|cancel|download] [--output <path>]";
+	"Usage: /qdiv0:video <model> <prompt> [--task t2va|fl2va|ref2va] [--duration 4-15] [--aspect-ratio adaptive|21:9|16:9|4:3|1:1|3:4|9:16] [--short-edge 480|768] [--seed <n>] [--width <px> --height <px>] [--num-inference-steps 1-200] [--flow-shift <n>] [--audio-flow-shift <n>] [--reference <path>]... [--audio-reference <path>] [--audio <path>] [--audio-mode mix|replace] [--video-audio-volume 0-1] [--output <path>] [--no-wait] [--timeout-ms <ms>] or /qdiv0:video --list or /qdiv0:video --job <id> [--action status|cancel|download] [--output <path>]";
 
 export interface Qdiv0VideoResultText {
 	text: string;
@@ -157,6 +171,13 @@ export interface Qdiv0VideoParams {
 	aspect_ratio?: unknown;
 	short_edge?: unknown;
 	references?: unknown;
+	seed?: unknown;
+	width?: unknown;
+	height?: unknown;
+	num_inference_steps?: unknown;
+	flow_shift?: unknown;
+	audio_flow_shift?: unknown;
+	audio_reference?: unknown;
 	outputPath?: unknown;
 	wait?: unknown;
 	timeoutMs?: unknown;
@@ -170,6 +191,23 @@ export interface Qdiv0VideoParams {
 interface PreparedReference {
 	name: string;
 	bytes: Buffer;
+	mimeType: string;
+	kind: "image" | "video";
+}
+
+interface ReferenceEntry {
+	entry: string;
+	resolved: string;
+	name: string;
+	kind: "image" | "video";
+	size: number;
+	mimeType: string;
+}
+
+interface PreparedAudioReference {
+	name: string;
+	bytes: Buffer;
+	mimeType: string;
 }
 
 interface PreparedSubmit {
@@ -179,7 +217,14 @@ interface PreparedSubmit {
 	duration: number;
 	aspectRatio: string;
 	shortEdge?: number;
+	seed?: number;
+	width?: number;
+	height?: number;
+	numInferenceSteps?: number;
+	flowShift?: number;
+	audioFlowShift?: number;
 	references: PreparedReference[];
+	audioReference?: PreparedAudioReference;
 	warnings: string[];
 	outputPath?: string;
 	wait: boolean;
@@ -275,6 +320,29 @@ function referenceMimeType(name: string): string {
 	if (lower.endsWith(".webp")) return "image/webp";
 	if (lower.endsWith(".gif")) return "image/gif";
 	return "application/octet-stream";
+}
+
+const VIDEO_REFERENCE_MIME_TYPES: Record<string, string> = {
+	".mp4": "video/mp4",
+	".mov": "video/quicktime",
+	".webm": "video/webm",
+	".m4v": "video/x-m4v",
+	".mkv": "video/x-matroska",
+};
+
+const AUDIO_REFERENCE_MIME_TYPES: Record<string, string> = {
+	".wav": "audio/wav",
+	".mp3": "audio/mpeg",
+	".m4a": "audio/mp4",
+	".ogg": "audio/ogg",
+	".flac": "audio/flac",
+};
+
+function referenceKindAndMime(name: string): { kind: "image" | "video"; mimeType: string } {
+	const ext = extname(name).toLowerCase();
+	const videoMime = VIDEO_REFERENCE_MIME_TYPES[ext];
+	if (videoMime) return { kind: "video", mimeType: videoMime };
+	return { kind: "image", mimeType: referenceMimeType(name) };
 }
 
 function safeFileName(jobId: string): string {
@@ -375,54 +443,174 @@ async function gatewayMessageOf(response: Response): Promise<string | undefined>
 	return undefined;
 }
 
-async function validateReferences(
+async function prepareReferences(
 	raw: unknown,
+	task: string,
 	ctx: Qdiv0VideoContext,
 	options: Qdiv0VideoOptions,
 	fs: Qdiv0VideoFsOps,
-): Promise<
-	| { ok: true; references: PreparedReference[]; warnings: string[] }
-	| { ok: false; result: Qdiv0VideoResultText }
-> {
-	if (raw === undefined || raw === null) return { ok: true, references: [], warnings: [] };
+): Promise<{ ok: true; entries: ReferenceEntry[]; totalBytes: number } | { ok: false; result: Qdiv0VideoResultText }> {
+	if (raw === undefined || raw === null) return { ok: true, entries: [], totalBytes: 0 };
 	if (!Array.isArray(raw)) return { ok: false, result: warn("references must be an array of local image paths. Nothing was sent.") };
 	const baseDir = baseDirectory(ctx, options);
-	const references: PreparedReference[] = [];
-	const warnings: string[] = [];
+	const entries: ReferenceEntry[] = [];
+	let totalBytes = 0;
 	for (const entry of raw) {
 		if (typeof entry !== "string" || entry.trim().length === 0) {
 			return { ok: false, result: warn("Reference image path must be a non-empty string. Nothing was sent.") };
 		}
 		const resolved = resolve(baseDir, entry);
+		const { kind, mimeType } = referenceKindAndMime(entry);
 		let fileStat: Qdiv0VideoStatLike;
 		try {
 			fileStat = await fs.stat(resolved);
 		} catch {
-			return { ok: false, result: warn(`Reference image not found: ${entry}. Nothing was sent.`) };
+			return { ok: false, result: warn(`Reference ${kind} not found: ${entry}. Nothing was sent.`) };
 		}
 		if (!fileStat.isFile()) {
-			return { ok: false, result: warn(`Reference image is not a file: ${entry}. Nothing was sent.`) };
+			return { ok: false, result: warn(`Reference ${kind} is not a file: ${entry}. Nothing was sent.`) };
 		}
-		if (!Number.isFinite(fileStat.size) || fileStat.size > MAX_VIDEO_REFERENCE_BYTES) {
+		const limit = kind === "video" ? MAX_VIDEO_VIDEO_REFERENCE_BYTES : MAX_VIDEO_REFERENCE_BYTES;
+		const limitLabel = kind === "video" ? "50 MB" : "30 MB";
+		if (!Number.isFinite(fileStat.size) || fileStat.size > limit) {
 			return {
 				ok: false,
 				result: warn(
-					`Reference image ${entry} is ${fileStat.size} bytes; the limit is ${MAX_VIDEO_REFERENCE_BYTES} bytes (30 MB). Nothing was sent.`,
+					`Reference ${kind} ${entry} is ${fileStat.size} bytes; the limit is ${limit} bytes (${limitLabel}). Nothing was sent.`,
 				),
 			};
 		}
+		totalBytes += fileStat.size;
+		entries.push({ entry, resolved, name: basename(resolved), kind, size: fileStat.size, mimeType });
+	}
+	const images = entries.filter((item) => item.kind === "image");
+	const videos = entries.filter((item) => item.kind === "video");
+	if (task !== "ref2va" && videos.length > 0) {
+		return {
+			ok: false,
+			result: warn(
+				`Video reference ${videos[0]!.entry} is only supported with task ref2va (got "${task}"). Nothing was sent.`,
+			),
+		};
+	}
+	if (task === "fl2va" && images.length > MAX_VIDEO_FL2VA_IMAGES) {
+		return {
+			ok: false,
+			result: warn(
+				`FL2VA accepts at most ${MAX_VIDEO_FL2VA_IMAGES} image references (got ${images.length}). Nothing was sent.`,
+			),
+		};
+	}
+	if (task === "ref2va") {
+		if (images.length > MAX_VIDEO_REF2VA_IMAGES) {
+			return {
+				ok: false,
+				result: warn(
+					`Ref2VA accepts at most ${MAX_VIDEO_REF2VA_IMAGES} image references (got ${images.length}). Nothing was sent.`,
+				),
+			};
+		}
+		if (videos.length > MAX_VIDEO_REF2VA_VIDEOS) {
+			return {
+				ok: false,
+				result: warn(
+					`Ref2VA accepts at most ${MAX_VIDEO_REF2VA_VIDEOS} video references (got ${videos.length}). Nothing was sent.`,
+				),
+			};
+		}
+		if (entries.length > MAX_VIDEO_REF2VA_TOTAL) {
+			return {
+				ok: false,
+				result: warn(
+					`Ref2VA accepts at most ${MAX_VIDEO_REF2VA_TOTAL} references in total (got ${entries.length}). Nothing was sent.`,
+				),
+			};
+		}
+	}
+	return { ok: true, entries, totalBytes };
+}
+
+async function prepareAudioReference(
+	raw: unknown,
+	task: string,
+	visualReferences: number,
+	referencesBytes: number,
+	ctx: Qdiv0VideoContext,
+	options: Qdiv0VideoOptions,
+	fs: Qdiv0VideoFsOps,
+): Promise<{ ok: true; audioReference?: PreparedAudioReference } | { ok: false; result: Qdiv0VideoResultText }> {
+	if (raw === undefined || raw === null) return { ok: true };
+	if (typeof raw !== "string" || raw.trim().length === 0) {
+		return audioInvalid("audio_reference must be a non-empty file path.");
+	}
+	const rawPath = raw.trim();
+	if (task !== "ref2va") {
+		return audioInvalid(`audio_reference is only valid with task ref2va (got "${task}").`);
+	}
+	if (visualReferences === 0) {
+		return audioInvalid("audio_reference requires at least one image or video reference.");
+	}
+	const resolved = resolve(baseDirectory(ctx, options), rawPath);
+	const ext = extname(resolved).toLowerCase();
+	const format = ext.startsWith(".") ? ext.slice(1) : ext;
+	if (!(VIDEO_REFERENCE_AUDIO_FORMATS as readonly string[]).includes(format)) {
+		return audioInvalid(
+			`Unsupported audio reference format "${ext || "(none)"}". Supported audio reference formats: ${VIDEO_REFERENCE_AUDIO_FORMATS.join(", ")}.`,
+		);
+	}
+	let fileStat: Qdiv0VideoStatLike;
+	try {
+		fileStat = await fs.stat(resolved);
+	} catch {
+		return audioInvalid(`Audio reference not found: ${rawPath}.`);
+	}
+	if (!fileStat.isFile()) return audioInvalid(`Audio reference is not a file: ${rawPath}.`);
+	if (!Number.isFinite(fileStat.size) || fileStat.size > MAX_VIDEO_AUDIO_REFERENCE_BYTES) {
+		return audioInvalid(
+			`Audio reference ${rawPath} is ${fileStat.size} bytes; the limit is ${MAX_VIDEO_AUDIO_REFERENCE_BYTES} bytes (15 MB).`,
+		);
+	}
+	const total = referencesBytes + fileStat.size;
+	if (total > MAX_VIDEO_REFERENCES_TOTAL_BYTES) {
+		return audioInvalid(
+			`References and audio reference total ${total} bytes; the limit is ${MAX_VIDEO_REFERENCES_TOTAL_BYTES} bytes (64 MB).`,
+		);
+	}
+	let bytes: Buffer;
+	try {
+		bytes = await fs.readFile(resolved);
+	} catch {
+		return audioInvalid(`Audio reference is not readable: ${rawPath}.`);
+	}
+	const mimeType = AUDIO_REFERENCE_MIME_TYPES[ext] ?? "application/octet-stream";
+	return { ok: true, audioReference: { name: basename(resolved), bytes, mimeType } };
+}
+
+async function materializeReferences(
+	entries: ReferenceEntry[],
+	fs: Qdiv0VideoFsOps,
+): Promise<
+	| { ok: true; references: PreparedReference[]; warnings: string[] }
+	| { ok: false; result: Qdiv0VideoResultText }
+> {
+	const references: PreparedReference[] = [];
+	const warnings: string[] = [];
+	for (const item of entries) {
 		let bytes: Buffer;
 		try {
-			bytes = await fs.readFile(resolved);
+			bytes = await fs.readFile(item.resolved);
 		} catch {
-			return { ok: false, result: warn(`Reference image is not readable: ${entry}. Nothing was sent.`) };
+			return {
+				ok: false,
+				result: warn(`Reference ${item.kind} is not readable: ${item.entry}. Nothing was sent.`),
+			};
 		}
-		if (pngHasAlpha(bytes)) {
+		if (item.kind === "image" && pngHasAlpha(bytes)) {
 			warnings.push(
-				`Warning: reference image ${entry} has an alpha channel (transparent PNG). The runtime may accept it and then fail after a few seconds with "Video generation failed at the runtime"; flatten transparent logos onto an opaque background (JPEG or opaque PNG) before submitting.`,
+				`Warning: reference image ${item.entry} has an alpha channel (transparent PNG). The runtime may accept it and then fail after a few seconds with "Video generation failed at the runtime"; flatten transparent logos onto an opaque background (JPEG or opaque PNG) before submitting.`,
 			);
 		}
-		references.push({ name: basename(resolved), bytes });
+		references.push({ name: item.name, bytes, mimeType: item.mimeType, kind: item.kind });
 	}
 	return { ok: true, references, warnings };
 }
@@ -713,6 +901,103 @@ async function prepareSubmit(
 		shortEdge = value;
 	}
 
+	let seed: number | undefined;
+	if (params.seed !== undefined && params.seed !== null) {
+		const value = params.seed;
+		if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+			return {
+				ok: false,
+				result: warn(`Invalid seed ${String(value)}. seed must be an integer >= 0. Nothing was sent.`),
+			};
+		}
+		seed = value;
+	}
+
+	let width: number | undefined;
+	let height: number | undefined;
+	const hasWidth = params.width !== undefined && params.width !== null;
+	const hasHeight = params.height !== undefined && params.height !== null;
+	if (hasWidth !== hasHeight) {
+		return { ok: false, result: warn("width and height must be provided together. Nothing was sent.") };
+	}
+	if (hasWidth && hasHeight) {
+		const widthValue = params.width;
+		if (
+			typeof widthValue !== "number" ||
+			!Number.isInteger(widthValue) ||
+			widthValue < MIN_VIDEO_DIMENSION ||
+			widthValue > MAX_VIDEO_DIMENSION
+		) {
+			return {
+				ok: false,
+				result: warn(
+					`Invalid width ${String(widthValue)}. width must be an integer from ${MIN_VIDEO_DIMENSION} to ${MAX_VIDEO_DIMENSION}. Nothing was sent.`,
+				),
+			};
+		}
+		const heightValue = params.height;
+		if (
+			typeof heightValue !== "number" ||
+			!Number.isInteger(heightValue) ||
+			heightValue < MIN_VIDEO_DIMENSION ||
+			heightValue > MAX_VIDEO_DIMENSION
+		) {
+			return {
+				ok: false,
+				result: warn(
+					`Invalid height ${String(heightValue)}. height must be an integer from ${MIN_VIDEO_DIMENSION} to ${MAX_VIDEO_DIMENSION}. Nothing was sent.`,
+				),
+			};
+		}
+		width = widthValue;
+		height = heightValue;
+	}
+
+	let numInferenceSteps: number | undefined;
+	if (params.num_inference_steps !== undefined && params.num_inference_steps !== null) {
+		const value = params.num_inference_steps;
+		if (
+			typeof value !== "number" ||
+			!Number.isInteger(value) ||
+			value < MIN_VIDEO_INFERENCE_STEPS ||
+			value > MAX_VIDEO_INFERENCE_STEPS
+		) {
+			return {
+				ok: false,
+				result: warn(
+					`Invalid num_inference_steps ${String(value)}. num_inference_steps must be an integer from ${MIN_VIDEO_INFERENCE_STEPS} to ${MAX_VIDEO_INFERENCE_STEPS}. Nothing was sent.`,
+				),
+			};
+		}
+		numInferenceSteps = value;
+	}
+
+	let flowShift: number | undefined;
+	if (params.flow_shift !== undefined && params.flow_shift !== null) {
+		const value = params.flow_shift;
+		if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+			return {
+				ok: false,
+				result: warn(`Invalid flow_shift ${String(value)}. flow_shift must be a number >= 0. Nothing was sent.`),
+			};
+		}
+		flowShift = value;
+	}
+
+	let audioFlowShift: number | undefined;
+	if (params.audio_flow_shift !== undefined && params.audio_flow_shift !== null) {
+		const value = params.audio_flow_shift;
+		if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+			return {
+				ok: false,
+				result: warn(
+					`Invalid audio_flow_shift ${String(value)}. audio_flow_shift must be a number >= 0. Nothing was sent.`,
+				),
+			};
+		}
+		audioFlowShift = value;
+	}
+
 	let wait = true;
 	if (params.wait !== undefined && params.wait !== null) {
 		if (typeof params.wait !== "boolean") {
@@ -742,8 +1027,28 @@ async function prepareSubmit(
 	}
 
 	const fs = videoFs(options);
-	const referencesResult = await validateReferences(params.references, ctx, options, fs);
+	const referencesResult = await prepareReferences(params.references, task, ctx, options, fs);
 	if (!referencesResult.ok) return { ok: false, result: referencesResult.result };
+	if (referencesResult.totalBytes > MAX_VIDEO_REFERENCES_TOTAL_BYTES) {
+		return {
+			ok: false,
+			result: warn(
+				`References and audio reference total ${referencesResult.totalBytes} bytes; the limit is ${MAX_VIDEO_REFERENCES_TOTAL_BYTES} bytes (64 MB). Nothing was sent.`,
+			),
+		};
+	}
+	const audioReferenceResult = await prepareAudioReference(
+		params.audio_reference,
+		task,
+		referencesResult.entries.length,
+		referencesResult.totalBytes,
+		ctx,
+		options,
+		fs,
+	);
+	if (!audioReferenceResult.ok) return { ok: false, result: audioReferenceResult.result };
+	const referencesMaterialized = await materializeReferences(referencesResult.entries, fs);
+	if (!referencesMaterialized.ok) return { ok: false, result: referencesMaterialized.result };
 	const audioResult = await prepareAudioOptions(params, ctx, options, fs);
 	if (!audioResult.ok) return { ok: false, result: audioResult.result };
 
@@ -756,8 +1061,15 @@ async function prepareSubmit(
 			duration,
 			aspectRatio,
 			shortEdge,
-			references: referencesResult.references,
-			warnings: referencesResult.warnings,
+			seed,
+			width,
+			height,
+			numInferenceSteps,
+			flowShift,
+			audioFlowShift,
+			references: referencesMaterialized.references,
+			audioReference: audioReferenceResult.audioReference,
+			warnings: referencesMaterialized.warnings,
 			outputPath,
 			wait,
 			timeoutMs,
@@ -774,9 +1086,27 @@ function buildSubmitForm(prepared: PreparedSubmit): FormData {
 	form.append("duration", String(prepared.duration));
 	form.append("aspect_ratio", prepared.aspectRatio);
 	if (prepared.shortEdge !== undefined) form.append("short_edge", String(prepared.shortEdge));
+	if (prepared.seed !== undefined) form.append("seed", String(prepared.seed));
+	if (prepared.width !== undefined && prepared.height !== undefined) {
+		form.append("width", String(prepared.width));
+		form.append("height", String(prepared.height));
+	}
+	if (prepared.numInferenceSteps !== undefined) {
+		form.append("num_inference_steps", String(prepared.numInferenceSteps));
+	}
+	if (prepared.flowShift !== undefined) form.append("flow_shift", String(prepared.flowShift));
+	if (prepared.audioFlowShift !== undefined) {
+		form.append("audio_flow_shift", String(prepared.audioFlowShift));
+	}
 	for (const reference of prepared.references) {
-		const blob = new Blob([new Uint8Array(reference.bytes)], { type: referenceMimeType(reference.name) });
+		const blob = new Blob([new Uint8Array(reference.bytes)], { type: reference.mimeType });
 		form.append("input_reference", blob, reference.name);
+	}
+	if (prepared.audioReference) {
+		const blob = new Blob([new Uint8Array(prepared.audioReference.bytes)], {
+			type: prepared.audioReference.mimeType,
+		});
+		form.append("audio_reference", blob, prepared.audioReference.name);
 	}
 	return form;
 }
@@ -1204,6 +1534,51 @@ async function runSubmit(
 	}
 }
 
+async function runListJobs(
+	ctx: Qdiv0VideoContext,
+	options: Qdiv0VideoOptions,
+	signal: AbortSignal | undefined,
+): Promise<Qdiv0VideoResultText> {
+	const apiKey = await resolveKey(ctx, options);
+	if (!apiKey) return warn(MISSING_KEY_MESSAGE);
+	const accountId = options.accountId?.();
+	let payload: unknown;
+	try {
+		payload = await qdiv0Request({
+			apiKey,
+			method: "GET",
+			path: VIDEO_JOBS_PATH,
+			accountId,
+			fetch: options.fetchImpl,
+			signal,
+			noun: "video jobs",
+			timeoutMs: API_REQUEST_TIMEOUT_MS,
+		});
+	} catch (error) {
+		if (signal?.aborted) return cancelledResult();
+		if (error instanceof Qdiv0HttpError && (error.status === 401 || error.status === 403)) {
+			return fail(personalKeyMessage(NOUN, error.status));
+		}
+		return fail(`Could not list qdiv0 video jobs: ${errorText(error)}`);
+	}
+	const record = asRecord(payload);
+	const data = record?.data;
+	if (!Array.isArray(data)) return fail("qdiv0 video jobs list returned an invalid payload.");
+	if (data.length === 0) return info("No qdiv0 video jobs were returned for this account.");
+	const lines = [`Video jobs (${data.length}):`];
+	for (const item of data) {
+		const job = asRecord(item) ?? {};
+		const parts = [`id=${display(job.id)}`, `status=${statusOf(job)}`];
+		if (typeof job.model === "string" && job.model.length > 0) parts.push(`model=${job.model}`);
+		parts.push(`created=${display(job.created_at)}`);
+		lines.push(parts.join(" · "));
+	}
+	lines.push(
+		'Check one with /qdiv0:video --job <id> --action status or download, or qdiv0_video with jobId "<id>" and action "status" or "download".',
+	);
+	return info(lines.join("\n"));
+}
+
 async function runVideo(
 	params: Qdiv0VideoParams,
 	ctx: Qdiv0VideoContext,
@@ -1216,6 +1591,7 @@ async function runVideo(
 		return runExistingJob(jobId, params, ctx, options, signal);
 	}
 	if (params.action !== undefined && params.action !== null) {
+		if (params.action === VIDEO_LIST_ACTION) return runListJobs(ctx, options, signal);
 		return warn("action is only valid with jobId. Nothing was sent.");
 	}
 	return runSubmit(params, ctx, options, signal);
@@ -1270,12 +1646,17 @@ function parseCommandArgs(args: string): { params?: Qdiv0VideoParams; error?: st
 	const params: Qdiv0VideoParams = {};
 	const positionals: string[] = [];
 	let waitFlag: boolean | undefined;
+	let listFlag = false;
 	let jobSeen = false;
 	let actionFlag: string | undefined;
 	const references: string[] = [];
 
 	for (let i = 0; i < tokens.length; i++) {
 		const token = tokens[i] ?? "";
+		if (token === "--list") {
+			listFlag = true;
+			continue;
+		}
 		if (token === "--no-wait") {
 			waitFlag = false;
 			continue;
@@ -1289,7 +1670,14 @@ function parseCommandArgs(args: string): { params?: Qdiv0VideoParams; error?: st
 			token === "--duration" ||
 			token === "--aspect-ratio" ||
 			token === "--short-edge" ||
+			token === "--seed" ||
+			token === "--width" ||
+			token === "--height" ||
+			token === "--num-inference-steps" ||
+			token === "--flow-shift" ||
+			token === "--audio-flow-shift" ||
 			token === "--reference" ||
+			token === "--audio-reference" ||
 			token === "--output" ||
 			token === "--timeout-ms" ||
 			token === "--job" ||
@@ -1304,7 +1692,14 @@ function parseCommandArgs(args: string): { params?: Qdiv0VideoParams; error?: st
 			else if (token === "--duration") params.duration = parseNumeric(value);
 			else if (token === "--aspect-ratio") params.aspect_ratio = value;
 			else if (token === "--short-edge") params.short_edge = parseNumeric(value);
+			else if (token === "--seed") params.seed = parseNumeric(value);
+			else if (token === "--width") params.width = parseNumeric(value);
+			else if (token === "--height") params.height = parseNumeric(value);
+			else if (token === "--num-inference-steps") params.num_inference_steps = parseNumeric(value);
+			else if (token === "--flow-shift") params.flow_shift = parseNumeric(value);
+			else if (token === "--audio-flow-shift") params.audio_flow_shift = parseNumeric(value);
 			else if (token === "--reference") references.push(value);
+			else if (token === "--audio-reference") params.audio_reference = value;
 			else if (token === "--output") params.outputPath = value;
 			else if (token === "--audio") params.audio = value;
 			else if (token === "--audio-mode") params.audioMode = value;
@@ -1322,6 +1717,13 @@ function parseCommandArgs(args: string): { params?: Qdiv0VideoParams; error?: st
 		positionals.push(token);
 	}
 	if (references.length > 0) params.references = references;
+
+	if (listFlag) {
+		if (positionals.length > 0 || jobSeen || actionFlag !== undefined || Object.keys(params).length > 0) {
+			return { error: VIDEO_USAGE };
+		}
+		return { params: { action: VIDEO_LIST_ACTION } };
+	}
 
 	if (jobSeen) {
 		if (positionals.length > 1) return { error: VIDEO_USAGE };
@@ -1370,7 +1772,7 @@ export interface Qdiv0VideoToolDefinition {
 }
 
 const VIDEO_TOOL_DESCRIPTION =
-	"Generate video through QDivZero's video-jobs API and save the MP4; use this instead of writing throwaway scripts or calling /video-jobs directly. Pass model (a video serving name such as h3-release-video, public:h3-lite or a short alias like h3-lite; list yours with /qdiv0:serving or /qdiv0:deployments) and prompt (up to 7000 characters): the tool submits the job with one Idempotency-Key, waits for it, downloads the MP4 and reports the saved path. task defaults to t2va (text to video); fl2va is first/last frame and ref2va uses reference images. duration is 4-15 integer seconds (default 5); aspect_ratio is adaptive, 21:9, 16:9, 4:3, 1:1, 3:4 or 9:16 (default 16:9); short_edge (480 or 768) is only valid with aspect_ratio adaptive; references are local images attached in order as input_reference (each must exist, be readable and at most 30 MB); wait defaults true; timeoutMs bounds the wait (default 600000, clamped 5000-1800000) and a timeout reports the still-running jobId without cancelling or resubmitting. Optional audio (a local wav, mp3, m4a, ogg or flac file) combines a voice track with ffmpeg when the video is saved: audioMode replace drops the native video audio; mix (default) keeps both with voice at 1.0 and video audio at videoAudioVolume (0-1, default 0.35), copies the video stream, encodes AAC 192k stereo 48 kHz and uses the shortest duration; the final file is saved beside the video (or at outputPath) and reported with path and duration. A missing ffmpeg or an ffmpeg failure returns an error and leaves no partial combined file. For an existing job pass jobId with action status, cancel or download. Needs a personal uk_ key and a running video-capable serving endpoint, which bills per second while active. A 4 s clip took about 8 minutes, a 15 s job can outlive a 900 s idle timeout, and a transparent PNG reference can be accepted and then fail at the runtime.";
+	"Generate video through QDivZero's video-jobs API and save the MP4; use this instead of writing throwaway scripts or calling /video-jobs directly. Pass model (a video serving name such as h3-release-video, public:h3-lite or a short alias like h3-lite; list yours with /qdiv0:serving or /qdiv0:deployments) and prompt (up to 7000 characters): the tool submits the job with one Idempotency-Key, waits for it, downloads the MP4 and reports the saved path. task defaults to t2va (text to video); fl2va is first/last frame and ref2va uses reference images. duration is 4-15 integer seconds (default 5); aspect_ratio is adaptive, 21:9, 16:9, 4:3, 1:1, 3:4 or 9:16 (default 16:9); short_edge (480 or 768) is only valid with aspect_ratio adaptive; references are local images attached in order as input_reference (each must exist, be readable and at most 30 MB); optional documented request fields seed (integer >= 0), width and height (integers 256-5760, provided together), num_inference_steps (integer 1-200), flow_shift (number >= 0) and audio_flow_shift (number >= 0) are sent with their exact multipart names and omitted when unset; references may also include local video files (mp4, mov, webm, m4v or mkv, at most 50 MB) and audio_reference may attach a local wav, mp3, m4a, ogg or flac file (at most 15 MB) for ref2va, with FL2VA accepting up to 2 images, Ref2VA up to 9 images, 3 videos and 12 references in total, and references plus audio_reference at most 64 MB; wait defaults true; timeoutMs bounds the wait (default 600000, clamped 5000-1800000) and a timeout reports the still-running jobId without cancelling or resubmitting. Optional audio (a local wav, mp3, m4a, ogg or flac file) combines a voice track with ffmpeg when the video is saved: audioMode replace drops the native video audio; mix (default) keeps both with voice at 1.0 and video audio at videoAudioVolume (0-1, default 0.35), copies the video stream, encodes AAC 192k stereo 48 kHz and uses the shortest duration; the final file is saved beside the video (or at outputPath) and reported with path and duration. A missing ffmpeg or an ffmpeg failure returns an error and leaves no partial combined file. For an existing job pass jobId with action status, cancel or download; pass action list without jobId to list the account's recent video jobs from GET /video-jobs. Needs a personal uk_ key and a running video-capable serving endpoint, which bills per second while active. A 4 s clip took about 8 minutes, a 15 s job can outlive a 900 s idle timeout, and a transparent PNG reference can be accepted and then fail at the runtime.";
 
 const VIDEO_PROMPT_SNIPPET =
 	"Generate video through QDivZero with qdiv0_video: pass model (serving name) and prompt; it submits, waits, downloads the MP4 and reports the saved path";
@@ -1385,6 +1787,9 @@ const VIDEO_PROMPT_GUIDELINES = [
 	"For an existing job use qdiv0_video with jobId and action status, cancel or download.",
 	"qdiv0_video accepts a short serving alias such as h3-lite and resolves it through the serving catalog, preferring the subscription: endpoint (AI credits), then an unprefixed name, then public:.",
 	"qdiv0_video optional audio combines a local wav, mp3, m4a, ogg or flac voice track with ffmpeg: audioMode mix (default, voice at 1.0 and video audio at videoAudioVolume 0.35) or replace; ffmpeg is required and a failure leaves no partial combined file.",
+	"qdiv0_video sends the documented optional fields seed (integer >= 0), width and height (256-5760, together), num_inference_steps (1-200), flow_shift (>= 0) and audio_flow_shift (>= 0) as exact multipart names and omits them when unset.",
+	"qdiv0_video references accept local images (up to 30 MB) and videos (mp4, mov, webm, m4v or mkv, up to 50 MB) as input_reference, and audio_reference accepts a local wav, mp3, m4a, ogg or flac file (up to 15 MB) for ref2va only; FL2VA allows up to 2 images, Ref2VA up to 9 images, 3 videos and 12 references in total, and references plus audio_reference at most 64 MB.",
+	"qdiv0_video with action list (or /qdiv0:video --list) lists up to 100 recent video jobs from GET /video-jobs with id, status, model, created time and a hint to use status or download with a jobId.",
 ];
 
 const VIDEO_PARAMETERS = {
@@ -1424,7 +1829,45 @@ const VIDEO_PARAMETERS = {
 			type: "array",
 			items: { type: "string" },
 			description:
-				"Local image paths attached in order as input_reference fields. Each path must exist, be readable and be at most 30 MB; validated before any request.",
+				"Local image paths (each up to 30 MB) or video paths (mp4, mov, webm, m4v or mkv, each up to 50 MB) attached in order as input_reference fields. Each path must exist, be readable and respect the per-task limits: FL2VA up to 2 images; Ref2VA up to 9 images, 3 videos and 12 references in total; references plus audio_reference at most 64 MB. Validated before any request.",
+		},
+		seed: {
+			type: "integer",
+			minimum: 0,
+			description: "Optional random seed (integer >= 0) sent as seed; omitted when unset.",
+		},
+		width: {
+			type: "integer",
+			minimum: MIN_VIDEO_DIMENSION,
+			maximum: MAX_VIDEO_DIMENSION,
+			description: `Output width in pixels, integer from ${MIN_VIDEO_DIMENSION} to ${MAX_VIDEO_DIMENSION}; requires height and is omitted when unset.`,
+		},
+		height: {
+			type: "integer",
+			minimum: MIN_VIDEO_DIMENSION,
+			maximum: MAX_VIDEO_DIMENSION,
+			description: `Output height in pixels, integer from ${MIN_VIDEO_DIMENSION} to ${MAX_VIDEO_DIMENSION}; requires width and is omitted when unset.`,
+		},
+		num_inference_steps: {
+			type: "integer",
+			minimum: MIN_VIDEO_INFERENCE_STEPS,
+			maximum: MAX_VIDEO_INFERENCE_STEPS,
+			description: `Inference steps, integer from ${MIN_VIDEO_INFERENCE_STEPS} to ${MAX_VIDEO_INFERENCE_STEPS}; omitted when unset.`,
+		},
+		flow_shift: {
+			type: "number",
+			minimum: 0,
+			description: "Non-negative video flow shift; omitted when unset.",
+		},
+		audio_flow_shift: {
+			type: "number",
+			minimum: 0,
+			description: "Non-negative audio flow shift; omitted when unset.",
+		},
+		audio_reference: {
+			type: "string",
+			description:
+				"Optional local audio reference file (wav, mp3, m4a, ogg or flac, up to 15 MB) attached as audio_reference. Only valid with task ref2va and requires at least one image or video reference.",
 		},
 		outputPath: {
 			type: "string",
@@ -1451,7 +1894,7 @@ const VIDEO_PARAMETERS = {
 		action: {
 			type: "string",
 			description:
-				'Action for an existing job: "status" (default), "cancel" or "download". Requires jobId.',
+				'Action for an existing job: "status" (default), "cancel" or "download" (requires jobId). Use "list" without jobId to list the account\'s recent video jobs.',
 		},
 		audio: {
 			type: "string",
