@@ -4,7 +4,7 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.26.0] - 2026-12-20
+## [0.27.0] - 2026-12-20
 
 ### Added
 
@@ -20,6 +20,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The redeem path accepts an `auto` source that skips the confirmation dialog only when the caller passes the enabled `autoReset` consent; commands, the agent tool and the modal keep their confirmations. No agent tool can turn automatic resets on.
 - Saving the model filter now keeps the other keys of `qdiv0.json` (such as `autoReset`) instead of rewriting the file with only the filter lists, through the shared `src/qdiv0-config-file.ts`.
 - `docs/credits-and-account.md` documents the consent rule, automatic resets, their guards and the setting; README and `docs/models.md` mention the setting and the command.
+- `package.json` and `package-lock.json` are bumped to 0.27.0.
+
+## [0.26.0] - 2026-12-20
+
+### Added
+
+- `qdiv0_video` and `/qdiv0:video` accept the remaining documented video-jobs request fields and send them in the multipart body with their exact names: `seed` (integer >= 0), `width` and `height` (integers from 256 to 5760, provided together), `num_inference_steps` (integer from 1 to 200), `flow_shift` (number >= 0) and `audio_flow_shift` (number >= 0). Every new field is omitted when unset, so a call without new fields sends the same multipart fields in the same order as before. Command flags are `--seed`, `--width`, `--height`, `--num-inference-steps`, `--flow-shift` and `--audio-flow-shift`.
+- `references` now also accepts local video files (`mp4`, `mov`, `webm`, `m4v` or `mkv`, each up to 50 MB) in addition to images (each up to 30 MB), and a new `audio_reference` field / `--audio-reference <path>` attaches a local `wav`, `mp3`, `m4a`, `ogg` or `flac` reference (up to 15 MB) as `audio_reference`. The documented limits are enforced locally before any request with `Nothing was sent.` warnings: `fl2va` up to 2 images; `ref2va` up to 9 images, 3 videos and 12 references in total; video references and `audio_reference` only with `ref2va`; `audio_reference` requires at least one image or video reference; references plus audio reference at most 64 MB.
+- `qdiv0_video` with `action: "list"` (no `jobId`) and `/qdiv0:video --list` list the account's recent video jobs from `GET /video-jobs` (up to 100), printing each job's id, status, model when returned and created time, plus a hint to check one with `--job <id>`; empty lists and gateway errors are reported clearly. Existing `jobId` actions stay unchanged.
+- `docs/video.md` documents the new fields, reference limits, listing example and `GET /video-jobs`; the tool description, prompt guidelines, usage text and README tables cover the new fields and `--list`.
+
+### Changed
+
 - `package.json` and `package-lock.json` are bumped to 0.26.0.
 
 ## [0.25.0] - 2026-12-20
