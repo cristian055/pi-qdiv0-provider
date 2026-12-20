@@ -25,6 +25,10 @@ What the plugin cannot normalize, and why a cold miss can still happen:
 
 `prompt_cache_key` is not added. A live probe on 2026-12-20 on Astra `/chat/completions` showed the gateway accepts the field without error, but a shared head-derived key gave the same cross-session `cacheRead` as no key (3,020 of 3,048 tokens in both cases), so it did not measurably help cold starts.
 
+## Smaller fixed head
+
+The plugin's two direct tools (`qdiv0_read_document` and `qdiv0_web_search`) are the only qdiv0 text in the first-request head. Their descriptions, parameter descriptions, snippets and guidelines stay compact while keeping every behavior rule: the direct qdiv0 tool surface drops from 8,102 to 6,310 bytes, measured on Astra as 363 fewer input tokens on a cold request and 363 fewer `cacheRead` tokens on a warm request. Deferred tools do not appear in the head. See [tool-exposure.md](tool-exposure.md).
+
 ## Keeping the prompt cache warm
 
 The gateway reuses a cached prefix only when the request bytes for the unchanged part of the conversation are identical, so the plugin keeps every request stable. Before a request is sent, it removes fields that can differ between two sends of the same conversation (`store`, `reasoning_details`, unknown content parts, an empty `tools` list) and gives empty tool-call ids a fixed id built from their position. The model name comes from the bundled snapshot, so a catalog refresh no longer changes the system prompt in the middle of a session.
