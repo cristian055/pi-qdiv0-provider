@@ -507,6 +507,7 @@ describe("qdiv0 cache warming decision override", () => {
 				"after_provider_response",
 				"agent_end",
 				"turn_start",
+				"session_shutdown",
 				"agent_settled",
 			]);
 		}

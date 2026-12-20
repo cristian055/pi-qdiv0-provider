@@ -4,6 +4,21 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.29.0] - 2026-12-20
+
+### Fixed
+
+- A banked reset restores credits for the whole account, but other Pi sessions on the same account stayed paused on their own reset modal until someone clicked it. Now, after a 402, a session re-reads the balance first and resumes without a modal when credits are already back. Otherwise it waits for credits whatever happens to the modal (open, `Not now`, dismissed, or no UI), shows `qdiv0: waiting for AI credits` in the footer, and resumes on its own when a reset lands in any Pi session (a local signal file, checked every second) or credits come back elsewhere (a balance re-read from 30 seconds, backing off to 5 minutes). An open modal is closed through Pi's dialog abort signal. Only a new turn or closing the session ends the wait; an aborted run never waits.
+- `Use 1 reset` on a stale modal re-reads the balance right before redeeming and spends nothing when credits already rose; the redeem holds a machine-wide lock file so two sessions clicking at once spend one reset.
+- A 402 within two minutes of a confirmed reset in the same session no longer leaves that session paused silently: the modal stays hidden, but the session resumes or waits like any other. A balance read cached before credits came back is discarded, so a request that keeps failing cannot resume in a loop.
+- The wait loop cannot stall: every balance check, credential read included, settles within the lookup timeout, and a redeem signal whose balance check failed is retried after 5 seconds instead of being dropped until the next slow balance poll.
+
+### Changed
+
+- Every redeem that may have applied (confirmed or unknown outcome) from the modal, `/qdiv0:balance use-reset` or `qdiv0_use_reset` writes `qdiv0-reset-signal.json` in Pi's agent directory.
+- `docs/credits-and-account.md` documents several Pi sessions on one account.
+- `package.json` and `package-lock.json` are bumped to 0.29.0.
+
 ## [0.28.0] - 2026-12-20
 
 ### Added

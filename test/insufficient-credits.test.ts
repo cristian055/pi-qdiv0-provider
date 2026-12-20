@@ -13,6 +13,7 @@ import {
 	ZERO_SPENT_LINE,
 } from "../src/insufficient-credits.ts";
 import {
+	activeResetWaiters,
 	createResetOfferState,
 	errorMessageWithResetHint,
 	NOT_NOW_OPTION,
@@ -426,6 +427,9 @@ function offerCtx(choice: string | undefined, opts: { hasUI?: boolean; provider?
 	};
 }
 
+/** Every offer host a test created, so afterEach can end their waits. */
+const offerHosts: Array<() => Promise<void>> = [];
+
 function offerHost() {
 	const handlers = new Map<string, Array<(event: any, ctx: ResetOfferContext) => unknown>>();
 	const sent: Array<{ message: any; options?: any }> = [];
@@ -446,6 +450,7 @@ function offerHost() {
 		await emit("agent_settled", { aborted }, ctx);
 	};
 	const nextTurn = (ctx: ResetOfferContext) => emit("turn_start", { turnIndex: 1 }, ctx);
+	offerHosts.push(() => emit("session_shutdown", {}, {} as ResetOfferContext));
 	return { host, failed, nextTurn, sent };
 }
 
@@ -456,6 +461,11 @@ function offerOptions(fetchImpl: typeof fetch, now: () => number): ResetOfferOpt
 describe("interactive reset offer after a 402", () => {
 	beforeEach(() => {
 		process.env[QDIV0_USER_API_KEY_ENV] = fakeUserKey;
+	});
+
+	afterEach(async () => {
+		for (const shutdown of offerHosts.splice(0)) await shutdown();
+		assert.equal(activeResetWaiters(), 0, "no wait timer survives a test");
 	});
 
 	it("shows ONE short modal and on selection runs the redeem with no second dialog, then resumes", async () => {
@@ -558,7 +568,7 @@ describe("interactive reset offer after a 402", () => {
 		}
 	});
 
-	it("shares ONE reset lookup between the error rewrite and the modal, and leaves the error unchanged for the modal", async () => {
+	it("shares the error-path lookup with the modal, re-reads the balance once before it, and leaves the error unchanged", async () => {
 		const calls: Call[] = [];
 		const fetchImpl = router(
 			{ [`GET ${subscriptionsUrl}`]: { status: 200, body: subscriptionsPayload() } },
@@ -574,10 +584,15 @@ describe("interactive reset offer after a 402", () => {
 		assert.equal(rewritten, ERROR_402, "the modal says everything, so the error stays unchanged");
 		await failed(ui.ctx);
 		assert.equal(ui.selects.length, 1);
-		assert.equal(calls.filter((c) => c.url === subscriptionsUrl).length, 1, "exactly one lookup");
+		assert.equal(
+			calls.filter((c) => c.url === subscriptionsUrl).length,
+			2,
+			"the cached error-path lookup plus one fresh read before the modal",
+		);
+		await nextTurn(ui.ctx);
 	});
 
-	it("shares ONE reset lookup for the zero-spent line and does not show the modal", async () => {
+	it("shares the error-path lookup for the zero-spent line and does not show the modal", async () => {
 		const calls: Call[] = [];
 		const fetchImpl = router(
 			{
@@ -598,7 +613,11 @@ describe("interactive reset offer after a 402", () => {
 		assert.equal(rewritten, `${ERROR_402}\n${ZERO_SPENT_LINE}`);
 		await failed(ui.ctx, rewritten);
 		assert.equal(ui.selects.length, 0);
-		assert.equal(calls.filter((c) => c.url === subscriptionsUrl).length, 1, "exactly one lookup");
+		assert.equal(
+			calls.filter((c) => c.url === subscriptionsUrl).length,
+			2,
+			"the cached error-path lookup plus one fresh read",
+		);
 		assert.equal(calls.filter((c) => c.method === "POST").length, 0);
 	});
 

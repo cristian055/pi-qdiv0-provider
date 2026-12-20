@@ -10,6 +10,7 @@ import {
 	type Qdiv0KeyContext,
 } from "./http.ts";
 import type { StoredCredentialReader } from "./provider.ts";
+import type { ResetCoordination } from "./reset-coordination.ts";
 import {
 	creditsConsumed,
 	formatLocalDateTime,
@@ -43,6 +44,13 @@ export interface ResetsOptions {
 	 */
 	source?: "command" | "tool" | "offer";
 	confirmed?: boolean;
+	/** Machine-wide redeem signal; every redeem that may have applied is announced on it. */
+	coordination?: Pick<ResetCoordination, "signalRedeem">;
+	/**
+	 * Checked against the fresh read right before redeeming; a returned text means the
+	 * shortage is already over, so nothing is spent and the outcome is "skipped".
+	 */
+	guard?: (fresh: SubscriptionsSummary) => string | undefined;
 }
 
 export interface BankedReset {
@@ -239,7 +247,7 @@ export function addResetsToJson(
 	return out;
 }
 
-export type UseResetOutcome = "confirmed" | "ambiguous" | "failed" | "cancelled";
+export type UseResetOutcome = "confirmed" | "ambiguous" | "failed" | "cancelled" | "skipped";
 
 export interface UseResetResult extends Qdiv0ListResult {
 	/** "confirmed" only when the post-redeem re-read shows the reset applied. */
@@ -401,6 +409,9 @@ export async function qdiv0UseResetResult(
 		return withOutcome(fail(`Could not read qdiv0 banked resets: ${errorText(error)}`), "failed");
 	}
 
+	const skipText = options.guard?.(summary);
+	if (skipText !== undefined) return withOutcome({ text: skipText, level: "info" }, "skipped");
+
 	const usable = activeResets(summary, nowMs);
 	const nearest = nearestReset(usable, nowMs);
 	if (usable.length === 0 || !nearest) {
@@ -463,13 +474,23 @@ export async function qdiv0UseResetResult(
 			if (error.status === 401 || error.status === 403) {
 				return withOutcome(fail(keyRefusedMessage(error.status)), "failed");
 			}
-			if (error.status >= 500) return reportAmbiguous(error, beforeActiveTotal, common, now);
+			if (error.status >= 500) return announced(await reportAmbiguous(error, beforeActiveTotal, common, now));
 			return withOutcome(fail(`Could not redeem qdiv0 banked reset: ${errorText(error)}`), "failed");
 		}
-		return reportAmbiguous(error, beforeActiveTotal, common, now);
+		return announced(await reportAmbiguous(error, beforeActiveTotal, common, now));
 	}
-	return reportRedeemed(common, now, {
-		activeTotal: beforeActiveTotal,
-		available: summary.available,
-	});
+	return announced(
+		await reportRedeemed(common, now, {
+			activeTotal: beforeActiveTotal,
+			available: summary.available,
+		}),
+	);
+
+	/** A redeem that may have applied wakes every waiting Pi session; each re-checks its balance. */
+	function announced(result: UseResetResult): UseResetResult {
+		if (result.outcome === "confirmed" || result.outcome === "ambiguous") {
+			options.coordination?.signalRedeem(now());
+		}
+		return result;
+	}
 }
