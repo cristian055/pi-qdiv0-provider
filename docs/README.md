@@ -3,6 +3,7 @@
 ## User documentation
 
 - [documents.md](documents.md) — `qdiv0_read_document`.
+- [tool-exposure.md](tool-exposure.md) — which qdiv0 tools are visible by default, how the others are discovered with Pi's `tool_search`, the fallback on older or restricted Pi builds, and the measured tool surface.
 - [web-search.md](web-search.md) — `qdiv0_web_search`.
 - [video.md](video.md) — `qdiv0_video` and `/qdiv0:video`: video jobs, parameters, limits and serving endpoints.
 - [media.md](media.md) — serving endpoint classification, media billing lanes, and `qdiv0_image`, `qdiv0_speech` and `qdiv0_transcribe` with their commands.
