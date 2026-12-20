@@ -193,6 +193,105 @@ describe("sanitizeQdiv0Payload", () => {
 		assert.equal(secondCall.id, firstCall.id);
 	});
 
+	describe("shared head across working directories", () => {
+		const cwdBlock = (dir: string) => `<cwd>\n${dir}\n</cwd>`;
+		const systemWithCwd = (dir: string) =>
+			`You are a coding assistant.\n\n<rules>\n- Be concise\n</rules>\n\n${cwdBlock(dir)}\n\n<codemode>\nnamespaces\n</codemode>`;
+
+		it("moves the cwd section from the leading system prompt to the first user message", () => {
+			const payload = {
+				messages: [
+					{ role: "system", content: systemWithCwd("/work/one") },
+					{ role: "user", content: "inspect the repository" },
+				],
+			};
+			const out = sanitizeQdiv0Payload(payload) as { messages: Array<Record<string, unknown>> };
+			const system = out.messages[0]!.content as string;
+			assert.equal(
+				system,
+				"You are a coding assistant.\n\n<rules>\n- Be concise\n</rules>\n\n<codemode>\nnamespaces\n</codemode>",
+			);
+			// The working directory is preserved verbatim in the first user message.
+			assert.equal(out.messages[1]!.content, `inspect the repository\n\n${cwdBlock("/work/one")}`);
+		});
+
+		it("keeps the leading system prompt byte-identical across directories", () => {
+			const tools = [{ type: "function", function: { name: "read", description: "read", parameters: {} } }];
+			const first = sanitizeQdiv0Payload({
+				model: "m",
+				tools,
+				messages: [
+					{ role: "system", content: systemWithCwd("/work/one") },
+					{ role: "user", content: "task one" },
+				],
+			});
+			const second = sanitizeQdiv0Payload({
+				model: "m",
+				tools,
+				messages: [
+					{ role: "system", content: systemWithCwd("/work/two") },
+					{ role: "user", content: "task two" },
+				],
+			});
+			const a = first as { tools: unknown; messages: Array<Record<string, unknown>> };
+			const b = second as { tools: unknown; messages: Array<Record<string, unknown>> };
+			assert.equal(JSON.stringify(a.tools), JSON.stringify(b.tools));
+			assert.equal(JSON.stringify(a.messages[0]), JSON.stringify(b.messages[0]));
+			// Each session still carries its own directory in its own first user message.
+			assert.equal(a.messages[1]!.content, `task one\n\n${cwdBlock("/work/one")}`);
+			assert.equal(b.messages[1]!.content, `task two\n\n${cwdBlock("/work/two")}`);
+		});
+
+		it("removes a trailing cwd section without leaving a dangling separator", () => {
+			const payload = {
+				messages: [
+					{ role: "system", content: `You are a coding assistant.\n\n${cwdBlock("/work/one")}` },
+					{ role: "user", content: "task" },
+				],
+			};
+			const out = sanitizeQdiv0Payload(payload) as { messages: Array<Record<string, unknown>> };
+			assert.equal(out.messages[0]!.content, "You are a coding assistant.");
+		});
+
+		it("handles a developer instruction message and an array user content", () => {
+			const payload = {
+				messages: [
+					{ role: "developer", content: systemWithCwd("/work/one") },
+					{ role: "user", content: [{ type: "text", text: "task" }] },
+				],
+			};
+			const out = sanitizeQdiv0Payload(payload) as { messages: Array<Record<string, unknown>> };
+			assert.equal((out.messages[0]!.content as string).includes("<cwd>"), false);
+			assert.deepEqual(out.messages[1]!.content, [
+				{ type: "text", text: "task" },
+				{ type: "text", text: cwdBlock("/work/one") },
+			]);
+		});
+
+		it("leaves a system prompt without a cwd section unchanged", () => {
+			const payload = {
+				messages: [
+					{ role: "system", content: "plain system prompt" },
+					{ role: "user", content: "task" },
+				],
+			};
+			const out = sanitizeQdiv0Payload(payload) as { messages: Array<Record<string, unknown>> };
+			assert.equal(out.messages[0]!.content, "plain system prompt");
+			assert.equal(out.messages[1]!.content, "task");
+		});
+
+		it("does not touch a cwd section that is not on a section boundary", () => {
+			const payload = {
+				messages: [
+					{ role: "system", content: "mention <cwd>\n/not/a/section\n</cwd> inside prose" },
+					{ role: "user", content: "task" },
+				],
+			};
+			const out = sanitizeQdiv0Payload(payload) as { messages: Array<Record<string, unknown>> };
+			assert.equal(out.messages[0]!.content, "mention <cwd>\n/not/a/section\n</cwd> inside prose");
+		});
+	});
+
 	describe("canonical tool order", () => {
 		function tool(name: string, description = `${name} tool`): Record<string, unknown> {
 			return { type: "function", function: { name, description, parameters: { type: "object" } } };

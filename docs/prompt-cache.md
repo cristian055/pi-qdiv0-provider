@@ -10,6 +10,25 @@ An in-place or merged system message is treated as part of the head by the measu
 
 qdiv0 now returns `usage.prompt_tokens_details.cached_tokens`, which pi-ai maps to cache reads without extra plugin code.
 
+## Shared head across working directories
+
+Pi's leading system prompt includes a `<cwd>` section. Two sessions with the same configuration but different working directories (for example one worktree per worker) therefore sent different head bytes, and the gateway billed the second session's first request as a full miss (measured on 2026-12-20, Astra: 11,777 uncached tokens and `cacheRead` 0 for the second session in another directory).
+
+The sanitizer moves the `<cwd>` section verbatim from the leading system or developer message to the end of the first user message. The model still reads the exact working directory; only its position changes. With the same configuration, the leading system prompt and tool list are now byte-identical across directories, so a session in another directory reads the cached head (measured on 2026-12-20, Astra: second session of 11,775 prompt tokens had `cacheRead` 11,745 and 30 uncached tokens (11,780 total including 5 output tokens)).
+
+What the plugin cannot normalize, and why a cold miss can still happen:
+
+- Configuration differences (`addendum`, `rules`, `skills`, `project_context`, and the tool list) change the head bytes. A dynamic line injected into the addendum, or a changed extension/tool set, is outside the sanitizer's knowledge.
+- The `model` section names the active model; a different model is a different head.
+- The trailing `codemode` section reflects MCP server connection state at session start (`connecting` vs connected descriptions), which varies with connection timing before the request reaches the plugin.
+- The `docs` section carries absolute Pi documentation paths, which are stable on one machine and differ across install locations.
+
+`prompt_cache_key` is not added. A live probe on 2026-12-20 on Astra `/chat/completions` showed the gateway accepts the field without error, but a shared head-derived key gave the same cross-session `cacheRead` as no key (3,020 of 3,048 tokens in both cases), so it did not measurably help cold starts.
+
+## Smaller fixed head
+
+The plugin's two direct tools (`qdiv0_read_document` and `qdiv0_web_search`) are the only qdiv0 text in the first-request head. Their descriptions, parameter descriptions, snippets and guidelines stay compact while keeping every behavior rule: the direct qdiv0 tool surface drops from 8,102 to 6,310 bytes, measured on Astra as 363 fewer input tokens on a cold request and 363 fewer `cacheRead` tokens on a warm request. Deferred tools do not appear in the head. See [tool-exposure.md](tool-exposure.md).
+
 ## Keeping the prompt cache warm
 
 The gateway reuses a cached prefix only when the request bytes for the unchanged part of the conversation are identical, so the plugin keeps every request stable. Before a request is sent, it removes fields that can differ between two sends of the same conversation (`store`, `reasoning_details`, unknown content parts, an empty `tools` list) and gives empty tool-call ids a fixed id built from their position. The model name comes from the bundled snapshot, so a catalog refresh no longer changes the system prompt in the middle of a session.
@@ -29,6 +48,18 @@ How the plugin keeps the cache warm:
 ## Cost of a warm replay
 
 A replay costs one cache read of the prompt plus one output token. On free `unlimited:` models that is 0 credits. On paid models it is the cached-input price (usually 10–20% of the input price) of the prompt, up to 3 times per idle break, against a miss that bills the whole prompt at the full input price.
+
+## Bounding large new tool results
+
+Large tool results (whole-file reads, long shell output, broad searches) enter the transcript as new input on the next request, and every later request re-reads them at the cached rate. The plugin caps the text of each **new** tool result while a qdiv0 model is active, in Pi's `tool_result` hook, before the result is persisted or sent. Results already in the transcript are never rewritten: the prompt prefix stays byte-identical, so earlier requests keep their cache hits. The cap is deterministic (it depends only on the result text and the byte limit, never on history, counters or time), so a retry or branch produces the same bytes.
+
+- Default limit: `16 KiB` of UTF-8 text (about 4,096 tokens at the 4-bytes-per-token estimate), including the note that explains the cut. Set `QDIV0_TOOL_RESULT_MAX_BYTES` to another whole number of bytes (`512` or more), or to `0`, `off`, `false` or `disabled` to turn the cap off. Unset, blank or invalid values use the default.
+- Side: `read`, `grep`, `find`, `ls`, `mem_search`, web-search and other search-style results keep their **head** (the model can continue with `read` offset/limit or a narrower search). `bash`, `bash_background`, `powershell` and `codemode` keep their **tail**, where errors and final lines are.
+- The truncation note is added only when a result is actually cut, so the system prompt and tool definitions gain no head tokens. It states the original size, the cap, which side was kept, and how to get the omitted part.
+- Pi's `structuredContent` is carried over when the tool supplied it; `details`, `isError` and `usage` are left untouched. Non-text blocks (images) are not counted or dropped.
+- The cap applies only when the active model's provider is `qdiv0`; sessions on other providers are left alone.
+
+This is not a cache-aware compaction: it does not summarize old turns or change what was already sent. It only prevents a single oversized result from adding tens of thousands of tokens at once. The synthetic before/after benchmark lives in `scripts/cache-bounded-reads-bench.ts` (`node scripts/cache-bounded-reads-bench.ts`).
 
 ## Does it really cache?
 

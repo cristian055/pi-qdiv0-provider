@@ -335,5 +335,14 @@ describe("qdiv0 tool exposure", () => {
 			combinedReduction >= 4.5,
 			`expected a roughly 5x schema and prompt reduction, got ${combinedReduction.toFixed(2)}x`,
 		);
+
+		// Cache-head budget: the two direct tools stay in every request prefix. Trim their
+		// definitions, snippets and guidelines rather than letting the fixed head grow.
+		const activeSurfaceBytes = after.schemaBytes + after.promptBytes;
+		t.diagnostic(`activeSurfaceBytes=${activeSurfaceBytes}`);
+		assert.ok(
+			activeSurfaceBytes <= 6500,
+			`expected the direct qdiv0 surface under 6500 bytes, got ${activeSurfaceBytes}`,
+		);
 	});
 });

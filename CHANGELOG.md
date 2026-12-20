@@ -4,6 +4,18 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.32.0] - 2026-12-20
+
+### Added
+
+- Shared prompt-cache head across working directories: the sanitizer moves the `<cwd>` section verbatim from the leading system or developer message to the end of the first user message. Sessions with the same configuration in different directories now send a byte-identical system prompt and tool list and read the cached head; measured on Astra, the second fresh session in another directory went from 86.86 credits (full miss, `cacheRead` 0) to 4.73 credits (`cacheRead` 11,745 of 11,775 prompt tokens). See [docs/prompt-cache.md](docs/prompt-cache.md).
+- Cache-safe cap on oversized new tool results while a qdiv0 model is active: Pi's `tool_result` hook caps the text of each new result at 16 KiB by default before it is persisted or sent, keeps the head for file/search results and the tail for shell/`codemode` results, preserves images and `structuredContent`, and never rewrites earlier turns, so cached prefixes keep hitting. `QDIV0_TOOL_RESULT_MAX_BYTES` overrides the limit (`512` or more) or turns it off (`0`, `off`, `false`, `disabled`); the truncation note states the cut and how to read the omitted part. Estimated ~5% Astra credit saving on the measured session mix (~25% on the synthetic stress session). See [docs/prompt-cache.md](docs/prompt-cache.md).
+
+### Changed
+
+- Shorter `qdiv0_read_document` and `qdiv0_web_search` descriptions, parameter descriptions, snippets and guidelines with every behavior rule kept: the direct qdiv0 tool surface drops from 8,102 to 6,310 bytes (−22.1%), measured on Astra as −363 input tokens on a cold request and −363 `cacheRead` tokens on a warm request. `test/tool-exposure.test.ts` pins the direct-surface budget. See [docs/tool-exposure.md](docs/tool-exposure.md).
+- `package.json` and `package-lock.json` are bumped to 0.32.0.
+
 ## [0.31.0] - 2026-12-20
 
 ### Added

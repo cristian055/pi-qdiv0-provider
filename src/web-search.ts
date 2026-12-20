@@ -64,16 +64,15 @@ const RAW_PROVIDER_TAG = /^\[([a-zA-Z][\w-]{0,39})\]\s*(.*)$/;
 const RAW_URL_LINE = /^\s*URL:\s*\S/i;
 
 const WEB_SEARCH_DESCRIPTION =
-	"Default web search for Pi: call qdiv0_web_search for online information. When a personal uk_ key is available it returns fast raw results with URLs directly from /v1/tools/web_search/try (no model inference); otherwise, or if the raw lane fails, it transparently falls back to qdiv0 /v1/responses with the free unlimited:qwen/qwen4-35b model (0 AI credits) and returns a sourced summary with URLs. A weak provider guard checks raw results: output tagged with a weak provider, or sharing no query term, is retried once and then replaced by the model answer, or returned with a warning that the results may be unrelated. Every successful result starts with a Route line naming the lane and provider; validation warnings and errors do not carry a Route line. Supports optional language, topn (1-10) and timeoutMs (1000-1800000 ms; overrides QDIV0_WEB_SEARCH_TIMEOUT_MS, default 90 s); timeoutMs is one total time budget for the whole search, shared by the raw lane, its retry and the model fallback. Runs sequentially to respect backend rate behavior.";
+	"Default web search for Pi: call qdiv0_web_search for online information. With a personal uk_ key it returns fast raw results with URLs from /v1/tools/web_search/try (no inference); otherwise or on raw failure it falls back to the free unlimited:qwen/qwen4-35b model (0 AI credits) and returns a sourced summary. A weak provider guard retries once on weak-tagged or unrelated results, then uses the model answer or warns they may be unrelated. Every successful result starts with a Route line naming the lane and provider; validation warnings and errors do not carry a Route line. Options: language, topn (1-10), timeoutMs (1000-1800000 ms; overrides QDIV0_WEB_SEARCH_TIMEOUT_MS, default 90 s) as one total time budget for the whole search shared by raw lane, retry and model fallback. Runs sequentially.";
 
 const WEB_SEARCH_PROMPT_SNIPPET =
-	"Default web search via qdiv0: fast raw results with URLs through the personal uk_ key when available, otherwise the free unlimited:qwen/qwen4-35b model; results from a weak provider are retried and fall back to the model or carry a warning, and timeoutMs is one total time budget for the whole search";
+	"Default web search via qdiv0: raw results with URLs via your personal uk_ key, else the free unlimited:qwen/qwen4-35b model; weak provider results retried once; timeoutMs is one total time budget";
 
 const WEB_SEARCH_PROMPT_GUIDELINES = [
-	"Use qdiv0_web_search as the default web search tool when the user asks to search the web or needs current online information with source URLs.",
-	"qdiv0_web_search uses your personal uk_ key for fast raw results with URLs when available, and transparently falls back to the free unlimited:qwen/qwen4-35b model (0 AI credits) otherwise.",
-	"qdiv0_web_search guards against weak provider results: raw results that look unrelated to the query are retried once and then replaced by the model answer, or returned with a warning that they may be unrelated; every successful result starts with a Route line naming the lane and provider, while validation warnings and errors do not carry a Route line.",
-	"qdiv0_web_search accepts optional language and topn (1-10) for the raw-results lane, and timeoutMs (1000-1800000 ms, or QDIV0_WEB_SEARCH_TIMEOUT_MS; default 90 s) as one total time budget for the whole search, shared by the raw lane, its retry and the model fallback.",
+	"Use qdiv0_web_search as the default web search tool for online information with source URLs: it uses your personal uk_ key for fast raw results with URLs when available, otherwise the free unlimited:qwen/qwen4-35b model (0 AI credits).",
+	"qdiv0_web_search guards against weak provider results: when output is tagged weak or shares no query term, it retries once, then replaces it with the model answer or warns results may be unrelated. Every successful result starts with a Route line naming the lane and provider; warnings and errors do not carry one.",
+	"qdiv0_web_search accepts optional language, topn (1-10) and timeoutMs (1000-1800000 ms, or QDIV0_WEB_SEARCH_TIMEOUT_MS; default 90 s) as one total time budget for the whole search shared by raw lane, retry and model fallback.",
 	"Call qdiv0_web_search one query at a time (it runs sequentially) and keep queries focused.",
 ];
 
@@ -1136,25 +1135,25 @@ export function registerWebSearchTools(
 				model: {
 					type: "string",
 					description:
-						'Optional qdiv0 model id for the inference fallback (defaults to "unlimited:qwen/qwen4-35b", 0 AI credits).',
+						'Fallback model id; defaults to "unlimited:qwen/qwen4-35b" (0 AI credits).',
 				},
 				language: {
 					type: "string",
 					description:
-						'Optional language code for raw search results (non-empty string, for example "en" or "es").',
+						'Raw-lane result language code, e.g. "en" or "es".',
 				},
 				topn: {
 					type: "integer",
 					minimum: 1,
 					maximum: MAX_WEB_SEARCH_TOP_N,
 					description:
-						"Optional number of raw search results to request (integer 1 to 10); defaults to the service default when omitted.",
+						"Raw results to request (integer 1-10); service default when omitted.",
 				},
 				timeoutMs: {
 					type: "integer",
 					minimum: MIN_WEB_SEARCH_TIMEOUT_MS,
 					maximum: MAX_WEB_SEARCH_TIMEOUT_MS,
-					description: `Optional total time budget in milliseconds for the whole search (integer, ${MIN_WEB_SEARCH_TIMEOUT_MS} to ${MAX_WEB_SEARCH_TIMEOUT_MS}): the raw lane, its retry and the model fallback share it; overrides ${QDIV0_WEB_SEARCH_TIMEOUT_ENV}, default ${DEFAULT_WEB_SEARCH_TIMEOUT_MS} ms.`,
+					description: `Total time budget in ms for the whole search (${MIN_WEB_SEARCH_TIMEOUT_MS}-${MAX_WEB_SEARCH_TIMEOUT_MS}); shared by raw lane, retry and model fallback; overrides ${QDIV0_WEB_SEARCH_TIMEOUT_ENV}, default ${DEFAULT_WEB_SEARCH_TIMEOUT_MS} ms.`,
 				},
 			},
 			required: ["query"],

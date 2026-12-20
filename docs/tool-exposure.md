@@ -1,6 +1,6 @@
 # Tool exposure: a smaller default tool surface
 
-The plugin registers 33 agent tools (see [README](../README.md#agent-tools)). Sending all of them to the model on every request made the default prompt large. Since 0.24.0 the plugin keeps a small, stable default surface and makes the other tools discoverable on demand, using Pi's own tool-exposure mechanism. The two spend-control tools added in 0.25.0 (`qdiv0_spend`, `qdiv0_budget`) and the local stats tool added in 0.31.0 (`qdiv0_stats`) follow the same rule and are deferred too.
+The plugin registers 33 agent tools (see [README](../README.md#agent-tools)). Sending all of them to the model on every request made the default prompt large. Since 0.24.0 the plugin keeps a small, stable default surface and makes the other tools discoverable on demand, using Pi's own tool-exposure mechanism. The two spend-control tools added in 0.25.0 (`qdiv0_spend`, `qdiv0_budget`) and the local stats tool added in 0.31.0 (`qdiv0_stats`) follow the same rule and are deferred too. In 0.32.0 the two direct tools also got shorter descriptions, parameter descriptions, snippets and guidelines to keep the cached request head small (see [Measured tool surface](#measured-tool-surface)).
 
 ## What is visible by default
 
@@ -53,14 +53,17 @@ The measurement is deterministic and lives in `test/tool-exposure.test.ts`. For 
 | --- | --- | --- | --- | --- | --- |
 | Before (0.31.0): all 33 tools direct | 33 | 39,593 | 11,300 | 50,893 | 12,723 |
 | After (0.31.0): daily tools only | 2 | 4,951 | 3,151 | 8,102 | 2,026 |
+| After (0.32.0): daily tools only, trimmed direct guidance | 2 | 3,736 | 2,574 | 6,310 | 1,578 |
 
-Pi's `tool_search`, which the plugin activates at session start, adds 615 schema bytes and 63 prompt bytes (678 bytes, 170 estimated tokens). With it, the model-visible surface is 8,780 bytes (2,195 estimated tokens) against 50,893 bytes before. The 0.26.0 measurement before `qdiv0_image_edit` and `qdiv0_stats` existed was 31 active tools at 32,521 schema bytes and 8,731 prompt bytes; the daily-only after surface was unchanged.
+Pi's `tool_search`, which the plugin activates at session start, adds 615 schema bytes and 63 prompt bytes (678 bytes, 170 estimated tokens). With it, the model-visible surface is 6,988 bytes (1,747 estimated tokens) against 50,893 bytes before. The 0.26.0 measurement before `qdiv0_image_edit` and `qdiv0_stats` existed was 31 active tools at 32,521 schema bytes and 8,731 prompt bytes; the daily-only after surface was unchanged.
+
+`test/tool-exposure.test.ts` pins the direct qdiv0 surface (schemas plus prompt metadata) at 6,500 bytes or less.
 
 Reduction achieved:
 
 - Active tool count: 33 to 2 qdiv0 tools (16.5x); 33 to 3 including `tool_search` (11.0x).
-- Schema bytes of qdiv0 tools: 8.00x smaller.
-- Schema plus prompt metadata of qdiv0 tools: 6.28x smaller; 5.80x with `tool_search` included.
-- Estimated tokens: 9,898 to 1,238 for qdiv0 schemas (8.00x); 12,723 to 2,195 with prompt metadata and `tool_search` (5.80x).
+- Schema bytes of qdiv0 tools: 10.60x smaller.
+- Schema plus prompt metadata of qdiv0 tools: 8.07x smaller; 7.28x with `tool_search` included.
+- Estimated tokens: 9,898 to 934 for qdiv0 schemas (10.60x); 12,723 to 1,747 with prompt metadata and `tool_search` (7.28x).
 
 To see the numbers on your machine, run `node --test --test-reporter=tap test/tool-exposure.test.ts` and read the `before:`, `after:` and `reduction:` diagnostic lines.
