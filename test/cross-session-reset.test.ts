@@ -251,6 +251,12 @@ describe("credits restored check", () => {
 		assert.equal(creditsRestored(same, same, { failedAt, signalAt: failedAt + 1 }), false);
 		assert.equal(creditsRestored(same, same, { failedAt, signalAt: failedAt, strict: true }), false);
 	});
+
+	it("never counts a redeem signal when no credits are available (another account, or a redeem that did not apply)", () => {
+		const failedAt = 1_000_000;
+		const empty = { allowance: 500, available: 0, reserved: 0 };
+		assert.equal(creditsRestored(empty, empty, { failedAt, signalAt: failedAt - 1_000 }), false);
+	});
 });
 
 describe("cross-session reset awareness", () => {
