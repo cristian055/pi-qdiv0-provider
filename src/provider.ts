@@ -143,6 +143,8 @@ export interface Qdiv0Provider {
 
 export interface CreateQdiv0ProviderOptions {
 	fetchImpl?: typeof fetch;
+	/** Soft-budget gate run before any request is sent; a denied gate throws before fetch. */
+	spendGate?: (model: unknown, payload: unknown) => Promise<{ ok: true } | { ok: false; message: string }>;
 	resolveApi?: () => Promise<OpenAICompletionsStreams>;
 	/** Overrides how login and the deployments commands read the stored credential. */
 	readStoredCredential?: StoredCredentialReader;
@@ -697,6 +699,7 @@ export async function createQdiv0Provider(
 	const api = await resolveApi();
 	const errorHooks: ProviderErrorHooks = { rewriteErrorMessage: options.rewriteErrorMessage };
 	const readStoredCredential = options.readStoredCredential ?? readQdiv0StoredCredential;
+	const spendGate = options.spendGate;
 
 	let currentCatalog: Qdiv0PiModel[] = snapshotCatalogModels();
 
@@ -713,14 +716,19 @@ export async function createQdiv0Provider(
 		const merged: Record<string, unknown> = { ...((options ?? {}) as Record<string, unknown>) };
 		merged.onPayload = async (payload: unknown, model: unknown): Promise<unknown> => {
 			const sanitized = sanitizeQdiv0Payload(payload);
+			let finalPayload: unknown = sanitized;
 			if (typeof userOnPayload === "function") {
 				const userResult = await (userOnPayload as (p: unknown, m: unknown) => unknown)(
 					sanitized,
 					model,
 				);
-				return userResult ?? sanitized;
+				finalPayload = userResult ?? sanitized;
 			}
-			return sanitized;
+			if (spendGate) {
+				const gate = await spendGate(model, finalPayload);
+				if (!gate.ok) throw new Error(gate.message);
+			}
+			return finalPayload;
 		};
 		return merged;
 	};

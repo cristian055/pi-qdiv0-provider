@@ -5,6 +5,7 @@ import { concurrencyLimitMessage, isConcurrencyLimitFailure } from "./concurrenc
 import { errorText, type Qdiv0KeyContext } from "./http.ts";
 import { beginQdiv0Request, endQdiv0Request } from "./in-flight.ts";
 import { QDIV0_API_KEY_ENV, selectQdiv0ApiKey } from "./provider.ts";
+import { checkAndConfirmSpend, getActiveSpendTracker, type SpendTracker } from "./spend.ts";
 import type { Qdiv0ToolProperty, Qdiv0ToolResult } from "./tools.ts";
 
 export const DEFAULT_DOCUMENT_MODEL = "unlimited:qwen/qwen4-35b" as const;
@@ -133,6 +134,8 @@ export interface Qdiv0UsageRecord {
 	kind: string;
 	provider: string;
 	model: string;
+	/** Response/request id used to avoid double-counting a retry. */
+	requestId?: string;
 	usage: {
 		input: number;
 		output: number;
@@ -174,6 +177,8 @@ export interface DocumentToolOptions {
 	signal?: AbortSignal;
 	fsOps?: DocumentFsOps;
 	appendUsage?: (record: Qdiv0UsageRecord) => void;
+	/** Shared spend tracker; defaults to the extension's active tracker. */
+	spend?: SpendTracker;
 }
 
 export interface DocumentReadResult {
@@ -424,10 +429,18 @@ function buildUsageRecord(
 			? (cacheRead * creditInfo.cached_input_per_million) / 1_000_000
 			: 0;
 
+	const responseId =
+		typeof payload.id === "string"
+			? payload.id
+			: typeof payload.response_id === "string"
+				? payload.response_id
+				: undefined;
+
 	return {
 		kind: "tool",
 		provider: QDIV0_PROVIDER_ID,
 		model: responseModel,
+		...(responseId ? { requestId: responseId } : {}),
 		usage: {
 			input: inputTokens,
 			output: outputTokens,
@@ -594,6 +607,18 @@ export async function qdiv0ReadDocumentResult(
 			};
 		}
 		encodedFiles.push({ filename: file.filename, base64: data.toString("base64") });
+	}
+
+	if (!validated.model.startsWith("unlimited:")) {
+		const gate = await checkAndConfirmSpend(ctx as never, options.spend ?? getActiveSpendTracker(), {
+			title: "qdiv0 soft budget",
+			intent: `Read documents with paid model ${validated.model}. The final cost is estimated from gateway usage; an exact preflight estimate is unavailable.`,
+			model: validated.model,
+			unpriced: true,
+			source: "command",
+			signal: options.signal,
+		});
+		if (!gate.ok) return { ok: false, text: gate.text };
 	}
 
 	const fetchFn = options.fetchImpl ?? globalThis.fetch;

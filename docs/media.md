@@ -11,6 +11,10 @@ QDivZero serves media models (image generation, video, speech synthesis and audi
 
 `/qdiv0:serving` (tool `qdiv0_serving`) classifies every serving endpoint as `chat`, `embedding`, `image`, `video`, `audio` or `other` from the API type fields (`workload_kind`, `endpoint_type` when it is a model type) and, when those are absent, from the served model name or family. Unknown endpoints stay `other` and are never guessed as `chat`. For media endpoints it also shows the billing lane (`euro_balance`, `ai_credits` or `free`) when the serving name does not already state it, and points at the matching command and tool. `--json` keeps every raw endpoint field and adds `kind`, plus `media_kind`, `billing_lane`, `command` and `tool` for media endpoints. Media endpoints are never registered as selectable chat models in Pi.
 
+## Spend and soft budget
+
+Media calls appear in `/qdiv0:spend` (tool `qdiv0_spend`) under `media` and are marked `unpriced` because the gateway does not report a reliable per-request media price or usage. With an AI-credit soft budget set (`QDIV0_SOFT_BUDGET` or `/qdiv0:budget`), billable `subscription:` and unprefixed media calls ask for confirmation before any request, showing that the per-request price is unknown; declining sends no request and changes no counter. `unlimited:` media is free and never asks. `public:` media bills the euro balance, so the AI-credit budget does not gate it; its price remains unpriced in the spend view rather than guessed. See [spend-control.md](spend-control.md).
+
 All three tools need a personal `uk_` key (same resolution as the other personal-key commands: `QDIV0_USER_API_KEY`, the key stored by `/login qdiv0`, then the account key) and send the active account as `X-Account-Id` (select it with `/qdiv0:account-use`). Validation failures return a warning that says `Nothing was sent.` and make no request. Failed requests return an error and never claim success.
 
 ## Model aliases

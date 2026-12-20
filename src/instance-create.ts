@@ -14,6 +14,7 @@ import {
 } from "./http.ts";
 import { patchInstance } from "./instance-update.ts";
 import { readQdiv0StoredCredential, type StoredCredentialReader } from "./provider.ts";
+import { getActiveSpendTracker, type SpendTracker } from "./spend.ts";
 
 const REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_RUNTIME_PRESET = "balanced";
@@ -126,6 +127,8 @@ export interface InstanceCreateOptions {
 	signal?: AbortSignal;
 	/** Clock in epoch milliseconds, injectable for tests. */
 	now?: () => number;
+	/** Shared spend tracker; defaults to the extension's active tracker. */
+	spend?: SpendTracker;
 }
 
 export type InstanceCreateContext = Qdiv0KeyContext & ConfirmContext;
@@ -395,6 +398,13 @@ export async function qdiv0CreateResult(
 	let payload: unknown;
 	try {
 		const body = buildCreateBody(parsed);
+		(options.spend ?? getActiveSpendTracker()).recordDeploymentAction({
+			kind: "qdiv0_create",
+			model: parsed.repoId ?? "deployment",
+			...(parsed.maxPricePerHourEur !== undefined
+				? { priceInfo: `max ${parsed.maxPricePerHourEur} €/h` }
+				: {}),
+		});
 		const accountId = options.accountId?.();
 		const idempotency = idempotencyKeyFor(body, accountId, (options.now ?? Date.now)());
 		keyId = idempotency.id;

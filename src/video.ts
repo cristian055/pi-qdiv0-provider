@@ -17,6 +17,7 @@ import {
 import { resolveMediaModelAlias } from "./model-alias.ts";
 import { readQdiv0StoredCredential, type StoredCredentialReader } from "./provider.ts";
 import type { Qdiv0ToolResult } from "./tools.ts";
+import { checkAndConfirmSpend, getActiveSpendTracker, type SpendTracker } from "./spend.ts";
 
 const VIDEO_JOBS_PATH = "/video-jobs";
 const NOUN = "video jobs";
@@ -120,6 +121,8 @@ const defaultFfmpegRunner: Qdiv0CommandRunner = (command, args) =>
 	});
 
 export interface Qdiv0VideoOptions {
+	/** Shared spend tracker; defaults to the extension's active tracker. */
+	spend?: SpendTracker;
 	fetchImpl?: typeof fetch;
 	/** Overrides how the stored credential is read for the personal key. */
 	readStoredCredential?: StoredCredentialReader;
@@ -1158,6 +1161,19 @@ async function runSubmit(
 		return withReferenceWarnings(warn(`${resolvedModel.error} Nothing was sent.`), prepared.warnings);
 	}
 	prepared.model = resolvedModel.model;
+	const tracker = options.spend ?? getActiveSpendTracker();
+	if (!prepared.model.startsWith("unlimited:") && !prepared.model.startsWith("public:")) {
+		const gate = await checkAndConfirmSpend(ctx as never, tracker, {
+			title: "qdiv0 soft budget",
+			intent: `Submit video job with ${prepared.model}. Known cost is not reported before the request.`,
+			model: prepared.model,
+			unpriced: true,
+			source: "command",
+			signal,
+		});
+		if (!gate.ok) return withReferenceWarnings(warn(gate.text), prepared.warnings);
+	}
+	tracker.recordMediaAttempt({ kind: "qdiv0_video", model: prepared.model });
 
 	const submitted = await submitVideoJob(prepared, apiKey, accountId, options, signal);
 	if (!submitted.ok || !submitted.job) {
