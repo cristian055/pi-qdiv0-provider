@@ -10,6 +10,7 @@ import {
 	type Qdiv0KeyContext,
 } from "./http.ts";
 import type { StoredCredentialReader } from "./provider.ts";
+import type { ResetCoordination } from "./reset-coordination.ts";
 import {
 	creditsConsumed,
 	formatLocalDateTime,
@@ -49,15 +50,18 @@ export interface ResetsOptions {
 	 * that saved setting is the user's consent, so "auto" needs no dialog and no UI.
 	 */
 	autoResetEnabled?: boolean;
-	/** For "auto": decides from the fresh read, right before the redeem, whether it proceeds. */
-	autoGuard?: (summary: SubscriptionsSummary, nowMs: number) => AutoResetGuardResult;
+	/** Machine-wide redeem signal; every redeem that may have applied is announced on it. */
+	coordination?: Pick<ResetCoordination, "signalRedeem">;
+	/**
+	 * Checked against the fresh read right before redeeming. "skip": the shortage is
+	 * already over, so nothing is spent; "block": a policy stops the redeem. Undefined
+	 * lets the redeem proceed.
+	 */
+	guard?: (fresh: SubscriptionsSummary, nowMs: number) => ResetGuardResult | undefined;
 }
 
 /** "skip" resumes without redeeming (credits are already back); "block" stops without redeeming. */
-export type AutoResetGuardResult =
-	| { action: "redeem" }
-	| { action: "skip"; text: string }
-	| { action: "block"; text: string };
+export type ResetGuardResult = { action: "skip"; text: string } | { action: "block"; text: string };
 
 export interface BankedReset {
 	remaining: number;
@@ -426,6 +430,17 @@ export async function qdiv0UseResetResult(
 		return withOutcome(fail(`Could not read qdiv0 banked resets: ${errorText(error)}`), "failed");
 	}
 
+	const decision = options.guard?.(summary, nowMs);
+	if (decision) {
+		const skip = decision.action === "skip";
+		return {
+			text: decision.text,
+			level: skip ? "info" : "warning",
+			outcome: skip ? "skipped" : "blocked",
+			resetsLeft: totalRemaining(activeResets(summary, nowMs)),
+		};
+	}
+
 	const usable = activeResets(summary, nowMs);
 	const nearest = nearestReset(usable, nowMs);
 	if (usable.length === 0 || !nearest) {
@@ -433,14 +448,6 @@ export async function qdiv0UseResetResult(
 			...withOutcome(warn("No banked resets available for this account; nothing was changed."), "cancelled"),
 			resetsLeft: 0,
 		};
-	}
-	if (source === "auto") {
-		const decision = options.autoGuard?.(summary, nowMs) ?? { action: "redeem" };
-		if (decision.action !== "redeem") {
-			const outcome = decision.action === "skip" ? "skipped" : "blocked";
-			const level = decision.action === "skip" ? "info" : "warning";
-			return { text: decision.text, level, outcome, resetsLeft: totalRemaining(usable) };
-		}
 	}
 	const consumed = creditsConsumed(summary);
 	const summaryLines: string[] = [];
@@ -497,13 +504,23 @@ export async function qdiv0UseResetResult(
 			if (error.status === 401 || error.status === 403) {
 				return withOutcome(fail(keyRefusedMessage(error.status)), "failed");
 			}
-			if (error.status >= 500) return reportAmbiguous(error, beforeActiveTotal, common, now);
+			if (error.status >= 500) return announced(await reportAmbiguous(error, beforeActiveTotal, common, now));
 			return withOutcome(fail(`Could not redeem qdiv0 banked reset: ${errorText(error)}`), "failed");
 		}
-		return reportAmbiguous(error, beforeActiveTotal, common, now);
+		return announced(await reportAmbiguous(error, beforeActiveTotal, common, now));
 	}
-	return reportRedeemed(common, now, {
-		activeTotal: beforeActiveTotal,
-		available: summary.available,
-	});
+	return announced(
+		await reportRedeemed(common, now, {
+			activeTotal: beforeActiveTotal,
+			available: summary.available,
+		}),
+	);
+
+	/** A redeem that may have applied wakes every waiting Pi session; each re-checks its balance. */
+	function announced(result: UseResetResult): UseResetResult {
+		if (result.outcome === "confirmed" || result.outcome === "ambiguous") {
+			options.coordination?.signalRedeem(now());
+		}
+		return result;
+	}
 }

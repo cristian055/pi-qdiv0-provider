@@ -1,5 +1,6 @@
 import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID } from "./catalog.ts";
 import { registerCacheWarming } from "./cache-warming.ts";
+import { registerDiagnosticsCommand } from "./failure-recovery.ts";
 import { registerCreditsCommand, type CreditsContext } from "./credits.ts";
 import { registerDeploymentsCommands } from "./deployments.ts";
 import { registerImageCommands, registerImageTools } from "./image.ts";
@@ -11,6 +12,7 @@ import { qdiv0ActiveAccount, registerAccountsCommands, registerAccountsTools } f
 import { registerApiKeysCommands, registerApiKeysTools } from "./api-keys.ts";
 import { registerAutoResetCommand } from "./auto-reset-command.ts";
 import { registerBillingCommands, registerBillingTools } from "./billing.ts";
+import { fileResetCoordination } from "./reset-coordination.ts";
 import {
 	createResetOfferState,
 	errorMessageWithResetHint,
@@ -92,11 +94,15 @@ export default async function qdiv0ProviderExtension(
 	registerCacheWarming(pi);
 	// Shared so one failed request does at most one reset lookup across rewrite and modal.
 	const resetOfferState = createResetOfferState();
+	// One reset restores the whole account: every Pi session on this machine shares the
+	// redeem signal and lock, so waiting sessions resume and none spends a second reset.
+	const resetCoordination = fileResetCoordination();
 	// SAFETY: ExtensionAPI.on/sendMessage have the same runtime shape the offer hooks call.
 	registerResetOffer(pi as ResetOfferHost, {
 		fetchImpl: deps.fetchImpl,
 		accountId,
 		state: resetOfferState,
+		coordination: resetCoordination,
 	});
 	let currentProvider: Qdiv0Provider | undefined;
 	if (typeof pi.registerCommand === "function") {
@@ -112,7 +118,7 @@ export default async function qdiv0ProviderExtension(
 				currentProvider?.getCatalogModels?.().map((model) => model.id) ?? qdiv0SnapshotModelIds(),
 		});
 		registerServingCommands(commandPi, opts);
-		registerBillingCommands(commandPi, opts);
+		registerBillingCommands(commandPi, { ...opts, coordination: resetCoordination });
 		registerAutoResetCommand(commandPi, opts);
 		registerInstanceReadCommands(commandPi, opts);
 		registerInstanceCreateCommands(commandPi, opts);
@@ -126,6 +132,7 @@ export default async function qdiv0ProviderExtension(
 		registerImageEditCommands(commandPi, opts);
 		registerSpeechCommands(commandPi, opts);
 		registerTranscribeCommands(commandPi, opts);
+		registerDiagnosticsCommand(commandPi);
 	}
 
 	if (typeof pi.registerTool === "function") {
@@ -161,7 +168,7 @@ export default async function qdiv0ProviderExtension(
 		registerAccountsTools(toolPi, opts);
 		registerModelsTools(toolPi, opts);
 		registerServingTools(toolPi, opts);
-		registerBillingTools(toolPi, opts);
+		registerBillingTools(toolPi, { ...opts, coordination: resetCoordination });
 		registerInstanceReadTools(toolPi, opts);
 		registerInstanceCreateTools(toolPi, opts);
 		registerInstanceLifecycleTools(toolPi, opts);

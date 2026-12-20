@@ -6,15 +6,14 @@ import { join } from "node:path";
 import { QDIV0_BASE_URL } from "../src/catalog.ts";
 import { QDIV0_USER_API_KEY_ENV } from "../src/provider.ts";
 import {
-	AUTO_RESET_STATE_FILE,
 	DEFAULT_AUTO_RESET_COOLDOWN_SECONDS,
 	DEFAULT_AUTO_RESET_MAX_PER_HOUR,
 	fileAutoResetStore,
 	memoryAutoResetStore,
 	parseAutoResetConfig,
-	withAutoResetLock,
 	type AutoResetConfig,
 } from "../src/auto-reset.ts";
+import { fileResetCoordination, RESET_LOCK_FILE, withResetLock } from "../src/reset-coordination.ts";
 import {
 	KEEP_ZERO_OPTION,
 	MENU_DONE_OPTION,
@@ -25,8 +24,11 @@ import {
 	registerAutoResetCommand,
 } from "../src/auto-reset-command.ts";
 import {
+	activeResetWaiters,
 	ALWAYS_AUTO_OPTION,
+	CREDITS_RESTORED_TEXT,
 	NOT_NOW_OPTION,
+	RESTORED_RESUME_MESSAGE,
 	USE_RESET_OPTION,
 	createResetOfferState,
 	errorMessageWithResetHint,
@@ -155,8 +157,12 @@ function offerHost() {
 		await emit("agent_end", { messages: [{ role: "assistant", stopReason: "error", errorMessage }] }, ctx);
 		await emit("agent_settled", { aborted: false }, ctx);
 	};
+	hostShutdowns.push(() => emit("session_shutdown", {}, {} as ResetOfferContext));
 	return { host, failed, sent };
 }
+
+/** Every offer host a test created, so afterEach can end their waits. */
+const hostShutdowns: Array<() => Promise<void>> = [];
 
 let dir = "";
 const savedUserKey = process.env[QDIV0_USER_API_KEY_ENV];
@@ -168,7 +174,9 @@ beforeEach(() => {
 	process.env.TZ = "UTC";
 });
 
-afterEach(() => {
+afterEach(async () => {
+	for (const shutdown of hostShutdowns.splice(0)) await shutdown();
+	assert.equal(activeResetWaiters(), 0, "no wait timer survives a test");
 	rmSync(dir, { recursive: true, force: true });
 	if (savedUserKey === undefined) delete process.env[QDIV0_USER_API_KEY_ENV];
 	else process.env[QDIV0_USER_API_KEY_ENV] = savedUserKey;
@@ -191,7 +199,10 @@ function options(
 		readStoredCredential: async () => undefined,
 		now,
 		lookupTimeoutMs: 500,
-		autoReset: { store, dir: () => dir, lockPollMs: 5 },
+		autoReset: { store },
+		coordination: fileResetCoordination(() => dir, { pollMs: 5 }),
+		waitSignalPollMs: 5,
+		waitBalancePollMs: 60_000,
 		...extra,
 	};
 }
@@ -276,7 +287,6 @@ describe("redeem source auto", () => {
 			readStoredCredential: async () => undefined,
 			source: "auto",
 			autoResetEnabled: true,
-			autoGuard: () => ({ action: "redeem" }),
 		});
 		assert.equal(result.outcome, "confirmed");
 		assert.equal(result.resetsLeft, 5);
@@ -405,25 +415,26 @@ describe("automatic reset at the 402 settle point", () => {
 		const ui = uiCtx();
 		await failed(ui.ctx);
 		assert.equal(gateway.state.posts, 0);
-		assert.match(ui.notifies.at(-1)?.text ?? "", /Automatic reset: no reset used · 5 left \(reserve 0\)\. Credits were already restored/);
+		// The shared re-read before any redeem finds the credits back, with or without auto resets.
+		assert.equal(ui.notifies.at(-1)?.text, CREDITS_RESTORED_TEXT);
 		assert.equal(sent.length, 1);
-		assert.match(sent[0]?.message.content, /no reset was used \(5 left\)/);
+		assert.equal(sent[0]?.message.content, RESTORED_RESUME_MESSAGE);
 	});
 
-	it("skips the redeem when another Pi session used an automatic reset moments ago and credits are back", async () => {
-		writeFileSync(join(dir, AUTO_RESET_STATE_FILE), JSON.stringify({ lastRedeemAt: new Date(NOW - 10_000).toISOString() }));
+	it("skips the redeem when another Pi session redeemed moments before the failure and credits are back", async () => {
+		fileResetCoordination(() => dir).signalRedeem(NOW - 10_000);
 		const gateway = server({ resets: 5, available: 450 });
 		const { host, failed, sent } = offerHost();
 		registerResetOffer(host, options(gateway.fetchImpl, () => NOW, memoryAutoResetStore(enabled())));
 		const ui = uiCtx();
 		await failed(ui.ctx);
 		assert.equal(gateway.state.posts, 0);
-		assert.match(ui.notifies.at(-1)?.text ?? "", /another Pi session used one 10 s ago/);
+		assert.equal(ui.notifies.at(-1)?.text, CREDITS_RESTORED_TEXT);
 		assert.equal(sent.length, 1);
 	});
 
 	it("still redeems after another session's recent reset when this account's credits did not come back", async () => {
-		writeFileSync(join(dir, AUTO_RESET_STATE_FILE), JSON.stringify({ lastRedeemAt: new Date(NOW - 10_000).toISOString() }));
+		fileResetCoordination(() => dir).signalRedeem(NOW - 10_000);
 		const gateway = server({ available: 0 });
 		const { host, failed, sent } = offerHost();
 		registerResetOffer(host, options(gateway.fetchImpl, () => NOW, memoryAutoResetStore(enabled())));
@@ -447,7 +458,7 @@ describe("automatic reset at the 402 settle point", () => {
 		await Promise.all(sessions.map((session) => session.failed(uiCtx({ hasUI: false }).ctx)));
 		assert.equal(gateway.state.posts, 1);
 		for (const session of sessions) assert.equal(session.sent.length, 1, "every session resumes");
-		assert.ok(!existsSync(join(dir, "qdiv0-auto-reset.lock")), "the lock is released");
+		assert.ok(!existsSync(join(dir, RESET_LOCK_FILE)), "the lock is released");
 	});
 
 	it("does not spend a reset when nothing was spent or the request needs more than a full allowance", async () => {
@@ -501,57 +512,42 @@ describe("automatic reset at the 402 settle point", () => {
 		assert.equal(ui.selects.length, 0, "a second failure inside the two minutes offers no manual reset either");
 	});
 
-	for (const [available, redeems] of [
-		[250, false],
-		[249, true],
-	] as const) {
-		it(`after another session's recent reset, ${available} of 500 available ${redeems ? "still redeems" : "counts as credits back"}`, async () => {
-			writeFileSync(join(dir, AUTO_RESET_STATE_FILE), JSON.stringify({ lastRedeemAt: new Date(NOW - 10_000).toISOString() }));
-			const gateway = server({ available });
-			const { host, failed, sent } = offerHost();
-			registerResetOffer(host, options(gateway.fetchImpl, () => NOW, memoryAutoResetStore(enabled())));
-			await failed(uiCtx({ hasUI: false }).ctx);
-			assert.equal(gateway.state.posts, redeems ? 1 : 0);
-			assert.equal(sent.length, 1);
-		});
-	}
-
 	it("waits for a lock held by another Pi process and spends nothing when it stays held", async () => {
-		writeFileSync(join(dir, "qdiv0-auto-reset.lock"), "12345\n");
+		writeFileSync(join(dir, RESET_LOCK_FILE), "12345\n");
 		const gateway = server();
 		const { host, failed, sent } = offerHost();
 		const store = memoryAutoResetStore(enabled());
 		registerResetOffer(host, {
 			...options(gateway.fetchImpl, () => NOW, store),
-			autoReset: { store, dir: () => dir, lockPollMs: 5, lockWaitMs: 40 },
+			coordination: fileResetCoordination(() => dir, { pollMs: 5, waitMs: 40 }),
 		});
 		const ui = uiCtx({ hasUI: false });
 		await failed(ui.ctx);
 		assert.equal(gateway.state.posts, 0);
 		assert.equal(sent.length, 0);
 		assert.match(ui.notifies.at(-1)?.text ?? "", /Another Pi session is applying an automatic reset right now\./);
-		assert.ok(existsSync(join(dir, "qdiv0-auto-reset.lock")), "another process's lock is never removed while fresh");
+		assert.ok(existsSync(join(dir, RESET_LOCK_FILE)), "another process's lock is never removed while fresh");
 	});
 
 	it("gives up after the wait instead of spinning when a stale lock cannot be removed", async () => {
-		const lock = join(dir, "qdiv0-auto-reset.lock");
+		const lock = join(dir, RESET_LOCK_FILE);
 		mkdirSync(lock);
 		const old = new Date(Date.now() - 5 * 60_000);
 		utimesSync(lock, old, old);
 		const started = Date.now();
-		const result = await withAutoResetLock(lock, async () => "ran", { waitMs: 60, pollMs: 5 });
+		const result = await withResetLock(lock, async () => "ran", { waitMs: 60, pollMs: 5 });
 		assert.deepEqual(result, { acquired: false });
 		assert.ok(Date.now() - started < 2_000);
 	});
 
 	it("keeps a held lock fresh so a slow redeem is never taken over by another process", async () => {
-		const lock = join(dir, "qdiv0-auto-reset.lock");
+		const lock = join(dir, RESET_LOCK_FILE);
 		let releaseFirst: () => void = () => {};
 		const firstHolds = new Promise<void>((resolve) => {
 			releaseFirst = resolve;
 		});
 		const order: string[] = [];
-		const first = withAutoResetLock(
+		const first = withResetLock(
 			lock,
 			async () => {
 				order.push("first-start");
@@ -561,7 +557,7 @@ describe("automatic reset at the 402 settle point", () => {
 			{ waitMs: 10_000, pollMs: 5, staleMs: 400 },
 		);
 		await new Promise((resolve) => setTimeout(resolve, 20));
-		const second = withAutoResetLock(
+		const second = withResetLock(
 			lock,
 			async () => {
 				order.push("second");
@@ -576,7 +572,7 @@ describe("automatic reset at the 402 settle point", () => {
 	});
 
 	it("takes over a lock left behind by a crashed process", async () => {
-		const lock = join(dir, "qdiv0-auto-reset.lock");
+		const lock = join(dir, RESET_LOCK_FILE);
 		writeFileSync(lock, "12345\n");
 		const old = new Date(Date.now() - 5 * 60_000);
 		utimesSync(lock, old, old);
@@ -624,7 +620,7 @@ describe("turning automatic resets on from the 402 modal", () => {
 		assert.equal(store.read().config.enabled, false);
 		assert.equal(gateway.state.posts, 0);
 		assert.equal(sent.length, 0);
-		assert.match(ui.notifies.at(-1)?.text ?? "", /Automatic resets stay off; no reset was used\./);
+		assert.match(ui.notifies.at(-1)?.text ?? "", /Automatic resets stay off\. No reset was used here\./);
 	});
 });
 

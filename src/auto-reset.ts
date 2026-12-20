@@ -1,15 +1,3 @@
-import {
-	closeSync,
-	mkdirSync,
-	openSync,
-	readFileSync,
-	statSync,
-	unlinkSync,
-	utimesSync,
-	writeFileSync,
-	writeSync,
-} from "node:fs";
-import { join } from "node:path";
 import type { ConfirmContext } from "./confirm.ts";
 import type { Qdiv0KeyContext } from "./http.ts";
 import {
@@ -19,11 +7,12 @@ import {
 	formatCredits,
 	requiredCreditsFromError,
 } from "./insufficient-credits.ts";
-import { modelFilterPath, qdiv0AgentDir } from "./model-filter.ts";
+import { modelFilterPath } from "./model-filter.ts";
 import { readQdiv0ConfigFile, writeQdiv0ConfigKeys } from "./qdiv0-config-file.ts";
+import { creditsRestored, type ResetCoordination } from "./reset-coordination.ts";
 import {
 	qdiv0UseResetResult,
-	type AutoResetGuardResult,
+	type ResetGuardResult,
 	type ResetsOptions,
 	type SubscriptionsSummary,
 } from "./resets.ts";
@@ -37,14 +26,8 @@ export const AUTO_RESET_CONFIG_KEY = "autoReset" as const;
  */
 export const DEFAULT_AUTO_RESET_COOLDOWN_SECONDS = 120;
 export const DEFAULT_AUTO_RESET_MAX_PER_HOUR = 10;
-/** Cross-process files next to qdiv0.json: one redeem at a time across Pi sessions. */
-export const AUTO_RESET_LOCK_FILE = "qdiv0-auto-reset.lock";
-export const AUTO_RESET_STATE_FILE = "qdiv0-auto-reset-state.json";
 
 const HOUR_MS = 3_600_000;
-const LOCK_WAIT_MS = 15_000;
-const LOCK_STALE_MS = 60_000;
-const LOCK_POLL_MS = 200;
 
 export interface AutoResetConfig {
 	/** Off unless the file says exactly `true`. */
@@ -134,10 +117,8 @@ export interface AutoResetRunInput {
 	snapshot?: SubscriptionsSummary;
 	errorText: string;
 	options: ResetsOptions;
-	/** Directory of the cross-process lock and state files; defaults to Pi's agent directory. */
-	dir?: () => string;
-	lockWaitMs?: number;
-	lockPollMs?: number;
+	/** The machine-wide redeem lock and signal shared with the modal; none means this session only. */
+	coordination?: ResetCoordination;
 }
 
 export interface AutoResetRunResult {
@@ -163,135 +144,10 @@ function seconds(ms: number): number {
 	return Math.max(0, Math.round(ms / 1000));
 }
 
-function readLastRedeemAt(dir: string): number | undefined {
-	try {
-		const data = JSON.parse(readFileSync(join(dir, AUTO_RESET_STATE_FILE), "utf-8")) as { lastRedeemAt?: unknown };
-		const at = typeof data.lastRedeemAt === "string" ? Date.parse(data.lastRedeemAt) : Number.NaN;
-		return Number.isFinite(at) ? at : undefined;
-	} catch {
-		return undefined;
-	}
-}
-
-function writeLastRedeemAt(dir: string, nowMs: number): void {
-	try {
-		mkdirSync(dir, { recursive: true });
-		writeFileSync(join(dir, AUTO_RESET_STATE_FILE), `${JSON.stringify({ lastRedeemAt: new Date(nowMs).toISOString() })}\n`);
-	} catch {
-		// The in-process guards still apply when the shared note cannot be written.
-	}
-}
-
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-
-/**
- * Exclusive lock file shared by every Pi process on this machine. A lock older than
- * a minute is treated as left behind by a crashed process. When the directory cannot
- * hold a lock file the work runs with the in-process guard only.
- */
-/** True when the lock vanished or was stale and is now removed, so acquiring can be retried at once. */
-function removeIfStale(path: string, staleMs: number): boolean {
-	let modifiedMs: number;
-	try {
-		modifiedMs = statSync(path).mtimeMs;
-	} catch (error) {
-		return (error as { code?: unknown }).code === "ENOENT";
-	}
-	if (Date.now() - modifiedMs <= staleMs) return false;
-	try {
-		unlinkSync(path);
-		return true;
-	} catch (error) {
-		return (error as { code?: unknown }).code === "ENOENT";
-	}
-}
-
-export interface AutoResetLockOptions {
-	waitMs?: number;
-	pollMs?: number;
-	/** A lock whose file was not touched for this long is treated as left behind. */
-	staleMs?: number;
-}
-
-export async function withAutoResetLock<T>(
-	path: string,
-	run: () => Promise<T>,
-	lockOptions: AutoResetLockOptions = {},
-): Promise<{ acquired: true; value: T } | { acquired: false }> {
-	const waitMs = lockOptions.waitMs ?? LOCK_WAIT_MS;
-	const pollMs = lockOptions.pollMs ?? LOCK_POLL_MS;
-	const staleMs = lockOptions.staleMs ?? LOCK_STALE_MS;
-	const started = Date.now();
-	let held = false;
-	for (;;) {
-		try {
-			mkdirSync(join(path, ".."), { recursive: true });
-			const fd = openSync(path, "wx");
-			try {
-				writeSync(fd, `${process.pid}\n`);
-			} finally {
-				closeSync(fd);
-			}
-			held = true;
-			break;
-		} catch (error) {
-			if ((error as { code?: unknown }).code !== "EEXIST") break;
-			if (removeIfStale(path, staleMs)) continue;
-			// A live lock, or one that cannot be removed: wait within the budget, never spin.
-			if (Date.now() - started >= waitMs) return { acquired: false };
-			await sleep(pollMs);
-		}
-	}
-	// The holder keeps the lock file fresh so a slow redeem is never mistaken for a crash.
-	const heartbeat = held
-		? setInterval(() => {
-				try {
-					const now = new Date();
-					utimesSync(path, now, now);
-				} catch {
-					// The next beat retries.
-				}
-			}, Math.max(5, Math.floor(staleMs / 4)))
-		: undefined;
-	heartbeat?.unref?.();
-	try {
-		return { acquired: true, value: await run() };
-	} finally {
-		if (heartbeat) clearInterval(heartbeat);
-		if (held) {
-			try {
-				unlinkSync(path);
-			} catch {
-				// Already gone.
-			}
-		}
-	}
-}
-
-let inProcessQueue: Promise<unknown> = Promise.resolve();
-
-/** One automatic reset at a time inside this process, in arrival order. */
-function serialized<T>(run: () => Promise<T>): Promise<T> {
-	const next = inProcessQueue.then(run, run);
-	inProcessQueue = next.catch(() => undefined);
-	return next;
-}
-
-/**
- * Evidence that a reset was just applied to this account: a reset restores the whole
- * allowance, so at least half of it is available again. Another session's note alone
- * (it may be a different account, or an ambiguous redeem that did not apply) is not enough.
- */
-function creditsAreBack(fresh: SubscriptionsSummary): boolean {
-	if (fresh.available === undefined) return false;
-	if (fresh.allowance === undefined) return fresh.available > 0;
-	return fresh.available * 2 >= fresh.allowance;
-}
-
-function guard(input: AutoResetRunInput, lastRedeemAt: number | undefined) {
+/** Decides from the fresh read right before the redeem, under the machine-wide lock. */
+function guard(input: AutoResetRunInput) {
 	const { config, snapshot, errorText } = input;
-	const cooldownMs = config.cooldownSeconds * 1000;
-	return (fresh: SubscriptionsSummary, nowMs: number): AutoResetGuardResult => {
+	return (fresh: SubscriptionsSummary, nowMs: number): ResetGuardResult | undefined => {
 		const left = leftText(activeTotal(fresh, nowMs));
 		const required = requiredCreditsFromError(errorText);
 		if (required !== undefined && fresh.allowance !== undefined && required > fresh.allowance) {
@@ -300,39 +156,27 @@ function guard(input: AutoResetRunInput, lastRedeemAt: number | undefined) {
 				text: `Automatic reset skipped: no reset used · ${left}. This request needs ${formatCredits(required)} AI credits, more than a full period allowance (${formatCredits(fresh.allowance)}), so a reset cannot cover it.`,
 			};
 		}
-		if (
-			snapshot?.available !== undefined &&
-			fresh.available !== undefined &&
-			fresh.available > snapshot.available
-		) {
+		// Another session (or the console, or a new period) already restored the credits.
+		if (creditsRestored(snapshot, fresh, { required, strict: true })) {
 			return {
 				action: "skip",
 				text: `Automatic reset: no reset used · ${left} (reserve ${config.keepResets}). Credits were already restored (another Pi session used a reset or a new period started). Continuing the interrupted task.`,
-			};
-		}
-		if (
-			lastRedeemAt !== undefined &&
-			cooldownMs > 0 &&
-			nowMs - lastRedeemAt >= 0 &&
-			nowMs - lastRedeemAt < cooldownMs &&
-			creditsAreBack(fresh)
-		) {
-			return {
-				action: "skip",
-				text: `Automatic reset: no reset used · ${left} (reserve ${config.keepResets}). Credits were already restored: another Pi session used one ${seconds(nowMs - lastRedeemAt)} s ago. Continuing the interrupted task.`,
 			};
 		}
 		if (creditsConsumed(fresh) === 0) {
 			return { action: "block", text: `Automatic reset skipped: no reset used · ${left}. ${ZERO_SPENT_LINE}` };
 		}
 		const active = activeTotal(fresh, nowMs) ?? 0;
+		if (active === 0) {
+			return { action: "block", text: "Automatic reset paused: no reset used · 0 left. No banked resets are available." };
+		}
 		if (active <= config.keepResets) {
 			return {
 				action: "block",
 				text: `Automatic reset paused: no reset used · ${left}, and your reserve is ${config.keepResets}. Change it with /qdiv0:auto-reset.`,
 			};
 		}
-		return { action: "redeem" };
+		return undefined;
 	};
 }
 
@@ -362,26 +206,17 @@ export async function runAutoReset(input: AutoResetRunInput): Promise<AutoResetR
 	const blocked = capBlock(input, now());
 	if (blocked) return { outcome: "blocked", text: blocked, level: "warning" };
 
-	const dir = (input.dir ?? qdiv0AgentDir)();
-	const locked = await serialized(() =>
-		withAutoResetLock(
-			join(dir, AUTO_RESET_LOCK_FILE),
-			async () => {
-				const result = await qdiv0UseResetResult("", input.ctx, {
-					...input.options,
-					source: "auto",
-					autoResetEnabled: true,
-					autoGuard: guard(input, readLastRedeemAt(dir)),
-				});
-				if (result.outcome === "confirmed" || result.outcome === "ambiguous") {
-					// An ambiguous redeem may have used a reset, so it counts for every guard.
-					writeLastRedeemAt(dir, now());
-				}
-				return result;
-			},
-			{ waitMs: input.lockWaitMs, pollMs: input.lockPollMs },
-		),
-	);
+	const run = () =>
+		qdiv0UseResetResult("", input.ctx, {
+			...input.options,
+			source: "auto",
+			autoResetEnabled: true,
+			coordination: input.coordination,
+			guard: guard(input),
+		});
+	const locked = input.coordination
+		? await input.coordination.withLock(run)
+		: { acquired: true as const, value: await run() };
 	if (!locked.acquired) {
 		return {
 			outcome: "blocked",
