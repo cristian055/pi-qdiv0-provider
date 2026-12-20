@@ -1692,3 +1692,860 @@ describe("qdiv0_video model aliases", () => {
 		assert.equal(fieldOf(calls[0]!.form!, "model"), "public:h3-lite");
 	});
 });
+
+async function formEntryList(form: FormData): Promise<
+	Array<{ name: string; value: string | { name: string; type: string; text: string } }>
+> {
+	const entries: Array<{ name: string; value: string | { name: string; type: string; text: string } }> = [];
+	for (const [name, value] of form.entries()) {
+		if (typeof value === "string") {
+			entries.push({ name, value });
+		} else {
+			entries.push({
+				name,
+				value: { name: (value as File).name, type: value.type, text: await value.text() },
+			});
+		}
+	}
+	return entries;
+}
+
+describe("qdiv0_video documented request fields", () => {
+	it("sends seed, width, height, num_inference_steps, flow_shift and audio_flow_shift with their exact names", async () => {
+		const { fetchImpl, calls } = makeFetch((call) => {
+			if (call.method === "POST" && call.url === jobsUrl) {
+				return jsonResponse({ ...queuedJob, id: "vj_fields" }, 202);
+			}
+			throw new Error(`unexpected request ${call.method} ${call.url}`);
+		});
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		const out = await tool.execute(
+			"fields",
+			{
+				model: "h3-release-video",
+				prompt: "a cat",
+				seed: 42,
+				width: 1024,
+				height: 576,
+				num_inference_steps: 50,
+				flow_shift: 12,
+				audio_flow_shift: 3,
+				wait: false,
+			},
+			undefined,
+			undefined,
+			toolCtx as never,
+		);
+		assert.equal(calls.length, 1);
+		const form = calls[0]!.form;
+		assert.ok(form);
+		assert.equal(fieldOf(form!, "seed"), "42");
+		assert.equal(fieldOf(form!, "width"), "1024");
+		assert.equal(fieldOf(form!, "height"), "576");
+		assert.equal(fieldOf(form!, "num_inference_steps"), "50");
+		assert.equal(fieldOf(form!, "flow_shift"), "12");
+		assert.equal(fieldOf(form!, "audio_flow_shift"), "3");
+		assert.equal(fieldOf(form!, "model"), "h3-release-video");
+		assert.equal(fieldOf(form!, "task"), "t2va");
+		assert.equal(fieldOf(form!, "prompt"), "a cat");
+		assert.equal(fieldOf(form!, "duration"), "5");
+		assert.equal(fieldOf(form!, "aspect_ratio"), "16:9");
+		assert.match(out.content[0]?.text ?? "", /vj_fields/);
+	});
+
+	it("accepts zero values for seed, flow_shift and audio_flow_shift", async () => {
+		const { fetchImpl, calls } = makeFetch((call) => {
+			if (call.method === "POST" && call.url === jobsUrl) {
+				return jsonResponse({ ...queuedJob, id: "vj_zero" }, 202);
+			}
+			throw new Error(`unexpected request ${call.method} ${call.url}`);
+		});
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		await tool.execute(
+			"zero_fields",
+			{ model: "h3-release-video", prompt: "a cat", seed: 0, flow_shift: 0, audio_flow_shift: 0, wait: false },
+			undefined,
+			undefined,
+			toolCtx as never,
+		);
+		assert.equal(calls.length, 1);
+		const form = calls[0]!.form!;
+		assert.equal(fieldOf(form, "seed"), "0");
+		assert.equal(fieldOf(form, "flow_shift"), "0");
+		assert.equal(fieldOf(form, "audio_flow_shift"), "0");
+	});
+
+	it("omits every new field when unset so the legacy multipart request stays byte-identical", async () => {
+		const { fetchImpl, calls } = makeFetch((call) => {
+			if (call.method === "POST" && call.url === jobsUrl) {
+				return jsonResponse({ ...queuedJob, id: "vj_golden" }, 202);
+			}
+			throw new Error(`unexpected request ${call.method} ${call.url}`);
+		});
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		await tool.execute(
+			"golden_minimal",
+			{ model: "h3-release-video", prompt: "a cat", wait: false },
+			undefined,
+			undefined,
+			toolCtx as never,
+		);
+		assert.equal(calls.length, 1);
+		assert.deepEqual(await formEntryList(calls[0]!.form!), [
+			{ name: "model", value: "h3-release-video" },
+			{ name: "task", value: "t2va" },
+			{ name: "prompt", value: "a cat" },
+			{ name: "duration", value: "5" },
+			{ name: "aspect_ratio", value: "16:9" },
+		]);
+	});
+
+	it("keeps the legacy field order with short_edge and image references byte-identical", async () => {
+		const refOne = join(tempRoot, "golden-one.png");
+		const refTwo = join(tempRoot, "golden-two.jpg");
+		writeFileSync(refOne, Buffer.from("PNGDATA"));
+		writeFileSync(refTwo, Buffer.from("JPEGDATA"));
+		const { fetchImpl, calls } = makeFetch((call) => {
+			if (call.method === "POST" && call.url === jobsUrl) {
+				return jsonResponse({ ...queuedJob, id: "vj_golden2" }, 202);
+			}
+			throw new Error(`unexpected request ${call.method} ${call.url}`);
+		});
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		await tool.execute(
+			"golden_refs",
+			{
+				model: "h3-release-video",
+				prompt: "a logo",
+				task: "ref2va",
+				aspect_ratio: "adaptive",
+				short_edge: 768,
+				references: [refOne, refTwo],
+				wait: false,
+			},
+			undefined,
+			undefined,
+			toolCtx as never,
+		);
+		assert.equal(calls.length, 1);
+		assert.deepEqual(await formEntryList(calls[0]!.form!), [
+			{ name: "model", value: "h3-release-video" },
+			{ name: "task", value: "ref2va" },
+			{ name: "prompt", value: "a logo" },
+			{ name: "duration", value: "5" },
+			{ name: "aspect_ratio", value: "adaptive" },
+			{ name: "short_edge", value: "768" },
+			{ name: "input_reference", value: { name: "golden-one.png", type: "image/png", text: "PNGDATA" } },
+			{ name: "input_reference", value: { name: "golden-two.jpg", type: "image/jpeg", text: "JPEGDATA" } },
+		]);
+	});
+});
+
+describe("qdiv0_video documented field validation", () => {
+	const invalidCases: Array<{ name: string; params: Record<string, unknown>; pattern: RegExp }> = [
+		{ name: "negative seed", params: { seed: -1 }, pattern: /seed must be an integer >= 0/ },
+		{ name: "non-integer seed", params: { seed: 1.5 }, pattern: /seed must be an integer >= 0/ },
+		{ name: "string seed", params: { seed: "7" }, pattern: /seed must be an integer >= 0/ },
+		{ name: "width without height", params: { width: 1024 }, pattern: /width and height must be provided together/ },
+		{ name: "height without width", params: { height: 576 }, pattern: /width and height must be provided together/ },
+		{
+			name: "width below range",
+			params: { width: 255, height: 576 },
+			pattern: /width must be an integer from 256 to 5760/,
+		},
+		{
+			name: "width above range",
+			params: { width: 5761, height: 576 },
+			pattern: /width must be an integer from 256 to 5760/,
+		},
+		{
+			name: "non-integer width",
+			params: { width: 1024.5, height: 576 },
+			pattern: /width must be an integer from 256 to 5760/,
+		},
+		{
+			name: "height below range",
+			params: { width: 1024, height: 255 },
+			pattern: /height must be an integer from 256 to 5760/,
+		},
+		{
+			name: "height above range",
+			params: { width: 1024, height: 5761 },
+			pattern: /height must be an integer from 256 to 5760/,
+		},
+		{
+			name: "num_inference_steps below range",
+			params: { num_inference_steps: 0 },
+			pattern: /num_inference_steps must be an integer from 1 to 200/,
+		},
+		{
+			name: "num_inference_steps above range",
+			params: { num_inference_steps: 201 },
+			pattern: /num_inference_steps must be an integer from 1 to 200/,
+		},
+		{
+			name: "non-integer num_inference_steps",
+			params: { num_inference_steps: 10.5 },
+			pattern: /num_inference_steps must be an integer from 1 to 200/,
+		},
+		{ name: "negative flow_shift", params: { flow_shift: -0.5 }, pattern: /flow_shift must be a number >= 0/ },
+		{ name: "string flow_shift", params: { flow_shift: "high" }, pattern: /flow_shift must be a number >= 0/ },
+		{
+			name: "negative audio_flow_shift",
+			params: { audio_flow_shift: -1 },
+			pattern: /audio_flow_shift must be a number >= 0/,
+		},
+		{
+			name: "string audio_flow_shift",
+			params: { audio_flow_shift: "x" },
+			pattern: /audio_flow_shift must be a number >= 0/,
+		},
+	];
+
+	for (const [index, invalid] of invalidCases.entries()) {
+		it(`rejects ${invalid.name} with a warning, no file and no request`, async () => {
+			const outputPath = join(tempRoot, `rejected-field-${index}.mp4`);
+			const { fetchImpl, calls } = makeFetch(() => {
+				throw new Error("no request expected");
+			});
+			const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+			const out = await tool.execute(
+				"invalid_field",
+				{ model: "h3-release-video", prompt: "a cat", outputPath, ...invalid.params },
+				undefined,
+				undefined,
+				toolCtx as never,
+			);
+			const text = out.content[0]?.text ?? "";
+			assert.match(text, invalid.pattern);
+			assert.match(text, /Nothing was sent/);
+			assert.equal(calls.length, 0);
+			assert.equal(existsSync(outputPath), false);
+		});
+	}
+});
+
+describe("qdiv0_video references parity", () => {
+	it("attaches local video references as input_reference with video MIME types in order", async () => {
+		const frame = join(tempRoot, "parity-frame.png");
+		const clip = join(tempRoot, "parity-clip.mp4");
+		const webm = join(tempRoot, "parity-clip.webm");
+		writeFileSync(frame, Buffer.from("PNGDATA"));
+		writeFileSync(clip, Buffer.from("MP4DATA"));
+		writeFileSync(webm, Buffer.from("WEBMDATA"));
+		const { fetchImpl, calls } = makeFetch((call) => {
+			if (call.method === "POST" && call.url === jobsUrl) {
+				return jsonResponse({ ...queuedJob, id: "vj_video_refs" }, 202);
+			}
+			throw new Error(`unexpected request ${call.method} ${call.url}`);
+		});
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		await tool.execute(
+			"video_refs",
+			{
+				model: "h3-release-video",
+				prompt: "a clip",
+				task: "ref2va",
+				references: [frame, clip, webm],
+				wait: false,
+			},
+			undefined,
+			undefined,
+			toolCtx as never,
+		);
+		assert.equal(calls.length, 1);
+		const files = calls[0]!.form!.getAll("input_reference");
+		assert.equal(files.length, 3);
+		assert.deepEqual(
+			files.map((file) => ({ name: (file as File).name, type: (file as File).type })),
+			[
+				{ name: "parity-frame.png", type: "image/png" },
+				{ name: "parity-clip.mp4", type: "video/mp4" },
+				{ name: "parity-clip.webm", type: "video/webm" },
+			],
+		);
+		assert.equal(await (files[1] as File).text(), "MP4DATA");
+	});
+
+	it("attaches an audio_reference field after input references and requires at least one visual reference", async () => {
+		const frame = join(tempRoot, "parity-audio-frame.png");
+		const voice = join(tempRoot, "parity-voice.mp3");
+		writeFileSync(frame, Buffer.from("PNGDATA"));
+		writeFileSync(voice, Buffer.from("MP3DATA"));
+		const { fetchImpl, calls } = makeFetch((call) => {
+			if (call.method === "POST" && call.url === jobsUrl) {
+				return jsonResponse({ ...queuedJob, id: "vj_audio_ref" }, 202);
+			}
+			throw new Error(`unexpected request ${call.method} ${call.url}`);
+		});
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		await tool.execute(
+			"audio_ref",
+			{
+				model: "h3-release-video",
+				prompt: "a clip",
+				task: "ref2va",
+				references: [frame],
+				audio_reference: voice,
+				wait: false,
+			},
+			undefined,
+			undefined,
+			toolCtx as never,
+		);
+		assert.equal(calls.length, 1);
+		const form = calls[0]!.form!;
+		const audioFiles = form.getAll("audio_reference");
+		assert.equal(audioFiles.length, 1);
+		assert.equal((audioFiles[0] as File).name, "parity-voice.mp3");
+		assert.equal((audioFiles[0] as File).type, "audio/mpeg");
+		assert.equal(await (audioFiles[0] as File).text(), "MP3DATA");
+		const entries = await formEntryList(form);
+		const inputIndex = entries.findIndex((entry) => entry.name === "input_reference");
+		const audioIndex = entries.findIndex((entry) => entry.name === "audio_reference");
+		assert.ok(inputIndex >= 0 && audioIndex > inputIndex, JSON.stringify(entries));
+	});
+
+	it("rejects an audio reference without any image or video reference before sending", async () => {
+		const voice = join(tempRoot, "parity-alone.wav");
+		writeFileSync(voice, Buffer.from("WAVDATA"));
+		const outputPath = join(tempRoot, "audio-alone.mp4");
+		const { fetchImpl, calls } = makeFetch(() => {
+			throw new Error("no request expected");
+		});
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		const out = await tool.execute(
+			"audio_alone",
+			{
+				model: "h3-release-video",
+				prompt: "a clip",
+				task: "ref2va",
+				audio_reference: voice,
+				outputPath,
+			},
+			undefined,
+			undefined,
+			toolCtx as never,
+		);
+		const text = out.content[0]?.text ?? "";
+		assert.match(text, /audio_reference requires at least one image or video reference/);
+		assert.match(text, /Nothing was sent/);
+		assert.equal(calls.length, 0);
+		assert.equal(existsSync(outputPath), false);
+	});
+
+	it("rejects an audio reference unless the task is ref2va", async () => {
+		const frame = join(tempRoot, "parity-fl2va-frame.png");
+		const voice = join(tempRoot, "parity-fl2va.wav");
+		writeFileSync(frame, Buffer.from("PNGDATA"));
+		writeFileSync(voice, Buffer.from("WAVDATA"));
+		const { fetchImpl, calls } = makeFetch(() => {
+			throw new Error("no request expected");
+		});
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		for (const task of ["fl2va", "t2va"]) {
+			const out = await tool.execute(
+				`audio_task_${task}`,
+				{
+					model: "h3-release-video",
+					prompt: "a clip",
+					task,
+					references: [frame],
+					audio_reference: voice,
+				},
+				undefined,
+				undefined,
+				toolCtx as never,
+			);
+			const text = out.content[0]?.text ?? "";
+			assert.match(text, /audio_reference is only valid with task ref2va/);
+			assert.match(text, /Nothing was sent/);
+		}
+		assert.equal(calls.length, 0);
+	});
+
+	it("rejects video references unless the task is ref2va", async () => {
+		const clip = join(tempRoot, "parity-fl2va-clip.mp4");
+		writeFileSync(clip, Buffer.from("MP4DATA"));
+		const { fetchImpl, calls } = makeFetch(() => {
+			throw new Error("no request expected");
+		});
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		for (const task of ["fl2va", "t2va"]) {
+			const out = await tool.execute(
+				`video_task_${task}`,
+				{ model: "h3-release-video", prompt: "a clip", task, references: [clip] },
+				undefined,
+				undefined,
+				toolCtx as never,
+			);
+			const text = out.content[0]?.text ?? "";
+			assert.match(text, /Video reference .*only supported with task ref2va/);
+			assert.match(text, /Nothing was sent/);
+		}
+		assert.equal(calls.length, 0);
+	});
+
+	it("rejects FL2VA with more than 2 image references before sending", async () => {
+		const refs = [1, 2, 3].map((index) => {
+			const path = join(tempRoot, `parity-fl2va-${index}.png`);
+			writeFileSync(path, Buffer.from("PNGDATA"));
+			return path;
+		});
+		const outputPath = join(tempRoot, "fl2va-too-many.mp4");
+		const { fetchImpl, calls } = makeFetch(() => {
+			throw new Error("no request expected");
+		});
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		const out = await tool.execute(
+			"fl2va_count",
+			{ model: "h3-release-video", prompt: "a clip", task: "fl2va", references: refs, outputPath },
+			undefined,
+			undefined,
+			toolCtx as never,
+		);
+		const text = out.content[0]?.text ?? "";
+		assert.match(text, /FL2VA accepts at most 2 image references/);
+		assert.match(text, /Nothing was sent/);
+		assert.equal(calls.length, 0);
+		assert.equal(existsSync(outputPath), false);
+	});
+
+	it("rejects Ref2VA with more than 9 images and more than 3 videos before sending", async () => {
+		const tooManyImages = Array.from({ length: 10 }, (_, index) => {
+			const path = join(tempRoot, `parity-image-${index}.png`);
+			writeFileSync(path, Buffer.from("PNGDATA"));
+			return path;
+		});
+		const tooManyVideos = Array.from({ length: 4 }, (_, index) => {
+			const path = join(tempRoot, `parity-video-${index}.mp4`);
+			writeFileSync(path, Buffer.from("MP4DATA"));
+			return path;
+		});
+		const { fetchImpl, calls } = makeFetch(() => {
+			throw new Error("no request expected");
+		});
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		const imagesOut = await tool.execute(
+			"ref2va_images",
+			{ model: "h3-release-video", prompt: "a clip", task: "ref2va", references: tooManyImages },
+			undefined,
+			undefined,
+			toolCtx as never,
+		);
+		assert.match(imagesOut.content[0]?.text ?? "", /Ref2VA accepts at most 9 image references/);
+		assert.match(imagesOut.content[0]?.text ?? "", /Nothing was sent/);
+		const videosOut = await tool.execute(
+			"ref2va_videos",
+			{ model: "h3-release-video", prompt: "a clip", task: "ref2va", references: tooManyVideos },
+			undefined,
+			undefined,
+			toolCtx as never,
+		);
+		assert.match(videosOut.content[0]?.text ?? "", /Ref2VA accepts at most 3 video references/);
+		assert.match(videosOut.content[0]?.text ?? "", /Nothing was sent/);
+		assert.equal(calls.length, 0);
+	});
+
+	it("accepts the Ref2VA boundary of 9 images, 3 videos and 1 audio reference", async () => {
+		const images = Array.from({ length: 9 }, (_, index) => {
+			const path = join(tempRoot, `parity-max-image-${index}.png`);
+			writeFileSync(path, Buffer.from("PNGDATA"));
+			return path;
+		});
+		const videos = Array.from({ length: 3 }, (_, index) => {
+			const path = join(tempRoot, `parity-max-video-${index}.mp4`);
+			writeFileSync(path, Buffer.from("MP4DATA"));
+			return path;
+		});
+		const audio = join(tempRoot, "parity-max-audio.wav");
+		writeFileSync(audio, Buffer.from("WAVDATA"));
+		const { fetchImpl, calls } = makeFetch((call) => {
+			if (call.method === "POST" && call.url === jobsUrl) {
+				return jsonResponse({ ...queuedJob, id: "vj_max_refs" }, 202);
+			}
+			throw new Error(`unexpected request ${call.method} ${call.url}`);
+		});
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		await tool.execute(
+			"ref2va_max",
+			{
+				model: "h3-release-video",
+				prompt: "a clip",
+				task: "ref2va",
+				references: [...images, ...videos],
+				audio_reference: audio,
+				wait: false,
+			},
+			undefined,
+			undefined,
+			toolCtx as never,
+		);
+		assert.equal(calls.length, 1);
+		const form = calls[0]!.form!;
+		assert.equal(form.getAll("input_reference").length, 12);
+		assert.equal(form.getAll("audio_reference").length, 1);
+	});
+
+	it("rejects a video reference larger than 50 MB before sending", async () => {
+		const bigVideo = join(tempRoot, "parity-big.mp4");
+		writeFileSync(bigVideo, Buffer.alloc(0));
+		truncateSync(bigVideo, 50 * 1024 * 1024 + 1);
+		const outputPath = join(tempRoot, "big-video-out.mp4");
+		const { fetchImpl, calls } = makeFetch(() => {
+			throw new Error("no request expected");
+		});
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		const out = await tool.execute(
+			"big_video",
+			{ model: "h3-release-video", prompt: "a clip", task: "ref2va", references: [bigVideo], outputPath },
+			undefined,
+			undefined,
+			toolCtx as never,
+		);
+		const text = out.content[0]?.text ?? "";
+		assert.match(text, /limit is 52428800 bytes \(50 MB\)/);
+		assert.match(text, /Nothing was sent/);
+		assert.equal(calls.length, 0);
+		assert.equal(existsSync(outputPath), false);
+	});
+
+	it("rejects an audio reference larger than 15 MB before sending", async () => {
+		const frame = join(tempRoot, "parity-big-audio-frame.png");
+		const bigAudio = join(tempRoot, "parity-big-audio.wav");
+		writeFileSync(frame, Buffer.from("PNGDATA"));
+		writeFileSync(bigAudio, Buffer.alloc(0));
+		truncateSync(bigAudio, 15 * 1024 * 1024 + 1);
+		const outputPath = join(tempRoot, "big-audio-out.mp4");
+		const { fetchImpl, calls } = makeFetch(() => {
+			throw new Error("no request expected");
+		});
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		const out = await tool.execute(
+			"big_audio_ref",
+			{
+				model: "h3-release-video",
+				prompt: "a clip",
+				task: "ref2va",
+				references: [frame],
+				audio_reference: bigAudio,
+				outputPath,
+			},
+			undefined,
+			undefined,
+			toolCtx as never,
+		);
+		const text = out.content[0]?.text ?? "";
+		assert.match(text, /limit is 15728640 bytes \(15 MB\)/);
+		assert.match(text, /Nothing was sent/);
+		assert.equal(calls.length, 0);
+		assert.equal(existsSync(outputPath), false);
+	});
+
+	it("rejects references plus audio reference above 64 MB before sending", async () => {
+		const videos = [1, 2, 3].map((index) => {
+			const path = join(tempRoot, `parity-aggregate-${index}.mp4`);
+			writeFileSync(path, Buffer.alloc(0));
+			truncateSync(path, 20 * 1024 * 1024);
+			return path;
+		});
+		const audio = join(tempRoot, "parity-aggregate.wav");
+		writeFileSync(audio, Buffer.alloc(0));
+		truncateSync(audio, 10 * 1024 * 1024);
+		const outputPath = join(tempRoot, "aggregate-out.mp4");
+		const { fetchImpl, calls } = makeFetch(() => {
+			throw new Error("no request expected");
+		});
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		const out = await tool.execute(
+			"aggregate",
+			{
+				model: "h3-release-video",
+				prompt: "a clip",
+				task: "ref2va",
+				references: videos,
+				audio_reference: audio,
+				outputPath,
+			},
+			undefined,
+			undefined,
+			toolCtx as never,
+		);
+		const text = out.content[0]?.text ?? "";
+		assert.match(text, /limit is 67108864 bytes \(64 MB\)/);
+		assert.match(text, /Nothing was sent/);
+		assert.equal(calls.length, 0);
+		assert.equal(existsSync(outputPath), false);
+	});
+
+	it("rejects an unsupported audio reference format and missing references before any request", async () => {
+		const frame = join(tempRoot, "parity-format-frame.png");
+		const badAudio = join(tempRoot, "parity-voice.txt");
+		writeFileSync(frame, Buffer.from("PNGDATA"));
+		writeFileSync(badAudio, Buffer.from("NOTAUDIO"));
+		const { fetchImpl, calls } = makeFetch(() => {
+			throw new Error("no request expected");
+		});
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		const badFormatOut = await tool.execute(
+			"bad_audio_format",
+			{
+				model: "h3-release-video",
+				prompt: "a clip",
+				task: "ref2va",
+				references: [frame],
+				audio_reference: badAudio,
+			},
+			undefined,
+			undefined,
+			toolCtx as never,
+		);
+		assert.match(badFormatOut.content[0]?.text ?? "", /Unsupported audio reference format/);
+		assert.match(badFormatOut.content[0]?.text ?? "", /Nothing was sent/);
+		const missingAudioOut = await tool.execute(
+			"missing_audio",
+			{
+				model: "h3-release-video",
+				prompt: "a clip",
+				task: "ref2va",
+				references: [frame],
+				audio_reference: join(tempRoot, "parity-missing.wav"),
+			},
+			undefined,
+			undefined,
+			toolCtx as never,
+		);
+		assert.match(missingAudioOut.content[0]?.text ?? "", /Audio reference not found/);
+		assert.match(missingAudioOut.content[0]?.text ?? "", /Nothing was sent/);
+		const missingVideoOut = await tool.execute(
+			"missing_video",
+			{
+				model: "h3-release-video",
+				prompt: "a clip",
+				task: "ref2va",
+				references: [join(tempRoot, "parity-missing.mp4")],
+			},
+			undefined,
+			undefined,
+			toolCtx as never,
+		);
+		assert.match(missingVideoOut.content[0]?.text ?? "", /Reference video not found/);
+		assert.match(missingVideoOut.content[0]?.text ?? "", /Nothing was sent/);
+		assert.equal(calls.length, 0);
+	});
+});
+
+describe("qdiv0_video job listing", () => {
+	it("lists recent jobs from GET /video-jobs with id, status, model, created time and a status/download hint", async () => {
+		const { fetchImpl, calls } = makeFetch((call) => {
+			if (call.method === "GET" && call.url === jobsUrl) {
+				return jsonResponse({
+					data: [
+						{
+							id: "vj_list_1",
+							status: "succeeded",
+							model: "h3-release-video",
+							created_at: "2026-12-18T10:00:00Z",
+						},
+						{ id: "vj_list_2", status: "running", created_at: "2026-12-18T10:05:00Z" },
+					],
+				});
+			}
+			throw new Error(`unexpected request ${call.method} ${call.url}`);
+		});
+		const tool = makeVideoTool({
+			fetchImpl,
+			accountId: () => "acc_1",
+			readStoredCredential: noStoredCredential,
+		});
+		const out = await tool.execute("list_jobs", { action: "list" }, undefined, undefined, toolCtx as never);
+		const text = out.content[0]?.text ?? "";
+		assert.equal(calls.length, 1);
+		assert.equal(calls[0]!.method, "GET");
+		assert.equal(calls[0]!.url, jobsUrl);
+		assert.equal(calls[0]!.auth, `Bearer ${fakeUserKey}`);
+		assert.equal(calls[0]!.accountId, "acc_1");
+		assert.ok(text.includes("vj_list_1"), text);
+		assert.ok(text.includes("vj_list_2"), text);
+		assert.match(text, /status=succeeded/);
+		assert.match(text, /status=running/);
+		assert.match(text, /model=h3-release-video/);
+		assert.ok(text.includes("2026-12-18T10:00:00Z"), text);
+		assert.ok(text.includes("2026-12-18T10:05:00Z"), text);
+		assert.match(text, /--action status/);
+		assert.match(text, /download/);
+		const lines = text.split("\n");
+		const runningLine = lines.find((line) => line.includes("vj_list_2")) ?? "";
+		assert.ok(runningLine.includes("status=running"), runningLine);
+	 assert.ok(!runningLine.includes("model="), runningLine);
+	});
+
+	it("reports an empty job list without failing", async () => {
+		const { fetchImpl, calls } = makeFetch((call) => {
+			if (call.method === "GET" && call.url === jobsUrl) return jsonResponse({ data: [] });
+			throw new Error(`unexpected request ${call.method} ${call.url}`);
+		});
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		const out = await tool.execute("list_empty", { action: "list" }, undefined, undefined, toolCtx as never);
+		const text = out.content[0]?.text ?? "";
+		assert.equal(calls.length, 1);
+		assert.match(text, /No .*video jobs/i);
+		assert.doesNotMatch(text, /Could not list/);
+	});
+
+	it("reports a gateway error on list without claiming success", async () => {
+		const { fetchImpl, calls } = makeFetch((call) => {
+			if (call.method === "GET" && call.url === jobsUrl) {
+				return jsonResponse({ error: "backend unavailable" }, 503);
+			}
+			throw new Error(`unexpected request ${call.method} ${call.url}`);
+		});
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		const out = await tool.execute("list_error", { action: "list" }, undefined, undefined, toolCtx as never);
+		const text = out.content[0]?.text ?? "";
+		assert.equal(calls.length, 1);
+		assert.match(text, /Could not list qdiv0 video jobs/);
+		assert.match(text, /503/);
+		assert.doesNotMatch(text, /succeeded/);
+	});
+
+	it("reports the personal key error on a 401 list response", async () => {
+		const { fetchImpl } = makeFetch((call) => {
+			if (call.method === "GET" && call.url === jobsUrl) return jsonResponse({ error: "unauthorized" }, 401);
+			throw new Error(`unexpected request ${call.method} ${call.url}`);
+		});
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		const out = await tool.execute("list_401", { action: "list" }, undefined, undefined, toolCtx as never);
+		assert.match(out.content[0]?.text ?? "", /personal uk_ key/);
+	});
+
+	it("reports an invalid list payload as an error", async () => {
+		const { fetchImpl } = makeFetch((call) => {
+			if (call.method === "GET" && call.url === jobsUrl) return jsonResponse({ unexpected: true });
+			throw new Error(`unexpected request ${call.method} ${call.url}`);
+		});
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		const out = await tool.execute("list_invalid", { action: "list" }, undefined, undefined, toolCtx as never);
+		assert.match(out.content[0]?.text ?? "", /invalid payload/i);
+	});
+
+	it("keeps jobId actions unchanged, including rejecting action list with jobId", async () => {
+		const { fetchImpl, calls } = makeFetch(() => {
+			throw new Error("no request expected");
+		});
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		const out = await tool.execute(
+			"list_with_job",
+			{ jobId: "vj_1", action: "list" },
+			undefined,
+			undefined,
+			toolCtx as never,
+		);
+		assert.match(out.content[0]?.text ?? "", /action must be status, cancel or download/);
+		assert.equal(calls.length, 0);
+	});
+
+	it("registers the new parameters and lists them in the action and usage text", () => {
+		const tool = makeVideoTool();
+		const properties = tool.parameters.properties as unknown as Record<string, Record<string, unknown>>;
+		assert.equal(properties.seed?.type, "integer");
+		assert.equal(properties.seed?.minimum, 0);
+		assert.equal(properties.width?.type, "integer");
+		assert.equal(properties.width?.minimum, 256);
+		assert.equal(properties.width?.maximum, 5760);
+		assert.equal(properties.height?.type, "integer");
+		assert.equal(properties.height?.minimum, 256);
+		assert.equal(properties.height?.maximum, 5760);
+		assert.equal(properties.num_inference_steps?.type, "integer");
+		assert.equal(properties.num_inference_steps?.minimum, 1);
+		assert.equal(properties.num_inference_steps?.maximum, 200);
+		assert.equal(properties.flow_shift?.type, "number");
+		assert.equal(properties.flow_shift?.minimum, 0);
+		assert.equal(properties.audio_flow_shift?.type, "number");
+		assert.equal(properties.audio_flow_shift?.minimum, 0);
+		assert.equal(properties.audio_reference?.type, "string");
+		assert.match(String(properties.action?.description ?? ""), /list/);
+		assert.match(tool.description, /seed|flow_shift|num_inference_steps/);
+		assert.match(tool.description, /list/i);
+	});
+});
+
+describe("qdiv0:video command documented fields", () => {
+	function makeCommand(options: Qdiv0VideoOptions): {
+		handler(args: string, ctx: any): Promise<void>;
+		notifications: Array<{ message: string; type?: string }>;
+		ctx: ReturnType<typeof makeContext>;
+	} {
+		const commands = new Map<string, { description: string; handler(args: string, ctx: any): Promise<void> }>();
+		registerVideoCommands(
+			{
+				registerCommand(name, opts) {
+					commands.set(name, opts);
+				},
+			},
+			options,
+		);
+		const command = commands.get("qdiv0:video");
+		assert.ok(command);
+		const notifications: Array<{ message: string; type?: string }> = [];
+		const ctx = makeContext();
+		ctx.ui.notify = (message: string, type?: string) => {
+			notifications.push({ message, type });
+		};
+		return { handler: command.handler, notifications, ctx };
+	}
+
+	it("parses the new request field flags and audio reference into the multipart form", async () => {
+		const frame = join(tempRoot, "cmd-frame.png");
+		const voice = join(tempRoot, "cmd-voice.wav");
+		writeFileSync(frame, Buffer.from("PNGDATA"));
+		writeFileSync(voice, Buffer.from("WAVDATA"));
+		const { fetchImpl, calls } = makeFetch((call) => {
+			if (call.method === "POST" && call.url === jobsUrl) {
+				return jsonResponse({ ...queuedJob, id: "vj_cmd_fields" }, 202);
+			}
+			throw new Error(`unexpected request ${call.method} ${call.url}`);
+		});
+		const { handler, notifications, ctx } = makeCommand({
+			fetchImpl,
+			accountId: () => "acc_1",
+			readStoredCredential: noStoredCredential,
+			cwd: tempRoot,
+		});
+		await handler(
+			`h3-release-video "a clip" --task ref2va --seed 42 --width 1024 --height 576 --num-inference-steps 50 --flow-shift 12 --audio-flow-shift 3 --reference ${frame} --audio-reference ${voice} --no-wait`,
+			ctx,
+		);
+		assert.equal(calls.length, 1);
+		const form = calls[0]!.form!;
+		assert.equal(fieldOf(form, "seed"), "42");
+		assert.equal(fieldOf(form, "width"), "1024");
+		assert.equal(fieldOf(form, "height"), "576");
+		assert.equal(fieldOf(form, "num_inference_steps"), "50");
+		assert.equal(fieldOf(form, "flow_shift"), "12");
+		assert.equal(fieldOf(form, "audio_flow_shift"), "3");
+		assert.equal(form.getAll("input_reference").length, 1);
+		assert.equal(form.getAll("audio_reference").length, 1);
+		assert.equal(notifications[0]!.type, "info");
+		assert.match(notifications[0]!.message, /vj_cmd_fields/);
+	});
+
+	it("lists recent jobs with --list without requiring a model or prompt", async () => {
+		const { fetchImpl, calls } = makeFetch((call) => {
+			if (call.method === "GET" && call.url === jobsUrl) {
+				return jsonResponse({ data: [{ id: "vj_cmd_list", status: "queued", created_at: "2026-12-18T10:00:00Z" }] });
+			}
+			throw new Error(`unexpected request ${call.method} ${call.url}`);
+		});
+		const { handler, notifications, ctx } = makeCommand({
+			fetchImpl,
+			readStoredCredential: noStoredCredential,
+		});
+		await handler("--list", ctx);
+		assert.equal(calls.length, 1);
+		assert.equal(calls[0]!.method, "GET");
+		assert.equal(notifications.length, 1);
+		assert.equal(notifications[0]!.type, "info");
+		assert.match(notifications[0]!.message, /vj_cmd_list/);
+	});
+});
