@@ -495,7 +495,26 @@ describe("automatic reset at the 402 settle point", () => {
 		assert.equal(ui.selects.length, 0, "no modal while the outcome is unknown");
 		assert.equal(sent.length, 0);
 		assert.match(ui.notifies.at(-1)?.text ?? "", /Automatic reset did not complete/);
+
+		await failed(ui.ctx);
+		assert.equal(gateway.state.posts, 1);
+		assert.equal(ui.selects.length, 0, "a second failure inside the two minutes offers no manual reset either");
 	});
+
+	for (const [available, redeems] of [
+		[250, false],
+		[249, true],
+	] as const) {
+		it(`after another session's recent reset, ${available} of 500 available ${redeems ? "still redeems" : "counts as credits back"}`, async () => {
+			writeFileSync(join(dir, AUTO_RESET_STATE_FILE), JSON.stringify({ lastRedeemAt: new Date(NOW - 10_000).toISOString() }));
+			const gateway = server({ available });
+			const { host, failed, sent } = offerHost();
+			registerResetOffer(host, options(gateway.fetchImpl, () => NOW, memoryAutoResetStore(enabled())));
+			await failed(uiCtx({ hasUI: false }).ctx);
+			assert.equal(gateway.state.posts, redeems ? 1 : 0);
+			assert.equal(sent.length, 1);
+		});
+	}
 
 	it("waits for a lock held by another Pi process and spends nothing when it stays held", async () => {
 		writeFileSync(join(dir, "qdiv0-auto-reset.lock"), "12345\n");
@@ -539,7 +558,7 @@ describe("automatic reset at the 402 settle point", () => {
 				await firstHolds;
 				order.push("first-end");
 			},
-			{ waitMs: 5_000, pollMs: 5, staleMs: 80 },
+			{ waitMs: 10_000, pollMs: 5, staleMs: 400 },
 		);
 		await new Promise((resolve) => setTimeout(resolve, 20));
 		const second = withAutoResetLock(
@@ -547,9 +566,10 @@ describe("automatic reset at the 402 settle point", () => {
 			async () => {
 				order.push("second");
 			},
-			{ waitMs: 5_000, pollMs: 5, staleMs: 80 },
+			{ waitMs: 10_000, pollMs: 5, staleMs: 400 },
 		);
-		await new Promise((resolve) => setTimeout(resolve, 300));
+		// Held three times longer than the stale threshold; only the heartbeat keeps it.
+		await new Promise((resolve) => setTimeout(resolve, 1_200));
 		releaseFirst();
 		await Promise.all([first, second]);
 		assert.deepEqual(order, ["first-start", "first-end", "second"]);
