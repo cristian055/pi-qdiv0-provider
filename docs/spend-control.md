@@ -42,7 +42,7 @@ Set an AI-credit soft budget for the session:
 /qdiv0:budget off
 ```
 
-Or set the initial budget with `QDIV0_SOFT_BUDGET` (non-negative number of AI credits; `off`, blank or invalid values mean no budget). The agent tool `qdiv0_budget` accepts `limit` (number) or `off: true`. The budget is session state, not a file.
+Or set the initial budget with `QDIV0_SOFT_BUDGET` (non-negative number of AI credits; `off`, blank or invalid values mean no budget). The human-typed `/qdiv0:budget` command applies the change to the session immediately. The agent tool `qdiv0_budget` is read-only with no arguments; any change through `limit` or `off: true` requires `confirmed: true` after the user agreed in chat and still shows Pi's confirmation dialog, so the model cannot silently weaken, enlarge or disable the budget. Passing both `limit` and `off: true` is rejected with a clear error and changes nothing. The budget is session state, not a file.
 
 Before a genuinely billable action that would exceed the soft budget, the plugin shows the known spend and the estimate and asks for confirmation:
 
@@ -51,7 +51,7 @@ Before a genuinely billable action that would exceed the soft budget, the plugin
 - **Billable media** (`subscription:` and unprefixed media): the gateway does not publish a reliable per-request media price before the call, so with a soft budget set the plugin asks with an explicit unknown-cost note and sends nothing when declined. `unlimited:` media is free and never asks.
 - **Deployments:** `public:` media and deployment actions bill the euro balance, not AI credits, so the AI-credit soft budget does not gate them. They already require their own confirmation and show the known hourly price or price cap where the gateway reports one; they appear in the spend view as deployments.
 
-Free `unlimited:` chat, document, web-search and media usage is never blocked by a zero or exhausted budget.
+Free `unlimited:` chat, document, web-search and media usage is never blocked by a zero or exhausted budget. After any prior unpriced AI-credit action (for example a confirmed `subscription:` image with unknown cost), later billable actions ask for confirmation again because that unknown exposure may already exceed the budget.
 
 ## Known limitations
 

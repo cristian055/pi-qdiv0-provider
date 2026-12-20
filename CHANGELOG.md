@@ -18,6 +18,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Document and web-search usage records can carry a response id (`requestId`) so retries are not double counted in the spend view.
 - `package.json` and `package-lock.json` are bumped to 0.25.0.
 
+### Fixed
+
+- `qdiv0_budget` tool changes now require `confirmed: true` and Pi's interactive confirmation dialog, so a model cannot silently enlarge or disable the soft budget; conflicting `limit` and `off: true` input is rejected without changing state, while the human-typed `/qdiv0:budget` command stays direct.
+- Soft-budget gating now treats prior unpriced AI-credit usage conservatively: after an unknown-cost AI-credit action, later billable actions ask for confirmation again instead of relying only on the known priced total.
+
 ## [0.24.0] - 2026-12-20
 
 ### Added

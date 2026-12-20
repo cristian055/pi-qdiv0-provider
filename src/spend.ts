@@ -82,7 +82,7 @@ export interface BudgetCheckAllowed {
 
 export interface BudgetCheckNeedsConfirmation {
 	allowed: false;
-	reason: "over-budget" | "unpriced";
+	reason: "over-budget" | "unpriced" | "unpriced-exposure";
 	message: string;
 	knownCredits: number;
 	estimatedCredits?: number;
@@ -432,6 +432,19 @@ export class SpendTracker {
 		if (free) return { allowed: true };
 		const knownCredits = this.sums().aiKnown;
 		const remainingCredits = budget - knownCredits;
+		const unpricedAiCredits = this.entriesList.filter(
+			(entry) => entry.currency === "ai_credits" && !entry.priced,
+		).length;
+		if (unpricedAiCredits > 0) {
+			return {
+				allowed: false,
+				reason: "unpriced-exposure",
+				message: `Soft budget: prior unpriced AI-credit usage (${unpricedAiCredits} ${unpricedAiCredits === 1 ? "request" : "requests"}) has unknown cost; this billable action may exceed ${formatBudget(budget)} AI credits (known spend ${formatCredits(knownCredits)}, remaining ${formatCredits(remainingCredits)} known).`,
+				knownCredits,
+				remainingCredits,
+				budgetCredits: budget,
+			};
+		}
 		const unpriced = input.unpriced === true;
 		if (unpriced) {
 			return {
@@ -833,23 +846,74 @@ export function registerSpendTools(
 		name: "qdiv0_budget",
 		label: "qdiv0 Soft Budget",
 		description:
-			"Show or set the session's qdiv0 AI-credit soft budget. Setting a limit asks for confirmation before a billable action that would exceed it; free unlimited models are never blocked. Pass off: true to clear it.",
+			"Show or change the session's qdiv0 AI-credit soft budget. With no arguments it is read-only. Pass either limit (number) or off: true, never both; any change requires confirmed=true after the user agreed in chat and Pi still asks the user for approval in an interactive session. Never weaken or disable the budget without the user's explicit approval; free unlimited models are never blocked.",
 		parameters: {
 			type: "object",
 			properties: {
 				limit: { type: "number", description: "Maximum AI credits for the session; 0 warns before any billable action." },
-				off: { type: "boolean", description: "Clear the soft budget for this session." },
+				off: { type: "boolean", description: "Turn the soft budget off for this session (needs confirmed=true and user approval)." },
+				confirmed: {
+					type: "boolean",
+					description: "Set true only after the user agreed in chat. The Pi UI still asks for approval before any budget change.",
+				},
 			},
 			additionalProperties: false,
 		},
-		async execute(_toolCallId, params) {
-			const args =
-				params.off === true
-					? "off"
-					: typeof params.limit === "number"
-						? String(params.limit)
-						: "";
-			const result = qdiv0BudgetResult(args, tracker());
+		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+			const hasLimit = params.limit !== undefined && params.limit !== null;
+			const wantsOff = params.off === true;
+			if (wantsOff && hasLimit) {
+				return {
+					content: [
+						{
+							type: "text" as const,
+							text: "Invalid qdiv0_budget input: pass either limit or off: true, not both. Nothing was changed.",
+						},
+					],
+					details: undefined,
+				};
+			}
+			if (params.off !== undefined && params.off !== null && typeof params.off !== "boolean") {
+				return {
+					content: [{ type: "text" as const, text: "Invalid qdiv0_budget input: off must be true or false. Nothing was changed." }],
+					details: undefined,
+				};
+			}
+			if (hasLimit && (typeof params.limit !== "number" || !Number.isFinite(params.limit) || params.limit < 0)) {
+				return {
+					content: [{ type: "text" as const, text: `Invalid soft budget. ${SPEND_BUDGET_USAGE} Nothing was changed.` }],
+					details: undefined,
+				};
+			}
+			if (!wantsOff && !hasLimit) {
+				return {
+					content: [{ type: "text" as const, text: qdiv0BudgetResult("", tracker()).text }],
+					details: undefined,
+				};
+			}
+			const current = tracker().budgetStatus().aiCredits;
+			const currentText = current === undefined ? "off" : `${formatBudget(current)} AI credits`;
+			const targetText = wantsOff ? "off" : `${formatBudget(params.limit as number)} AI credits`;
+			const confirmCtx =
+				ctx && typeof ctx === "object"
+					? (ctx as ConfirmContext)
+					: ({ hasUI: false, ui: { confirm: async () => false } } as ConfirmContext);
+			const gate = await confirmAction(confirmCtx, {
+				title: "Change qdiv0 soft budget",
+				summary: wantsOff
+					? `Turn off the qdiv0 AI-credit soft budget for this session (current: ${currentText}).`
+					: `Set the qdiv0 AI-credit soft budget to ${targetText} (current: ${currentText}).`,
+				consequence: wantsOff
+					? "Without a soft budget, billable actions will not ask for confirmation before spending; free unlimited models are unaffected."
+					: "Billable actions that would exceed the new budget will ask for confirmation before spending; free unlimited models are unaffected.",
+				source: "tool",
+				confirmed: params.confirmed === true,
+				signal,
+			});
+			if (!gate.ok) {
+				return { content: [{ type: "text" as const, text: gate.text }], details: undefined };
+			}
+			const result = qdiv0BudgetResult(wantsOff ? "off" : String(params.limit), tracker());
 			return { content: [{ type: "text" as const, text: result.text }], details: undefined };
 		},
 	} as Qdiv0SpendToolDefinition);

@@ -22,6 +22,15 @@ import { qdiv0ScaleResult } from "../src/scale.ts";
 
 const paidModel = "subscription:z.ai/glm-5.3-flash";
 
+function budgetToolFor(tracker: ReturnType<typeof createSpendTracker>): Qdiv0SpendToolDefinition {
+	const tools = new Map<string, Qdiv0SpendToolDefinition>();
+	registerSpendTools({ registerTool: (tool) => void tools.set(tool.name, tool) }, { tracker });
+	return tools.get("qdiv0_budget")!;
+}
+function toolCtx(confirm: (message: string) => Promise<boolean>, hasUI = true) {
+	return { hasUI, ui: { confirm: async (_title: string, message: string) => confirm(message) } } as never;
+}
+
 function usage(input: number, cacheRead: number, output: number, reasoning?: number) {
 	return {
 		input,
@@ -285,6 +294,27 @@ describe("soft budget", () => {
 		assert.equal(calls, 1);
 	});
 
+	it("asks again after prior unpriced AI-credit usage so unknown exposure cannot disappear from the gate", async () => {
+		const tracker = createSpendTracker({ budgetAiCredits: 10 });
+		tracker.beginTurn();
+		tracker.recordMediaAttempt({ requestId: "img_unknown", kind: "qdiv0_image", model: "subscription:minimax/h3-image" });
+		const direct = tracker.checkBudget({ model: paidModel, estimatedCredits: 0.01 });
+		assert.equal(direct.allowed, false);
+		if (!direct.allowed) {
+			assert.equal(direct.reason, "unpriced-exposure");
+			assert.match(direct.message, /prior unpriced AI-credit usage/i);
+		}
+		assert.deepEqual(tracker.checkBudget({ model: "unlimited:qwen/qwen4-35b", estimatedCredits: 99 }), { allowed: true });
+		let confirms = 0;
+		const gate = await checkAndConfirmSpend(
+			toolCtx((message) => { confirms += 1; assert.match(message, /prior unpriced AI-credit usage/i); return Promise.resolve(false); }),
+			tracker,
+			{ title: "Run paid request", intent: "paid chat after unknown-cost image", model: paidModel, estimatedCredits: 0.01, source: "command" },
+		);
+		assert.equal(gate.ok, false);
+		assert.equal(confirms, 1);
+	});
+
 	it("never blocks free models with zero or exhausted budget", async () => {
 		const tracker = createSpendTracker({ budgetAiCredits: 0 });
 		tracker.beginTurn();
@@ -347,22 +377,56 @@ describe("soft budget", () => {
 		assert.ok(commands.has("qdiv0:budget"));
 
 		const tools = new Map<string, Qdiv0SpendToolDefinition>();
-		registerSpendTools({ registerTool: (tool) => void tools.set(tool.name, tool) });
+		registerSpendTools({ registerTool: (tool) => void tools.set(tool.name, tool) }, { tracker });
 		assert.ok(tools.has("qdiv0_spend"));
 		assert.ok(tools.has("qdiv0_budget"));
-		const ctx = {
-			modelRegistry: { getApiKeyForProvider: async () => undefined },
-			ui: { notify: () => {} },
-		};
+		const ctx = toolCtx(async () => true);
 		const budgetTool = tools.get("qdiv0_budget")!;
-		const out = await budgetTool.execute("1", { limit: 7 }, undefined, undefined, ctx as never);
+		const out = await budgetTool.execute("1", { limit: 7, confirmed: true }, undefined, undefined, ctx);
 		assert.match(out.content[0]!.text, /qdiv0 soft budget: 7 AI credits/);
 		const spendTool = tools.get("qdiv0_spend")!;
-		const shown = await spendTool.execute("2", {}, undefined, undefined, ctx as never);
+		const shown = await spendTool.execute("2", {}, undefined, undefined, ctx);
 		assert.match(shown.content[0]!.text, /^qdiv0 spend · turn 1 · 1 turn/);
 		assert.equal(getActiveSpendTracker(), getActiveSpendTracker());
 		setActiveSpendTracker(createSpendTracker());
 		assert.notEqual(getActiveSpendTracker(), undefined);
+	});
+
+	it("refuses model-facing budget changes without explicit confirmation and interactive approval", async () => {
+		const tracker = createSpendTracker({ budgetAiCredits: 5 });
+		const tool = budgetToolFor(tracker);
+		const messages: string[] = [];
+		const noConfirmed = await tool.execute("r1-a", { off: true }, undefined, undefined, toolCtx(async (m) => { messages.push(m); return true; }));
+		assert.match(noConfirmed.content[0]!.text, /requires explicit confirmation \(confirmed=true\)/);
+		assert.match(noConfirmed.content[0]!.text, /nothing was changed/i);
+		assert.equal(tracker.budgetStatus().aiCredits, 5);
+		assert.equal(messages.length, 0);
+		const cancelled = await tool.execute("r1-b", { off: true, confirmed: true }, undefined, undefined, toolCtx(async (m) => { messages.push(m); return false; }));
+		assert.match(cancelled.content[0]!.text, /was cancelled by the user; nothing was changed\./);
+		assert.equal(tracker.budgetStatus().aiCredits, 5);
+		assert.match(messages[0]!, /Turn off the qdiv0 AI-credit soft budget/);
+		const noUi = await tool.execute("r1-c", { limit: 50, confirmed: true }, undefined, undefined, toolCtx(async () => true, false));
+		assert.match(noUi.content[0]!.text, /needs an interactive Pi session to confirm; nothing was changed\./);
+		assert.equal(tracker.budgetStatus().aiCredits, 5);
+		const approved = await tool.execute("r1-d", { off: true, confirmed: true }, undefined, undefined, toolCtx(async () => true));
+		assert.match(approved.content[0]!.text, /qdiv0 soft budget: off/);
+		assert.equal(tracker.budgetStatus().aiCredits, undefined);
+	});
+
+	it("rejects contradictory budget tool input with a clear error and no state change", async () => {
+		const tracker = createSpendTracker({ budgetAiCredits: 5 });
+		let confirms = 0;
+		const result = await budgetToolFor(tracker).execute(
+			"r2",
+			{ limit: 7, off: true, confirmed: true },
+			undefined,
+			undefined,
+			toolCtx(async () => { confirms += 1; return true; }),
+		);
+		assert.match(result.content[0]!.text, /either limit or off: true, not both/i);
+		assert.match(result.content[0]!.text, /Nothing was changed/i);
+		assert.equal(tracker.budgetStatus().aiCredits, 5);
+		assert.equal(confirms, 0);
 	});
 });
 

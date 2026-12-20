@@ -122,7 +122,7 @@ On Pi builds that support `pi.registerTool`, the plugin registers these read and
 | `qdiv0_speech` | Turn text into narration audio through QDivZero's audio speech API, save the file and report path and byte size. Accepts short model aliases, lists voices (`list_voices`) and takes `timeoutMs`. Needs a personal `uk_` key. [docs/media.md](docs/media.md) |
 | `qdiv0_transcribe` | Transcribe a local audio file through QDivZero's audio transcriptions API, print the transcript and optionally save it. Accepts short model aliases and `timeoutMs`. Needs a personal `uk_` key. [docs/media.md](docs/media.md) |
 | `qdiv0_spend` | Local spend view per turn/task and session total (input/cached/output, auxiliary calls, media, deployments, unknown costs). No key or network needed. [docs/spend-control.md](docs/spend-control.md) |
-| `qdiv0_budget` | Show or set the session AI-credit soft budget (`limit` or `off: true`); free `unlimited:` models are never blocked. [docs/spend-control.md](docs/spend-control.md) |
+| `qdiv0_budget` | Show (no arguments) or change the session AI-credit soft budget (`limit` or `off: true`, never both); changes need `confirmed: true` and the Pi confirm dialog, so the model cannot silently weaken or disable it. Free `unlimited:` models are never blocked. [docs/spend-control.md](docs/spend-control.md) |
 | `qdiv0_deployments`, `qdiv0_gpus` | List your GPU deployments and the GPU catalog. [docs/deployments.md](docs/deployments.md) |
 | `qdiv0_deployment`, `qdiv0_usage` | Show one deployment and its usage (24h, 7d or 30d). |
 | `qdiv0_create` | Create a deployment from a Hugging Face repo, auto-start it when it is not starting/running, and default video-generation repos to a 3600 s idle timeout (confirmed). |
@@ -136,7 +136,7 @@ On Pi builds that support `pi.registerTool`, the plugin registers these read and
 | `qdiv0_models` | The qdiv0 model catalog (`GET /v1/models`), sent with the personal key and active `X-Account-Id`. |
 | `qdiv0_keys`, `qdiv0_key_create`, `qdiv0_key_revoke` | List, create and revoke API keys (create and revoke confirmed). |
 
-Write tools (`qdiv0_create`, the lifecycle tools, `qdiv0_update`, `qdiv0_scale`, `qdiv0_serving_create`, `qdiv0_key_create`, `qdiv0_key_revoke`, `qdiv0_use_reset`) also require `confirmed: true`, set only after you agreed in chat; it never skips Pi's confirm dialog. They do nothing when you decline, when the dialog times out, or when Pi has no interactive UI. Agents must never redeem a banked reset unless the user explicitly asks and confirms. Details: [docs/deployments.md](docs/deployments.md) and [docs/credits-and-account.md](docs/credits-and-account.md).
+Write tools (`qdiv0_create`, the lifecycle tools, `qdiv0_update`, `qdiv0_scale`, `qdiv0_serving_create`, `qdiv0_key_create`, `qdiv0_key_revoke`, `qdiv0_use_reset` and `qdiv0_budget` changes) also require `confirmed: true`, set only after you agreed in chat; it never skips Pi's confirm dialog. They do nothing when you decline, when the dialog times out, or when Pi has no interactive UI. Agents must never redeem a banked reset unless the user explicitly asks and confirms. Details: [docs/deployments.md](docs/deployments.md) and [docs/credits-and-account.md](docs/credits-and-account.md).
 
 Banked resets use `GET /v1/billing/subscriptions` and `POST /v1/billing/subscriptions/credits/banked-resets/redeem`. Those endpoints are not in qdiv0's public API reference and could change without notice; real-key redeem is unverified, and the code reports a clean error if the server rejects it.
 
