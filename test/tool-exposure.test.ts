@@ -33,6 +33,7 @@ const allToolNames = [
 	"qdiv0_wait",
 	"qdiv0_video",
 	"qdiv0_image",
+	"qdiv0_image_edit",
 	"qdiv0_speech",
 	"qdiv0_transcribe",
 	"qdiv0_web_search",
@@ -167,7 +168,7 @@ async function load(pi: FakePi): Promise<void> {
 }
 
 describe("qdiv0 tool exposure", () => {
-	it("registers every qdiv0 tool once and keeps all 31 names stable", async () => {
+	it("registers every qdiv0 tool once and keeps all 32 names stable", async () => {
 		const pi = new FakePi();
 		await load(pi);
 		const names = pi.qdiv0Tools().map((tool) => tool.name);

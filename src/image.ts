@@ -10,7 +10,9 @@ import {
 	resolveQdiv0UserKey,
 	type Qdiv0KeyContext,
 } from "./http.ts";
+import { imageOutputArea, imagePriceReportLines } from "./image-price.ts";
 import { mediaBillingHint } from "./media-catalog.ts";
+import { resolveMediaModelAlias, type ServingEndpointRecord } from "./model-alias.ts";
 import { readQdiv0StoredCredential, type StoredCredentialReader } from "./provider.ts";
 import { checkAndConfirmSpend, getActiveSpendTracker, type SpendTracker } from "./spend.ts";
 import type { Qdiv0ToolResult } from "./tools.ts";
@@ -299,12 +301,12 @@ function parseCommandArgs(args: string): { params?: Qdiv0ImageParams; error?: st
 	return { params };
 }
 
-function safeFileName(model: string): string {
+export function safeFileName(model: string): string {
 	const cleaned = model.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^_+/, "");
 	return cleaned.length > 0 ? cleaned : "image";
 }
 
-function detectExtension(contentType: string | undefined, bytes: Buffer): string {
+export function detectExtension(contentType: string | undefined, bytes: Buffer): string {
 	const type = contentType?.toLowerCase() ?? "";
 	if (type.includes("jpeg") || type.includes("jpg")) return "jpg";
 	if (type.includes("webp")) return "webp";
@@ -320,16 +322,19 @@ function detectExtension(contentType: string | undefined, bytes: Buffer): string
 	return "png";
 }
 
-interface DecodedImage {
+export interface DecodedImage {
 	bytes: Buffer;
 	contentType?: string;
 }
 
-function decodeImages(payload: unknown): { ok: true; images: DecodedImage[] } | { ok: false; result: Qdiv0ImageResultText } {
+export function decodeImages(
+	payload: unknown,
+	failureLabel = "Image generation",
+): { ok: true; images: DecodedImage[] } | { ok: false; result: Qdiv0ImageResultText } {
 	const record = asRecord(payload);
 	const data = Array.isArray(record?.data) ? record.data : undefined;
 	if (!data || data.length === 0) {
-		return { ok: false, result: fail("Image generation failed: the response contained no image data.") };
+		return { ok: false, result: fail(`${failureLabel} failed: the response contained no image data.`) };
 	}
 	const images: DecodedImage[] = [];
 	for (let index = 0; index < data.length; index++) {
@@ -338,14 +343,14 @@ function decodeImages(payload: unknown): { ok: true; images: DecodedImage[] } | 
 		if (!b64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64) || b64.length % 4 !== 0) {
 			return {
 				ok: false,
-				result: fail(`Image generation failed: image ${index + 1} had no valid b64_json image data.`),
+				result: fail(`${failureLabel} failed: image ${index + 1} had no valid b64_json image data.`),
 			};
 		}
 		const bytes = Buffer.from(b64, "base64");
 		if (bytes.length === 0) {
 			return {
 				ok: false,
-				result: fail(`Image generation failed: image ${index + 1} decoded to zero bytes.`),
+				result: fail(`${failureLabel} failed: image ${index + 1} decoded to zero bytes.`),
 			};
 		}
 		images.push({ bytes, contentType: optionalString(item?.content_type) });
@@ -353,11 +358,12 @@ function decodeImages(payload: unknown): { ok: true; images: DecodedImage[] } | 
 	return { ok: true, images };
 }
 
-function outputTargets(
+export function imageOutputTargets(
 	model: string,
-	prepared: PreparedImageRequest,
+	prepared: { outputPath?: string },
 	images: DecodedImage[],
-	options: Qdiv0ImageOptions,
+	options: { tempDir?: string },
+	subdir = "qdiv0-image",
 ): string[] {
 	const multiple = images.length > 1;
 	return images.map((image, index) => {
@@ -367,7 +373,7 @@ function outputTargets(
 			const stem = basename(prepared.outputPath, extname(prepared.outputPath));
 			return join(dirname(prepared.outputPath), `${stem}-${index + 1}.${extension}`);
 		}
-		return join(options.tempDir ?? tmpdir(), "qdiv0-image", `${safeFileName(model)}-${index + 1}.${extension}`);
+		return join(options.tempDir ?? tmpdir(), subdir, `${safeFileName(model)}-${index + 1}.${extension}`);
 	});
 }
 
@@ -412,6 +418,22 @@ async function runImage(
 	);
 	if (!apiKey) return warn(MISSING_KEY_MESSAGE);
 	const accountId = options.accountId?.();
+
+	const resolved = await resolveMediaModelAlias({
+		model: prepared.model,
+		mediaKind: "image",
+		apiKey,
+		accountId,
+		fetchImpl: options.fetchImpl,
+		signal,
+	});
+	if (!resolved.ok) {
+		if (resolved.status === 401 || resolved.status === 403) return fail(personalKeyMessage(NOUN, resolved.status));
+		return warn(`${resolved.error} Nothing was sent.`);
+	}
+	prepared.model = resolved.model;
+	prepared.body.model = resolved.model;
+	const endpoints: ServingEndpointRecord[] | undefined = resolved.endpoints;
 	const tracker = options.spend ?? getActiveSpendTracker();
 	if (!prepared.model.startsWith("unlimited:") && !prepared.model.startsWith("public:")) {
 		const gate = await checkAndConfirmSpend(ctx as never, tracker, {
@@ -448,7 +470,7 @@ async function runImage(
 	if (!decoded.ok) return decoded.result;
 
 	const fs = imageFs(options);
-	const targets = outputTargets(prepared.model, prepared, decoded.images, options);
+	const targets = imageOutputTargets(prepared.model, prepared, decoded.images, options);
 	const saved: { path: string; bytes: number }[] = [];
 	for (let index = 0; index < decoded.images.length; index++) {
 		const image = decoded.images[index]!;
@@ -468,7 +490,22 @@ async function runImage(
 			? `Image generated with ${prepared.model}: saved ${entry.path} (${entry.bytes} bytes).`
 			: `Image ${index + 1}/${total} generated with ${prepared.model}: saved ${entry.path} (${entry.bytes} bytes).`,
 	);
-	return info(lines.join("\n"));
+	const priceLines = await imagePriceReportLines({
+		model: prepared.model,
+		operation: "generation",
+		area: imageOutputArea({
+			size: typeof prepared.body.size === "string" ? prepared.body.size : undefined,
+			width: typeof prepared.body.width === "number" ? prepared.body.width : undefined,
+			height: typeof prepared.body.height === "number" ? prepared.body.height : undefined,
+		}),
+		count: saved.length,
+		endpoints,
+		apiKey,
+		accountId,
+		fetchImpl: options.fetchImpl,
+		signal,
+	});
+	return info([...lines, ...priceLines].join("\n"));
 }
 
 /** The text `/qdiv0:image` notifies for `args`, shared with the `qdiv0_image` tool. */
@@ -509,6 +546,7 @@ export interface Qdiv0ImageToolProperty {
 	description: string;
 	minimum?: number;
 	exclusiveMinimum?: number;
+	maximum?: number;
 }
 
 export interface Qdiv0ImageToolDefinition {
@@ -533,16 +571,17 @@ export interface Qdiv0ImageToolDefinition {
 }
 
 const IMAGE_TOOL_DESCRIPTION =
-	"Generate images through QDivZero's image generations API and save the image file(s) locally. Pass model (an image serving name such as h3-image or public:h3-image; list yours with /qdiv0:serving or qdiv0_serving) and prompt: the tool posts to POST /v1/images/generations, decodes the returned b64_json data and reports the saved path and byte size for each image. Optional fields follow the confirmed API: n (images, default 1), size (for example 1024x1024), quality, style, seed, width, height, num_inference_steps and guidance_scale. outputPath saves a single image to that file, or names numbered files for several images; when omitted images go under a temp folder. Validation failures warn and send nothing. Needs a personal uk_ key and sends the active account as X-Account-Id. A failed request never claims success; a balance or credits failure names the working billing variant when the serving catalog reports one.";
+	"Generate images through QDivZero's image generations API and save the image file(s) locally. Pass model (an image serving name or short alias such as h3-image or public:h3-image; names containing ':' are used as-is and short aliases resolve through GET /v1/serving-endpoints; list yours with /qdiv0:serving or qdiv0_serving) and prompt: the tool posts to POST /v1/images/generations, decodes the returned b64_json data and reports the saved path and byte size for each image. Optional fields follow the confirmed API: n (images, default 1), size (for example 1024x1024), quality, style, seed, width, height, num_inference_steps and guidance_scale. outputPath saves a single image to that file, or names numbered files for several images; when omitted images go under a temp folder. The result also shows the resolved serving name, billing lane and, only when the serving catalog reports public_image_price_tiers_eur for that endpoint, the matching per-image price tier and total, labelled as an estimate from the serving catalog; otherwise it says no price is reported. Validation failures warn and send nothing. Needs a personal uk_ key and sends the active account as X-Account-Id. A failed request never claims success; a balance or credits failure names the working billing variant when the serving catalog reports one.";
 
 const IMAGE_PROMPT_SNIPPET =
-	"Generate images through QDivZero with qdiv0_image: pass an image serving model and prompt; it saves the image(s) and reports paths and byte sizes";
+	"Generate images through QDivZero with qdiv0_image: pass an image serving model or short alias and prompt; it saves the image(s) and reports paths, byte sizes, resolved model, billing lane and catalog price estimate";
 
 const IMAGE_PROMPT_GUIDELINES = [
 	"Use qdiv0_image to generate images through QDivZero instead of writing throwaway scripts or calling /v1/images/generations directly.",
-	"qdiv0_image needs model (an image serving name from /qdiv0:serving, for example h3-image or public:h3-image) and prompt.",
+	"qdiv0_image needs model (an image serving name or short alias such as h3-image or public:h3-image) and prompt; names containing ':' are used as-is and short aliases resolve through GET /v1/serving-endpoints.",
 	"qdiv0_image options follow the confirmed API: n, size (WxH), quality, style, seed, width, height, num_inference_steps, guidance_scale, and outputPath; validation failures warn and send nothing.",
 	"qdiv0_image saves a single image to outputPath or numbered files for several images (default temp folder) and reports each saved path and byte size.",
+	"qdiv0_image reports the resolved serving name, billing lane and, when public_image_price_tiers_eur is in the serving catalog, the matching per-image price and total as an estimate; when tiers are absent it says no price is reported.",
 	"When qdiv0_image fails for balance or credits, report the error and the suggested billing variant; never claim the image was generated.",
 ];
 
@@ -552,7 +591,7 @@ const IMAGE_PARAMETERS = {
 		model: {
 			type: "string",
 			description:
-				"Image serving endpoint name, for example h3-image or public:h3-image. List serving names with /qdiv0:serving or qdiv0_serving.",
+				"Image serving endpoint name or short alias, for example h3-image or public:h3-image. Names containing ':' are used as-is; short aliases resolve through GET /v1/serving-endpoints. List serving names with /qdiv0:serving or qdiv0_serving.",
 		},
 		prompt: {
 			type: "string",
