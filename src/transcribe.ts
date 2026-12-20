@@ -12,6 +12,7 @@ import { mediaBillingHint } from "./media-catalog.ts";
 import { resolveMediaModelAlias } from "./model-alias.ts";
 import { readQdiv0StoredCredential, type StoredCredentialReader } from "./provider.ts";
 import type { Qdiv0ToolResult } from "./tools.ts";
+import { checkAndConfirmSpend, getActiveSpendTracker, type SpendTracker } from "./spend.ts";
 
 const TRANSCRIPTIONS_PATH = "/audio/transcriptions";
 const NOUN = "audio transcriptions";
@@ -59,6 +60,8 @@ export interface Qdiv0TranscribeOptions {
 	/** Base directory for relative audio and output paths; defaults to ctx.cwd, then process.cwd(). */
 	cwd?: string;
 	fsOps?: Partial<Qdiv0TranscribeFsOps>;
+	/** Shared spend tracker; defaults to the extension's active tracker. */
+	spend?: SpendTracker;
 }
 
 export interface Qdiv0TranscribeContext extends Qdiv0KeyContext {
@@ -361,6 +364,19 @@ async function runTranscribe(
 	});
 	if (!resolved.ok) return warn(`${resolved.error} Nothing was sent.`);
 	prepared.model = resolved.model;
+	const tracker = options.spend ?? getActiveSpendTracker();
+	if (!prepared.model.startsWith("unlimited:") && !prepared.model.startsWith("public:")) {
+		const gate = await checkAndConfirmSpend(ctx as never, tracker, {
+			title: "qdiv0 soft budget",
+			intent: `Transcribe audio with ${prepared.model}. Known cost is not reported before the request.`,
+			model: prepared.model,
+			unpriced: true,
+			source: "command",
+			signal,
+		});
+		if (!gate.ok) return warn(gate.text);
+	}
+	tracker.recordMediaAttempt({ kind: "qdiv0_transcribe", model: prepared.model });
 
 	const fetchFn = options.fetchImpl ?? globalThis.fetch;
 	const controller = new AbortController();

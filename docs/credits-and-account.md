@@ -33,6 +33,10 @@ Both `/billing/subscriptions` and its banked-reset redeem endpoint are not in qd
 
 `/qdiv0:pricing [gpus|models] [query] [--json]` (tool `qdiv0_pricing` with `kind` `"gpus"` or `"models"`, optional `query` for models and `json: true`) shows public prices from QDivZero's public endpoints. No key is read or sent. It shows at most 15 rows and accepts only `gpus` (default) or `models`; any other first word shows the usage line. `--json` payloads are capped at 8000 characters with a truncation suffix.
 
+## Spend and soft budget
+
+`/qdiv0:spend [--json]` (tool `qdiv0_spend`) shows local spend per turn/task and the session total using actual gateway usage and official prices; `/qdiv0:budget [<ai credits>|off]` (tool `qdiv0_budget`) sets the session AI-credit soft budget (`QDIV0_SOFT_BUDGET` sets its initial value). See [spend-control.md](spend-control.md) for the breakdown, confirmation rules and limitations.
+
 ## Banked resets
 
 `/qdiv0:balance use-reset` (tool `qdiv0_use_reset` with `confirmed: true`) redeems one banked reset. Each reset restores spent AI credits for the current period. Both need a personal `uk_` key; with only a `tk_` account key they show the missing-key message.

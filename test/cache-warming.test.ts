@@ -497,6 +497,12 @@ describe("qdiv0 cache warming decision override", () => {
 				console.warn = originalWarn;
 			}
 			assert.deepEqual(names, [
+				"session_start",
+				"input",
+				"before_agent_start",
+				"turn_start",
+				"message_end",
+				"agent_settled",
 				"cache_warming_decision",
 				"after_provider_response",
 				"agent_end",

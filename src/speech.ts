@@ -13,6 +13,7 @@ import { mediaBillingHint } from "./media-catalog.ts";
 import { resolveMediaModelAlias } from "./model-alias.ts";
 import { readQdiv0StoredCredential, type StoredCredentialReader } from "./provider.ts";
 import type { Qdiv0ToolResult } from "./tools.ts";
+import { checkAndConfirmSpend, getActiveSpendTracker, type SpendTracker } from "./spend.ts";
 
 const SPEECH_PATH = "/audio/speech";
 const VOICES_PATH = "/audio/voices";
@@ -51,6 +52,8 @@ export interface Qdiv0SpeechOptions {
 	/** Base directory for relative output paths; defaults to ctx.cwd, then process.cwd(). */
 	cwd?: string;
 	fsOps?: Partial<Qdiv0SpeechFsOps>;
+	/** Shared spend tracker; defaults to the extension's active tracker. */
+	spend?: SpendTracker;
 }
 
 export interface Qdiv0SpeechContext extends Qdiv0KeyContext {
@@ -465,6 +468,19 @@ async function runSpeech(
 	if (prepared.listVoices) {
 		return listSpeechVoices(prepared.model, prepared.timeoutMs, apiKey, accountId, options, signal);
 	}
+	const tracker = options.spend ?? getActiveSpendTracker();
+	if (!prepared.model.startsWith("unlimited:") && !prepared.model.startsWith("public:")) {
+		const gate = await checkAndConfirmSpend(ctx as never, tracker, {
+			title: "qdiv0 soft budget",
+			intent: `Generate speech with ${prepared.model}. Known cost is not reported before the request.`,
+			model: prepared.model,
+			unpriced: true,
+			source: "command",
+			signal,
+		});
+		if (!gate.ok) return warn(gate.text);
+	}
+	tracker.recordMediaAttempt({ kind: "qdiv0_speech", model: prepared.model });
 
 	const fetchFn = options.fetchImpl ?? globalThis.fetch;
 	const controller = new AbortController();

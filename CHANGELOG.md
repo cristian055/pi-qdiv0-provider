@@ -4,7 +4,7 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.24.0] - 2026-12-20
+## [0.26.0] - 2026-12-20
 
 ### Added
 
@@ -14,8 +14,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- `src/provider.ts` wraps the pi-ai stream options with the recovery fetch and stream-event observer while preserving caller hooks and the payload sanitizer; new recovery and diagnostics logic lives in `src/failure-recovery.ts`, and the extension registers `/qdiv0:diagnostics`.
+- `src/provider.ts` wraps the pi-ai stream options with the recovery fetch and stream-event observer while preserving caller hooks, the payload sanitizer and the spend soft-budget gate; new recovery and diagnostics logic lives in `src/failure-recovery.ts`, and the extension registers `/qdiv0:diagnostics` alongside the merged spend, budget and deferred-tool commands and tools.
 - README, `docs/README.md` and the new `docs/failure-recovery.md` document the handled failure modes, observed Pi retry/compaction semantics, diagnostic fields, redaction and unverified gateway-shape limitations.
+- `package.json` and `package-lock.json` are bumped to 0.26.0.
+
+## [0.25.0] - 2026-12-20
+
+### Added
+
+- `/qdiv0:spend [--json]` and the `qdiv0_spend` tool show a local, in-memory spend view per turn/task and as a session total. The breakdown separates chat, auxiliary calls (`qdiv0_read_document`, `qdiv0_web_search`), media and deployments, and reports input, cached-input, output and reasoning tokens plus AI-credit and EUR totals separately. Costs come only from gateway-reported usage and official token prices (live credit catalog or bundled snapshot); free `unlimited:` models cost 0 and missing prices or unmeasured actions are marked `unpriced` instead of inventing an amount. Duplicate retries with the same request/response id are counted once, and failed or cancelled requests that report usage are counted once. No key, file or network request is needed, and no secret is stored.
+- `/qdiv0:budget [<ai credits>|off]`, the `qdiv0_budget` tool and the `QDIV0_SOFT_BUDGET` environment variable configure an AI-credit soft budget for the session. Paid chat requests estimate cost from the request payload and official token prices in the provider payload hook before `fetch`; paid document/web-search model calls, billable subscription media actions and over-budget chat ask for confirmation with the known spend and estimate or an explicit unknown-cost note. Declining sends no paid request and leaves spend counters unchanged; free `unlimited:` usage is never blocked. Deployments keep their confirmation and show the known hourly price or price cap; euro-balance actions are not gated by the AI-credit budget and their spend rows stay unpriced rather than guessed.
+- `docs/spend-control.md` documents the spend report, soft budget, confirmation paths and known pricing limitations; README, media, video, deployments, documents, web-search and credits docs describe spend tracking and budget behavior.
+
+### Changed
+
+- Tool exposure covers the two new spend-control tools too: `qdiv0_spend` and `qdiv0_budget` register as deferred like the other infrequent qdiv0 tools while `qdiv0_read_document` and `qdiv0_web_search` stay direct. The plugin now exposes 31 qdiv0 tools in total (2 direct, 29 deferred) with the same `tool_search` activation and direct fallback introduced in 0.24.0.
+- Document and web-search usage records can carry a response id (`requestId`) so retries are not double counted in the spend view.
+- `package.json` and `package-lock.json` are bumped to 0.25.0.
+
+### Fixed
+
+- `qdiv0_budget` tool changes now require `confirmed: true` and Pi's interactive confirmation dialog, so a model cannot silently enlarge or disable the soft budget; conflicting `limit` and `off: true` input is rejected without changing state, while the human-typed `/qdiv0:budget` command stays direct.
+- Soft-budget gating now treats prior unpriced AI-credit usage conservatively: after an unknown-cost AI-credit action, later billable actions ask for confirmation again instead of relying only on the known priced total.
+
+## [0.24.0] - 2026-12-20
+
+### Added
+
+- Smaller default tool surface: `src/tool-exposure.ts` applies Pi's documented `exposure` contract to the qdiv0 agent tools. Only `qdiv0_read_document` and `qdiv0_web_search` are declared to the model by default; the other 27 qdiv0 tools keep their names, parameters, results and confirmations but register with `exposure: "deferred"`.
+- On `session_start` the plugin activates Pi's built-in `tool_search` tool (only when it is registered and declares `reachesTools`), so the agent can discover and load a deferred tool on demand. When `tool_search` is missing, excluded or cannot be activated, the plugin re-registers the deferred tools with `exposure: "direct"` at session start; hosts without Pi's discovery surface keep every tool direct, as before.
+- New [docs/tool-exposure.md](docs/tool-exposure.md) page and README notes explain which tools are visible by default, how the others are discovered, the fallback behavior, and the deterministic before/after measurement: 29 active tools with 31,607 schema bytes and 8,731 prompt bytes become 2 active qdiv0 tools with 4,951 schema bytes and 3,151 prompt bytes (4.98x smaller with prompt metadata; 6.38x smaller for schemas alone; 4.59x with the active `tool_search` included).
+- `test/tool-exposure.test.ts` covers registration exposure, active-set stability, discovery of every deferred tool through Pi's built-in `tool_search`, the direct fallback when discovery is missing or fails, legacy hosts without discovery hooks, and the measurement.
+
+### Changed
+
 - `package.json` is bumped to 0.24.0.
 
 ## [0.23.1] - 2026-12-18
