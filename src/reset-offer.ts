@@ -1,3 +1,11 @@
+import {
+	createAutoResetRunState,
+	fileAutoResetStore,
+	runAutoReset,
+	type AutoResetConfig,
+	type AutoResetStore,
+} from "./auto-reset.ts";
+import { enabledText, pickReserve } from "./auto-reset-command.ts";
 import { QDIV0_PROVIDER_ID } from "./catalog.ts";
 import type { ConfirmContext } from "./confirm.ts";
 import {
@@ -31,6 +39,8 @@ export const RESET_OFFER_COOLDOWN_MS = 60_000;
 /** After a confirmed reset, ignore new signals for two minutes so a slow refresh cannot re-prompt. */
 export const RESET_SUPPRESSION_MS = 2 * 60_000;
 export const USE_RESET_OPTION = "Use 1 reset";
+/** Turns automatic resets on (after asking for the reserve) and resets now. */
+export const ALWAYS_AUTO_OPTION = "Always reset automatically";
 export const NOT_NOW_OPTION = "Not now";
 export const RESET_MESSAGE_TYPE = "qdiv0-banked-reset";
 export const RESET_RESUME_MESSAGE =
@@ -83,6 +93,10 @@ export interface ResetOfferOptions extends ResetsOptions {
 	waitMaxBalancePollMs?: number;
 	/** After a balance check on a redeem signal fails, how long before it is tried again. */
 	waitSignalRetryMs?: number;
+	/** Automatic resets: where `autoReset` is read and saved. The lock and signal come from `coordination`. */
+	autoReset?: {
+		store?: AutoResetStore;
+	};
 }
 
 export interface ResetOfferContext extends ConfirmContext, Qdiv0KeyContext {
@@ -90,6 +104,7 @@ export interface ResetOfferContext extends ConfirmContext, Qdiv0KeyContext {
 	model?: { provider?: string; id?: string };
 	ui: ConfirmContext["ui"] & {
 		select?(title: string, options: string[], opts?: { signal?: AbortSignal }): Promise<string | undefined>;
+		input?(title: string, placeholder?: string): Promise<string | undefined>;
 		notify?(message: string, type?: "info" | "warning" | "error"): void;
 		setStatus?(key: string, text: string | undefined): void;
 	};
@@ -284,6 +299,8 @@ export function registerResetOffer(pi: ResetOfferHost, options: ResetOfferOption
 	let restoredResumeAt = Number.NEGATIVE_INFINITY;
 	let prompting = false;
 	let waiter: Waiter | undefined;
+	const autoStore = options.autoReset?.store ?? fileAutoResetStore();
+	const autoState = createAutoResetRunState();
 
 	function noteContext(ctx: ResetOfferContext | undefined): void {
 		if (!isQdiv0Model(ctx)) return;
@@ -416,6 +433,35 @@ export function registerResetOffer(pi: ResetOfferHost, options: ResetOfferOption
 		return handle;
 	}
 
+	/** The modal's "Always reset automatically": ask for the reserve, save it, then reset now. */
+	async function turnOnAndReset(
+		ctx: ResetOfferContext,
+		errorText: string,
+		shortage: Shortage,
+		shown: SubscriptionsSummary,
+	): Promise<void> {
+		const waiting = waiter;
+		const count = activeResets(shown, now()).reduce((sum, reset) => sum + reset.remaining, 0);
+		const keepResets = await pickReserve(ctx, count);
+		if (keepResets === undefined) {
+			decline();
+			notify(ctx, `Automatic resets stay off. ${WAITING_TEXT}`, "info");
+			return;
+		}
+		try {
+			autoStore.save({ enabled: true, keepResets });
+		} catch (error) {
+			notify(ctx, error instanceof Error ? error.message : String(error), "warning");
+			return;
+		}
+		notify(ctx, enabledText(keepResets, count), "info");
+		// Credits came back (and the task resumed) while the reserve question was open.
+		if (!waiting || waiter !== waiting) return;
+		stopWaiting();
+		const outcome = await autoReset(ctx, errorText, shortage, autoStore.read().config);
+		if (outcome !== "resumed") startWaiting(ctx, shortage, () => resumeRestored(ctx));
+	}
+
 	/** The modal's "Use 1 reset": one redeem at a time machine-wide, skipped when credits already rose. */
 	async function redeemFromOffer(
 		ctx: ResetOfferContext,
@@ -429,7 +475,7 @@ export function registerResetOffer(pi: ResetOfferHost, options: ResetOfferOption
 				source: "offer",
 				guard: (fresh) =>
 					creditsRestored(shown, fresh, { required: shortage.required, strict: true })
-						? ALREADY_RESTORED_TEXT
+						? { action: "skip", text: ALREADY_RESTORED_TEXT }
 						: undefined,
 			});
 		const locked = coordination ? await coordination.withLock(run) : { acquired: true as const, value: await run() };
@@ -463,6 +509,53 @@ export function registerResetOffer(pi: ResetOfferHost, options: ResetOfferOption
 		startWaiting(ctx, shortage, () => resumeRestored(ctx));
 	}
 
+	/**
+	 * The automatic reset, under the same machine-wide lock and pre-redeem balance check
+	 * as the modal. "resumed": the task continues; "fallback": nothing was spent, so the
+	 * modal or hint may follow; "wait": the redeem outcome is unknown, so no manual reset
+	 * is offered right away and the session waits for the balance to show it.
+	 */
+	async function autoReset(
+		ctx: ResetOfferContext,
+		errorText: string,
+		shortage: Shortage,
+		config: AutoResetConfig,
+	): Promise<"resumed" | "fallback" | "wait"> {
+		try {
+			const result = await runAutoReset({
+				ctx,
+				config,
+				state: autoState,
+				snapshot: shortage.snapshot,
+				errorText,
+				options: { ...options, readStoredCredential: options.readStoredCredential ?? noStoredCredential },
+				coordination,
+			});
+			notify(ctx, result.text, result.level);
+			if (result.ambiguous) {
+				suppressUntil = now() + RESET_SUPPRESSION_MS;
+				return "wait";
+			}
+			if (!result.resumeMessage) return "fallback";
+			forgetBalance();
+			if (result.outcome === "skipped") restoredResumeAt = now();
+			pi.sendMessage?.(
+				{ customType: RESET_MESSAGE_TYPE, content: result.resumeMessage, display: true },
+				{ triggerTurn: true },
+			);
+			return "resumed";
+		} catch {
+			notify(ctx, "Could not run the automatic qdiv0 reset.", "warning");
+			return "fallback";
+		}
+	}
+
+	function decline(): void {
+		declined = true;
+		declinedAt = now();
+		cooldownUntil = declinedAt + RESET_OFFER_COOLDOWN_MS;
+	}
+
 	async function handleSettled(ctx: ResetOfferContext): Promise<void> {
 		if (prompting || !pending) return;
 		const errorText = pendingError;
@@ -482,10 +575,23 @@ export function registerResetOffer(pi: ResetOfferHost, options: ResetOfferOption
 				return;
 			}
 			const baseline = fresh ?? shortage.snapshot;
-			// Without a balance read (no personal uk_ key) there is nothing to watch; with
-			// nothing spent this period a reset cannot help and nothing can come back.
-			if (!baseline || creditsConsumed(baseline) === 0) return;
+			// Without a balance read (no personal uk_ key) there is nothing to redeem or watch.
+			if (!baseline) return;
 			shortage.snapshot ??= baseline;
+
+			const auto = autoStore.read().config;
+			if (auto.enabled) {
+				// A blocked or failed automatic reset says why, then falls back to the modal or
+				// hint and the wait.
+				const outcome = await autoReset(ctx, errorText, shortage, auto);
+				if (outcome === "resumed") return;
+				if (outcome === "wait") {
+					startWaiting(ctx, shortage, () => resumeRestored(ctx));
+					return;
+				}
+			}
+			// With nothing spent this period a reset cannot help and nothing can come back.
+			if (creditsConsumed(baseline) === 0) return;
 
 			const modal = new AbortController();
 			let modalOpen = false;
@@ -514,7 +620,10 @@ export function registerResetOffer(pi: ResetOfferHost, options: ResetOfferOption
 			let choice: string | undefined;
 			modalOpen = true;
 			try {
-				choice = await ctx.ui.select!(title, [USE_RESET_OPTION, NOT_NOW_OPTION], { signal: modal.signal });
+				const choices = auto.enabled
+					? [USE_RESET_OPTION, NOT_NOW_OPTION]
+					: [USE_RESET_OPTION, ALWAYS_AUTO_OPTION, NOT_NOW_OPTION];
+				choice = await ctx.ui.select!(title, choices, { signal: modal.signal });
 			} catch {
 				choice = undefined;
 			} finally {
@@ -524,11 +633,13 @@ export function registerResetOffer(pi: ResetOfferHost, options: ResetOfferOption
 				resumeRestored(ctx);
 				return;
 			}
+			if (choice === ALWAYS_AUTO_OPTION) {
+				await turnOnAndReset(ctx, errorText, shortage, baseline);
+				return;
+			}
 			if (choice !== USE_RESET_OPTION) {
 				// "Not now" means "do not spend a reset from here", never "stop working".
-				declined = true;
-				declinedAt = now();
-				cooldownUntil = declinedAt + RESET_OFFER_COOLDOWN_MS;
+				decline();
 				notify(ctx, WAITING_TEXT, "info");
 				return;
 			}

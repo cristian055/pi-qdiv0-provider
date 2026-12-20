@@ -49,6 +49,8 @@ The redeem endpoint is not in qdiv0's public API reference and could change with
 
 Agents must never call `qdiv0_use_reset` unless the user explicitly asks to redeem a reset, and must set `confirmed: true` only after the user agreed in chat. Pi still shows its own confirmation dialog.
 
+Consent: every reset is redeemed only after an explicit confirmation by you, with one exception you choose yourself. When you turn on [automatic resets](#automatic-resets), that saved setting is your standing consent, and the plugin redeems one reset at a time without a dialog when a qdiv0 request runs out of AI credits, within the reserve you chose. No qdiv0 agent tool can turn automatic resets on or change the reserve; `/qdiv0:auto-reset`, the `Always reset automatically` option of the out-of-credits modal and the `autoReset` key of `qdiv0.json` are the ways to set it. The setting is a plain file in Pi's agent directory, so anything allowed to edit files there (you, or a general file or shell tool you let an agent use) can change it like any other setting; the safety guards below still apply.
+
 ## When credits run out
 
 When a chat request on a qdiv0 model fails with HTTP 402 and the error says insufficient AI credits (case-insensitive, JSON or plain text), the plugin does one best-effort lookup of your banked resets with `GET /billing/subscriptions` (personal `uk_` key only, about 3 seconds maximum). The error text and the modal share that lookup, and the result is reused for the same failure text for about 30 seconds; once the run settles, one more fresh read checks whether credits already came back before any modal appears (see [Several Pi sessions on one account](#several-pi-sessions-on-one-account)). Account-key-only setups and any lookup failure or timeout skip the lookup silently, and the gateway error stays unchanged. Other 402 reasons, such as insufficient euro balance, are not treated as AI-credit exhaustion.
@@ -61,7 +63,7 @@ Out of AI credits — use a banked reset?
 Restores up to 7,234 spent credits.
 ```
 
-The reset count is singular for one (`1 reset available`), the expiry is local time with zone and shows the year only outside the current year, and credits are rounded to whole numbers with thousands separators (up to two decimals only under 100). The third line appears only when credits were spent this period. The options are `Use 1 reset` and `Not now`. Because the modal already says everything, the 402 error text keeps the original gateway message unchanged.
+The reset count is singular for one (`1 reset available`), the expiry is local time with zone and shows the year only outside the current year, and credits are rounded to whole numbers with thousands separators (up to two decimals only under 100). The third line appears only when credits were spent this period. The options are `Use 1 reset`, `Always reset automatically` (see [Automatic resets](#automatic-resets)) and `Not now`; while automatic resets are on, the modal only appears as their fallback and shows `Use 1 reset` and `Not now`. Because the modal already says everything, the 402 error text keeps the original gateway message unchanged.
 
 When no credits were spent this period, a reset cannot help: no modal is shown and the error text adds one line, `A reset would not help: no credits were spent this period.`
 
@@ -79,6 +81,70 @@ A banked reset restores AI credits for the whole account, not for one session. W
 - **Never a second reset for the same shortage.** `Use 1 reset` on a modal that has been open for a while re-reads the balance right before redeeming. When credits already rose since the modal appeared, nothing is spent: it says `AI credits were already restored in another session, so no reset was used. Continuing.` and resumes. The redeem from the modal also holds a machine-wide lock file, `qdiv0-reset.lock`, so two sessions clicking at the same moment spend one reset; the second one sees the credits back and skips. When another process holds the lock for more than 15 seconds, nothing is spent and the session keeps waiting.
 - **Stopping the wait.** Sending a message in that session (any new turn) or closing the session ends the wait. An aborted run never waits.
 - **Limits.** The wait needs a personal `uk_` key to read the balance; with only a `tk_` account key, or when nothing was spent this period, the session does not wait. The signal and lock are local to one machine and one Pi agent directory. In print mode (`pi -p`) Pi exits when the run ends; the wait never keeps the process alive, so the parent process or agent sees the same 402 error text and reset hint line as before and must start a new run.
+
+## Automatic resets
+
+When AI credits run out, Pi normally pauses until you redeem a reset. With automatic resets on, the plugin redeems one banked reset by itself and continues the interrupted task, so agents keep working. It is off by default.
+
+### Turning it on
+
+- From the out-of-credits modal: choose `Always reset automatically`.
+- From anywhere: run `/qdiv0:auto-reset` with no arguments and choose `Turn on automatic resets`.
+
+Pi then asks right away how many banked resets to keep in reserve and shows how many you have:
+
+```text
+Keep how many banked resets in reserve?
+You have 6 banked resets. Automatic resets stop when only this many are left.
+```
+
+The choices are `Keep 0 — use as many as needed`, `Keep 1`, `Keep 2`, `Keep 3`, `Keep 5` and `Keep 10` (only amounts up to your current count) and `Other amount…` for any whole number. `Keep 0` lets the plugin use every reset it needs so you can keep working; the reserve is your decision, there is no default reserve. Dismissing the question leaves automatic resets off and uses nothing. Choosing it from the modal also resets right away, within the reserve you just chose.
+
+`/qdiv0:auto-reset` with no arguments opens a menu whose title shows the state, the reserve and your banked resets, for example `Automatic resets: ON · reserve 2 · 6 banked resets available`. When it is on, the menu offers `Change the reserve (now 2)`, `Turn off automatic resets` and `Done`, so changing the reserve later is one step. Without an interactive UI, use the typed forms: `/qdiv0:auto-reset on <resets to keep>` (the reserve is required, `on 0` uses as many as needed), `/qdiv0:auto-reset off`, `/qdiv0:auto-reset keep <resets to keep>`; with no arguments it prints the state and the usage line.
+
+### What happens when credits run out
+
+At the point where the modal used to appear (after the failed run settles), the plugin, with no click:
+
+1. reads your banked resets again right before redeeming;
+2. redeems one reset with the same request, account header and fresh `Idempotency-Key` as `Use 1 reset`;
+3. continues the interrupted task with the message `One qdiv0 banked reset was applied automatically (5 left). Continuing the interrupted task.`
+
+Every notification says how many resets were used and how many are left, for example `Automatic reset: used 1 banked reset · 5 left (reserve 2). Continuing the interrupted task.` This also works without an interactive UI (print mode, RPC and subagents): Pi waits for the reset and runs the resumed turn before the command finishes.
+
+It does not redeem, says why and keeps the manual behavior (the modal with an interactive UI, the one-line hint otherwise, and the wait described in [Several Pi sessions on one account](#several-pi-sessions-on-one-account)) when:
+
+- only your reserve is left: `Automatic reset paused: no reset used · 2 left, and your reserve is 2. Change it with /qdiv0:auto-reset.`
+- nothing was spent this period: `Automatic reset skipped: no reset used · 6 left. A reset would not help: no credits were spent this period.`
+- the 402 says the request needs more credits than a full period allowance, so a reset cannot cover it;
+- no banked reset is left;
+- a safety guard fires (see below), or another Pi session holds the reset lock for more than 15 seconds.
+
+It does not redeem but still continues the task when credits are already back: before any redeem the session re-reads the balance, and the read right before the redeem (under the shared lock) shows that spent credits dropped since the failure (another Pi session redeemed, the QDivZero console, or a new period). The notification says `no reset used` with the count left. The automatic reset uses the same balance check, signal file and lock as the modal, so with automatic resets on in several sessions, the first one that runs out redeems once and every other one resumes without redeeming.
+
+A redeem whose outcome is unknown (timeout or server error) is never retried and never resumes right away; the notification says `Automatic reset did not complete` with the details of the manual redeem, and no manual reset is offered for the next two minutes so a reset that did apply is not spent twice. The session keeps waiting and resumes on its own once the balance shows the credits came back.
+
+### Safety guards
+
+The guards exist only to stop a loop caused by a bug, never to ration resets; one reset restores the whole period allowance, which legitimate use does not spend again within two minutes.
+
+- **Cooldown** (`cooldownSeconds`, default `120`): another out-of-credits error within this time after an automatic resume is treated as a possible loop. Nothing is spent automatically and the modal or hint is shown instead.
+- **Hourly cap** (`maxPerHour`, default `10`): at most this many automatic resets per Pi session in one hour.
+- **One at a time:** the machine-wide lock file next to `qdiv0.json` (`qdiv0-reset.lock`, shared with the modal's `Use 1 reset`) lets only one Pi process redeem at a time. The holder refreshes it while it works, and a lock not refreshed for a minute is treated as left behind by a crashed process; the others then see the restored credits and continue without redeeming. Every redeem writes `qdiv0-reset-signal.json`, which wakes the waiting sessions.
+
+### The setting
+
+The setting lives under `autoReset` in `qdiv0.json` (Pi's agent directory, next to the model filter):
+
+```json
+{
+  "autoReset": { "enabled": true, "keepResets": 2, "maxPerHour": 10, "cooldownSeconds": 120 }
+}
+```
+
+Only `enabled: true` turns it on. A missing `keepResets` means `0` (use as many as needed), because turning it on is your consent. Missing or invalid `maxPerHour` and `cooldownSeconds` use their defaults. An invalid `qdiv0.json` keeps automatic resets off and is never overwritten. Saving from the model filter or from `/qdiv0:auto-reset` keeps the other keys of the file.
+
+The redeem endpoint is not in qdiv0's public API reference and could change without notice; tests use only mocked responses.
 
 ## User and accounts
 

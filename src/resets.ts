@@ -40,18 +40,28 @@ export interface ResetsOptions {
 	timeoutMs?: number;
 	/**
 	 * "command" is typed by a human; "tool" needs confirmed === true; "offer" was
-	 * explicitly confirmed by the single reset-offer modal. Defaults to "command".
+	 * explicitly confirmed by the single reset-offer modal; "auto" is the automatic
+	 * reset, allowed only with `autoResetEnabled`. Defaults to "command".
 	 */
-	source?: "command" | "tool" | "offer";
+	source?: "command" | "tool" | "offer" | "auto";
 	confirmed?: boolean;
+	/**
+	 * Set only by the automatic-reset policy when the user's `autoReset.enabled` is true:
+	 * that saved setting is the user's consent, so "auto" needs no dialog and no UI.
+	 */
+	autoResetEnabled?: boolean;
 	/** Machine-wide redeem signal; every redeem that may have applied is announced on it. */
 	coordination?: Pick<ResetCoordination, "signalRedeem">;
 	/**
-	 * Checked against the fresh read right before redeeming; a returned text means the
-	 * shortage is already over, so nothing is spent and the outcome is "skipped".
+	 * Checked against the fresh read right before redeeming. "skip": the shortage is
+	 * already over, so nothing is spent; "block": a policy stops the redeem. Undefined
+	 * lets the redeem proceed.
 	 */
-	guard?: (fresh: SubscriptionsSummary) => string | undefined;
+	guard?: (fresh: SubscriptionsSummary, nowMs: number) => ResetGuardResult | undefined;
 }
+
+/** "skip" resumes without redeeming (credits are already back); "block" stops without redeeming. */
+export type ResetGuardResult = { action: "skip"; text: string } | { action: "block"; text: string };
 
 export interface BankedReset {
 	remaining: number;
@@ -247,11 +257,13 @@ export function addResetsToJson(
 	return out;
 }
 
-export type UseResetOutcome = "confirmed" | "ambiguous" | "failed" | "cancelled" | "skipped";
+export type UseResetOutcome = "confirmed" | "ambiguous" | "failed" | "cancelled" | "skipped" | "blocked";
 
 export interface UseResetResult extends Qdiv0ListResult {
 	/** "confirmed" only when the post-redeem re-read shows the reset applied. */
 	outcome: UseResetOutcome;
+	/** Active banked resets after the action, when a read reported them. */
+	resetsLeft?: number;
 }
 
 function warn(text: string): Qdiv0ListResult {
@@ -285,8 +297,10 @@ async function reportAmbiguous(
 	} catch {
 		after = undefined;
 	}
+	let resetsLeft: number | undefined;
 	if (after) {
 		const afterActiveTotal = totalRemaining(activeResets(after, now()));
+		resetsLeft = afterActiveTotal;
 		lines.push(`Active banked resets now: ${afterActiveTotal} (before: ${beforeActiveTotal}).`);
 		if (after.available !== undefined && after.allowance !== undefined) {
 			lines.push(
@@ -309,7 +323,7 @@ async function reportAmbiguous(
 	} else {
 		lines.push("Could not re-read the reset state; check the QDivZero console before trying again.");
 	}
-	return withOutcome(warn(lines.join("\n")), "ambiguous");
+	return { ...withOutcome(warn(lines.join("\n")), "ambiguous"), resetsLeft };
 }
 
 async function reportRedeemed(
@@ -319,6 +333,7 @@ async function reportRedeemed(
 ): Promise<UseResetResult> {
 	const lines = ["Banked reset redeemed."];
 	let outcome: UseResetOutcome = "ambiguous";
+	let resetsLeft: number | undefined;
 	let after: SubscriptionsSummary | undefined;
 	try {
 		after = await fetchSubscriptions(common);
@@ -329,6 +344,7 @@ async function reportRedeemed(
 		const nowMs = now();
 		const active = activeResets(after, nowMs);
 		const remaining = totalRemaining(active);
+		resetsLeft = remaining;
 		const availableIncreased =
 			after.available !== undefined &&
 			before.available !== undefined &&
@@ -356,7 +372,7 @@ async function reportRedeemed(
 	} catch {
 		lines.push("Could not re-read the account balance.");
 	}
-	return { text: lines.join("\n"), level: "info", outcome };
+	return { text: lines.join("\n"), level: "info", outcome, resetsLeft };
 }
 
 /** Redeems one banked reset after an explicit confirmation; shared by command, tool and the 402 offer. */
@@ -369,7 +385,12 @@ export async function qdiv0UseResetResult(
 	if (args.trim().length > 0) return withOutcome(warn(USE_RESET_USAGE), "cancelled");
 	const title = "Use 1 banked reset?";
 	const source = options.source ?? "command";
-	if (ctx.hasUI !== true) {
+	if (source === "auto") {
+		// The automatic reset never asks; the saved autoReset setting is the consent.
+		if (options.autoResetEnabled !== true) {
+			return withOutcome(warn("Automatic resets are off; nothing was changed."), "cancelled");
+		}
+	} else if (ctx.hasUI !== true) {
 		return withOutcome(
 			warn(`${title} needs an interactive Pi session to confirm; nothing was changed.`),
 			"cancelled",
@@ -409,16 +430,24 @@ export async function qdiv0UseResetResult(
 		return withOutcome(fail(`Could not read qdiv0 banked resets: ${errorText(error)}`), "failed");
 	}
 
-	const skipText = options.guard?.(summary);
-	if (skipText !== undefined) return withOutcome({ text: skipText, level: "info" }, "skipped");
+	const decision = options.guard?.(summary, nowMs);
+	if (decision) {
+		const skip = decision.action === "skip";
+		return {
+			text: decision.text,
+			level: skip ? "info" : "warning",
+			outcome: skip ? "skipped" : "blocked",
+			resetsLeft: totalRemaining(activeResets(summary, nowMs)),
+		};
+	}
 
 	const usable = activeResets(summary, nowMs);
 	const nearest = nearestReset(usable, nowMs);
 	if (usable.length === 0 || !nearest) {
-		return withOutcome(
-			warn("No banked resets available for this account; nothing was changed."),
-			"cancelled",
-		);
+		return {
+			...withOutcome(warn("No banked resets available for this account; nothing was changed."), "cancelled"),
+			resetsLeft: 0,
+		};
 	}
 	const consumed = creditsConsumed(summary);
 	const summaryLines: string[] = [];
@@ -430,8 +459,9 @@ export async function qdiv0UseResetResult(
 	if (consumed === 0) consequence.push("Nothing was spent this period; a reset would be wasted.");
 	consequence.push("Redeeming uses one banked reset now and cannot be undone.");
 
-	// The offer modal is already the explicit confirmation; all other callers still confirm here.
-	if (source !== "offer") {
+	// The offer modal is the explicit confirmation and "auto" runs on the saved consent;
+	// commands and tools still confirm here.
+	if (source !== "offer" && source !== "auto") {
 		const decision = await confirmAction(ctx, {
 			title,
 			summary: summaryLines.join("\n"),

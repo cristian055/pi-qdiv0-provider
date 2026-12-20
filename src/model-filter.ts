@@ -1,6 +1,7 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { writeQdiv0ConfigKeys } from "./qdiv0-config-file.ts";
 
 /** File name of the per-user model filter, inside Pi's agent directory. */
 export const MODEL_FILTER_FILE = "qdiv0.json" as const;
@@ -153,9 +154,12 @@ export function filterQdiv0Models<T extends { id: string }>(models: readonly T[]
 	return applyModelFilter(models, readModelFilterConfig().config);
 }
 
+/** Writes only the two filter lists; other qdiv0.json keys, such as `autoReset`, are kept. */
 function saveModelFilterConfig(path: string, config: Qdiv0ModelFilterConfig): void {
-	mkdirSync(dirname(path), { recursive: true });
-	writeFileSync(path, `${JSON.stringify(config, null, 2)}\n`);
+	writeQdiv0ConfigKeys(path, {
+		visibleModels: config.visibleModels,
+		hiddenModels: config.hiddenModels,
+	});
 }
 
 function dedupe(patterns: readonly string[]): string[] {
