@@ -40,6 +40,14 @@
  *     tool set can arrive in a different order after a restart or resume.
  *     Chat templates render tools at the head of the prompt, so a different
  *     order misses the whole cached prefix. Each definition is unchanged.
+ *  9. The `<cwd>` system-prompt section is moved verbatim from the leading
+ *     system message to the end of the first user message. Pi puts the
+ *     working directory in the leading prompt, so two sessions with the same
+ *     configuration but different directories (for example one worktree per
+ *     worker) sent different head bytes and could not share a cached head.
+ *     The model still reads the exact working directory; only its position
+ *     in the request changes. Other system-prompt differences (model name,
+ *     config, injected notes, MCP connection state) are left untouched.
  *
  * The sanitizer is a pure function over a plain payload object, exported for
  * direct testing. The provider applies it to every payload it sends through
@@ -304,6 +312,75 @@ function reconcileToolCalls(messages: unknown[]): unknown[] {
 	return reconciled;
 }
 
+const CWD_SECTION = /<cwd>\n[\s\S]*?\n<\/cwd>/g;
+
+interface StandaloneSection {
+	block: string;
+	start: number;
+	end: number;
+}
+
+/** Find a `<cwd>…</cwd>` block that occupies a whole `\n\n`-separated section. */
+function findStandaloneCwdSection(text: string): StandaloneSection | undefined {
+	CWD_SECTION.lastIndex = 0;
+	let match: RegExpExecArray | null;
+	while ((match = CWD_SECTION.exec(text)) !== null) {
+		const start = match.index;
+		const end = start + match[0].length;
+		const beforeOk = start === 0 || text.slice(start - 2, start) === "\n\n";
+		const afterOk = end === text.length || text.slice(end, end + 2) === "\n\n";
+		if (beforeOk && afterOk) return { block: match[0], start, end };
+	}
+	return undefined;
+}
+
+/** Remove a section block together with one adjacent `\n\n` separator. */
+function removeStandaloneSection(text: string, section: StandaloneSection): string {
+	if (section.start >= 2 && text.slice(section.start - 2, section.start) === "\n\n") {
+		return text.slice(0, section.start - 2) + text.slice(section.end);
+	}
+	if (text.slice(section.end, section.end + 2) === "\n\n") {
+		return text.slice(0, section.start) + text.slice(section.end + 2);
+	}
+	return text.slice(0, section.start) + text.slice(section.end);
+}
+
+/**
+ * Move the leading system message's `<cwd>` section to the end of the first
+ * user message. The exact block is preserved, so no information is lost; only
+ * its position changes, making the leading system prompt byte-identical across
+ * sessions that differ only by working directory.
+ */
+function relocateCwdSection(messages: unknown[]): unknown[] {
+	const lead = messages[0];
+	if (
+		!isPlainObject(lead) ||
+		(lead.role !== "system" && lead.role !== "developer") ||
+		!isString(lead.content)
+	) {
+		return messages;
+	}
+	const found = findStandaloneCwdSection(lead.content);
+	if (!found) return messages;
+	const userIndex = messages.findIndex(
+		(message, index) => index > 0 && isPlainObject(message) && message.role === "user",
+	);
+	if (userIndex < 0) return messages;
+	const user = messages[userIndex] as Record<string, unknown>;
+	let userContent: unknown;
+	if (isString(user.content)) {
+		userContent = user.content.length > 0 ? `${user.content}\n\n${found.block}` : found.block;
+	} else if (Array.isArray(user.content)) {
+		userContent = [...user.content, { type: "text", text: found.block }];
+	} else {
+		return messages;
+	}
+	const next = messages.slice();
+	next[0] = { ...lead, content: removeStandaloneSection(lead.content, found) };
+	next[userIndex] = { ...user, content: userContent };
+	return next;
+}
+
 /**
  * Rewrite an OpenAI-compatible `/chat/completions` payload so the body is
  * byte-identical on every replay of the same conversation. Returns the
@@ -315,7 +392,7 @@ export function sanitizeQdiv0Payload(payload: unknown): Record<string, unknown> 
 	}
 
 	const out: Record<string, unknown> = { ...payload };
-	out.messages = reconcileToolCalls(payload.messages.map(sanitizeMessage));
+	out.messages = relocateCwdSection(reconcileToolCalls(payload.messages.map(sanitizeMessage)));
 
 	// 1. `store` is a behaviour switch, not data: always removed.
 	delete out.store;
