@@ -74,6 +74,7 @@ export interface ModelPrice {
 	input: number;
 	output: number;
 	cachedInput?: number;
+	cacheWrite?: number;
 }
 
 export interface BudgetCheckAllowed {
@@ -137,14 +138,7 @@ export function parseSoftBudget(value: unknown): number | undefined {
 	return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
 }
 
-/** Official token price for a qdiv0 chat model; undefined when no official price is published. */
-export function priceForModel(modelId: string): ModelPrice | undefined {
-	if (modelId.startsWith("unlimited:")) {
-		return { input: 0, output: 0, cachedInput: 0 };
-	}
-	const entry: Qdiv0CreditEntry | undefined =
-		liveCreditPrice(modelId) ?? SNAPSHOT_CREDITS.get(modelId);
-	if (!entry) return undefined;
+export function priceFromCreditEntry(entry: Qdiv0CreditEntry): ModelPrice {
 	const price: ModelPrice = {
 		input: entry.input_per_million,
 		output: entry.output_per_million,
@@ -153,6 +147,59 @@ export function priceForModel(modelId: string): ModelPrice | undefined {
 		price.cachedInput = entry.cached_input_per_million;
 	}
 	return price;
+}
+
+export function bundledPriceForModel(modelId: string): ModelPrice | undefined {
+	if (modelId.startsWith("unlimited:")) {
+		return { input: 0, output: 0, cachedInput: 0 };
+	}
+	const entry = SNAPSHOT_CREDITS.get(modelId);
+	return entry ? priceFromCreditEntry(entry) : undefined;
+}
+
+export function livePriceForModel(modelId: string): ModelPrice | undefined {
+	const entry = liveCreditPrice(modelId);
+	return entry ? priceFromCreditEntry(entry) : undefined;
+}
+
+/** Official token price for a qdiv0 chat model; undefined when no official price is published. */
+export function priceForModel(modelId: string): ModelPrice | undefined {
+	if (modelId.startsWith("unlimited:")) {
+		return { input: 0, output: 0, cachedInput: 0 };
+	}
+	return livePriceForModel(modelId) ?? bundledPriceForModel(modelId);
+}
+
+export type TokenPricingResult =
+	| {
+			priced: true;
+			cost: { input: number; cachedInput: number; cacheWrite: number; output: number; total: number };
+			baseline: number;
+		}
+	| { priced: false; note: string };
+
+/** Shared per-million-token credit cost math; baseline prices cached input at the full input rate. */
+export function priceTokenCounts(
+	price: ModelPrice | undefined,
+	tokens: { input: number; cachedInput: number; cacheWrite?: number; output: number },
+): TokenPricingResult {
+	if (!price) return { priced: false, note: "price not published" };
+	if (tokens.cachedInput > 0 && price.cachedInput === undefined) {
+		return { priced: false, note: "cached-input price not published" };
+	}
+	if ((tokens.cacheWrite ?? 0) > 0 && price.cacheWrite === undefined) {
+		return { priced: false, note: "cache-write price not published" };
+	}
+	const input = (tokens.input * price.input) / 1_000_000;
+	const cachedInput = (tokens.cachedInput * (price.cachedInput ?? 0)) / 1_000_000;
+	const cacheWrite = ((tokens.cacheWrite ?? 0) * (price.cacheWrite ?? 0)) / 1_000_000;
+	const output = (tokens.output * price.output) / 1_000_000;
+	const total = input + cachedInput + cacheWrite + output;
+	return {
+		priced: true,
+		cost: { input, cachedInput, cacheWrite, output, total },
+		baseline: total - cachedInput + (tokens.cachedInput * price.input) / 1_000_000,
+	};
 }
 
 function priceTokens(
@@ -166,23 +213,10 @@ function priceTokens(
 			cost: { input: 0, cachedInput: 0, output: 0, total: 0 },
 		};
 	}
-	const price = priceForModel(modelId);
-	if (!price) return { priced: false, note: "price not published" };
-	if (tokens.cachedInput > 0 && price.cachedInput === undefined) {
-		return { priced: false, note: "cached-input price not published" };
-	}
-	const input = (tokens.input * price.input) / 1_000_000;
-	const cachedInput = (tokens.cachedInput * (price.cachedInput ?? 0)) / 1_000_000;
-	const output = (tokens.output * price.output) / 1_000_000;
-	return {
-		priced: true,
-		cost: {
-			input,
-			cachedInput,
-			output,
-			total: input + cachedInput + output,
-		},
-	};
+	const result = priceTokenCounts(priceForModel(modelId), tokens);
+	if (!result.priced) return result;
+	const { input, cachedInput, output, total } = result.cost;
+	return { priced: true, cost: { input, cachedInput, output, total } };
 }
 
 function buildTokens(input: {
@@ -283,18 +317,16 @@ export class SpendTracker {
 		let priced = false;
 		let cost: SpendCost | undefined;
 		let note: string | undefined;
-		if (!hasUsage) {
-			if (free) {
-				priced = true;
-				cost = { input: 0, cachedInput: 0, output: 0, total: 0 };
-			} else {
-				note = "usage not reported";
-			}
-		} else {
+		if (hasUsage) {
 			const result = priceTokens(record.model, tokens!, free);
 			priced = result.priced;
 			cost = result.cost;
 			note = result.note;
+		} else if (free) {
+			priced = true;
+			cost = { input: 0, cachedInput: 0, output: 0, total: 0 };
+		} else {
+			note = "usage not reported";
 		}
 		return this.record({
 			requestId,

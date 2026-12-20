@@ -1,6 +1,6 @@
 # Tool exposure: a smaller default tool surface
 
-The plugin registers 32 agent tools (see [README](../README.md#agent-tools)). Sending all of them to the model on every request made the default prompt large. Since 0.24.0 the plugin keeps a small, stable default surface and makes the other tools discoverable on demand, using Pi's own tool-exposure mechanism. The two spend-control tools added in 0.25.0 (`qdiv0_spend`, `qdiv0_budget`) follow the same rule and are deferred too.
+The plugin registers 33 agent tools (see [README](../README.md#agent-tools)). Sending all of them to the model on every request made the default prompt large. Since 0.24.0 the plugin keeps a small, stable default surface and makes the other tools discoverable on demand, using Pi's own tool-exposure mechanism. The two spend-control tools added in 0.25.0 (`qdiv0_spend`, `qdiv0_budget`) and the local stats tool added in 0.31.0 (`qdiv0_stats`) follow the same rule and are deferred too.
 
 ## What is visible by default
 
@@ -11,10 +11,10 @@ Only two tools are declared to the model from the first request:
 | `qdiv0_read_document` | Read local PDF, DOCX, PPTX, XLSX and CSV files. |
 | `qdiv0_web_search` | Search the web. |
 
-The other 30 tools stay registered with the same names, parameters, results and confirmations as before, but with Pi's `exposure: "deferred"`:
+The other 31 tools stay registered with the same names, parameters, results and confirmations as before, but with Pi's `exposure: "deferred"`:
 
 - Administrative and account tools: `qdiv0_me`, `qdiv0_accounts`, `qdiv0_models`, `qdiv0_balance`, `qdiv0_pricing`, `qdiv0_use_reset`, `qdiv0_keys`, `qdiv0_key_create`, `qdiv0_key_revoke`.
-- Spend control: `qdiv0_spend`, `qdiv0_budget`.
+- Spend control and local stats: `qdiv0_spend`, `qdiv0_budget`, `qdiv0_stats`.
 - Deployments and serving: `qdiv0_deployments`, `qdiv0_gpus`, `qdiv0_deployment`, `qdiv0_usage`, `qdiv0_create`, `qdiv0_start`, `qdiv0_stop`, `qdiv0_delete`, `qdiv0_update`, `qdiv0_preview`, `qdiv0_scale`, `qdiv0_wait`, `qdiv0_serving`, `qdiv0_serving_create`.
 - Media: `qdiv0_video`, `qdiv0_image`, `qdiv0_image_edit`, `qdiv0_speech`, `qdiv0_transcribe`.
 
@@ -41,7 +41,7 @@ Every `/qdiv0:*` command works exactly as before. Tool exposure only changes whi
 
 - **Pi without the discovery surface.** The plugin can defer a tool only when the host provides `on`, `getAllTools`, `getActiveTools` and `setActiveTools`. A host without them registers every tool directly, which is the old behavior.
 - **Pi without `tool_search`.** If `pi.getAllTools()` has no `tool_search` with Pi's `reachesTools` declaration, or if activating it fails or is ignored, the plugin re-registers the deferred tools with `exposure: "direct"` at session start. Every tool is then declared directly, so no capability is lost.
-- **Pi builds that ignore `exposure`.** On builds that do not know the `exposure` field, Pi registers every tool active, so all 32 tools stay visible directly, as before.
+- **Pi builds that ignore `exposure`.** On builds that do not know the `exposure` field, Pi registers every tool active, so all 33 tools stay visible directly, as before.
 - **`tool_search` excluded.** When `tool_search` is excluded (for example with `-xt tool_search`), it is not registered, so the direct fallback applies.
 - **`--tools` and `defaultTools`.** Naming a deferred tool in `defaultTools` activates it directly, like any other extension tool. A plain `--tools` allowlist declares only direct and model-only tools; deferred tools are reached through `tool_search`, which the plugin activates at session start, or through `codemode` when it is active. This follows Pi's documented contract for tools that are not direct.
 
@@ -51,16 +51,16 @@ The measurement is deterministic and lives in `test/tool-exposure.test.ts`. For 
 
 | State | Active qdiv0 tools | Schema bytes | Prompt bytes | Total bytes | Estimated tokens |
 | --- | --- | --- | --- | --- | --- |
-| Before (0.27.0): all 32 tools direct | 32 | 38,700 | 11,300 | 50,000 | 12,500 |
-| After (0.27.0): daily tools only | 2 | 4,951 | 3,151 | 8,102 | 2,026 |
+| Before (0.31.0): all 33 tools direct | 33 | 39,593 | 11,300 | 50,893 | 12,723 |
+| After (0.31.0): daily tools only | 2 | 4,951 | 3,151 | 8,102 | 2,026 |
 
-Pi's `tool_search`, which the plugin activates at session start, adds 615 schema bytes and 63 prompt bytes (678 bytes, 170 estimated tokens). With it, the model-visible surface is 8,780 bytes (2,195 estimated tokens) against 50,000 bytes before. The 0.26.0 measurement before `qdiv0_image_edit` existed was 31 active tools at 32,521 schema bytes and 8,731 prompt bytes; the daily-only after surface was unchanged.
+Pi's `tool_search`, which the plugin activates at session start, adds 615 schema bytes and 63 prompt bytes (678 bytes, 170 estimated tokens). With it, the model-visible surface is 8,780 bytes (2,195 estimated tokens) against 50,893 bytes before. The 0.26.0 measurement before `qdiv0_image_edit` and `qdiv0_stats` existed was 31 active tools at 32,521 schema bytes and 8,731 prompt bytes; the daily-only after surface was unchanged.
 
 Reduction achieved:
 
-- Active tool count: 32 to 2 qdiv0 tools (16x); 32 to 3 including `tool_search` (10.7x).
-- Schema bytes of qdiv0 tools: 7.82x smaller.
-- Schema plus prompt metadata of qdiv0 tools: 6.17x smaller; 5.69x with `tool_search` included.
-- Estimated tokens: 9,675 to 1,238 for qdiv0 schemas (7.82x); 12,500 to 2,195 with prompt metadata and `tool_search` (5.69x).
+- Active tool count: 33 to 2 qdiv0 tools (16.5x); 33 to 3 including `tool_search` (11.0x).
+- Schema bytes of qdiv0 tools: 8.00x smaller.
+- Schema plus prompt metadata of qdiv0 tools: 6.28x smaller; 5.80x with `tool_search` included.
+- Estimated tokens: 9,898 to 1,238 for qdiv0 schemas (8.00x); 12,723 to 2,195 with prompt metadata and `tool_search` (5.80x).
 
 To see the numbers on your machine, run `node --test --test-reporter=tap test/tool-exposure.test.ts` and read the `before:`, `after:` and `reduction:` diagnostic lines.

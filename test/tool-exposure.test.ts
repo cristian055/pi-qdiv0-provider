@@ -39,6 +39,7 @@ const allToolNames = [
 	"qdiv0_web_search",
 	"qdiv0_spend",
 	"qdiv0_budget",
+	"qdiv0_stats",
 ];
 
 const dailyToolNames = ["qdiv0_read_document", "qdiv0_web_search"];
