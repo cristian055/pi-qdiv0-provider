@@ -40,6 +40,8 @@ export const RESET_WAIT_SIGNAL_POLL_MS = 1_000;
 /** First balance re-read while waiting; the interval doubles up to the maximum. */
 export const RESET_WAIT_BALANCE_POLL_MS = 30_000;
 export const RESET_WAIT_MAX_BALANCE_POLL_MS = 5 * 60_000;
+/** A redeem signal whose balance check failed is checked again after this long. */
+export const RESET_WAIT_SIGNAL_RETRY_MS = 5_000;
 export const CREDITS_RESTORED_TEXT =
 	"AI credits were restored in another session (or a new period started); continuing.";
 export const RESTORED_RESUME_MESSAGE =
@@ -79,6 +81,8 @@ export interface ResetOfferOptions extends ResetsOptions {
 	waitSignalPollMs?: number;
 	waitBalancePollMs?: number;
 	waitMaxBalancePollMs?: number;
+	/** After a balance check on a redeem signal fails, how long before it is tried again. */
+	waitSignalRetryMs?: number;
 }
 
 export interface ResetOfferContext extends ConfirmContext, Qdiv0KeyContext {
@@ -128,27 +132,31 @@ async function resolveLookupKey(read?: StoredCredentialReader): Promise<string |
 }
 
 /**
- * Best-effort, time-bounded balance and reset read. Returns undefined when there is
- * no personal uk_ key or the read fails or times out.
+ * Best-effort balance and reset read that always settles within the timeout, credential
+ * read included. Returns undefined when there is no personal uk_ key or the read fails
+ * or times out.
  */
 export async function lookupSubscriptions(
 	options: ResetOfferOptions = {},
 ): Promise<SubscriptionsSummary | undefined> {
-	const apiKey = await resolveLookupKey(options.readStoredCredential);
-	if (!apiKey) return undefined;
 	const timeoutMs = options.lookupTimeoutMs ?? RESET_LOOKUP_TIMEOUT_MS;
 	const controller = new AbortController();
 	const abortTimer = setTimeout(() => controller.abort(), timeoutMs);
 	let raceTimer: ReturnType<typeof setTimeout> | undefined;
+	const read = async (): Promise<SubscriptionsSummary | undefined> => {
+		const apiKey = await resolveLookupKey(options.readStoredCredential);
+		if (!apiKey) return undefined;
+		return fetchSubscriptions({
+			apiKey,
+			fetch: options.fetchImpl,
+			accountId: options.accountId?.(),
+			signal: controller.signal,
+			timeoutMs,
+		});
+	};
 	try {
 		const result = await Promise.race([
-			fetchSubscriptions({
-				apiKey,
-				fetch: options.fetchImpl,
-				accountId: options.accountId?.(),
-				signal: controller.signal,
-				timeoutMs,
-			}),
+			read(),
 			new Promise<undefined>((resolve) => {
 				raceTimer = setTimeout(() => resolve(undefined), timeoutMs);
 			}),
@@ -265,6 +273,7 @@ export function registerResetOffer(pi: ResetOfferHost, options: ResetOfferOption
 	const signalPollMs = options.waitSignalPollMs ?? RESET_WAIT_SIGNAL_POLL_MS;
 	const firstBalancePollMs = options.waitBalancePollMs ?? RESET_WAIT_BALANCE_POLL_MS;
 	const maxBalancePollMs = options.waitMaxBalancePollMs ?? RESET_WAIT_MAX_BALANCE_POLL_MS;
+	const signalRetryMs = options.waitSignalRetryMs ?? RESET_WAIT_SIGNAL_RETRY_MS;
 	let pending = false;
 	let pendingError = "";
 	let saw402 = false;
@@ -352,23 +361,36 @@ export function registerResetOffer(pi: ResetOfferHost, options: ResetOfferOption
 		let stopped = false;
 		let checking = false;
 		let lastSignal = coordination?.lastRedeemAt();
+		// A signal stays pending until a balance check actually completes for it.
+		let signalPending = false;
+		let signalRetryAt = 0;
 		let balancePollMs = firstBalancePollMs;
 		let nextBalanceAt = Date.now() + balancePollMs;
 		const timer = setInterval(() => {
 			if (stopped || checking) return;
 			const signal = coordination?.lastRedeemAt();
-			const signalled = signal !== undefined && signal !== lastSignal;
+			if (signal !== undefined && signal !== lastSignal) {
+				lastSignal = signal;
+				signalPending = true;
+				signalRetryAt = 0;
+			}
+			const signalled = signalPending && Date.now() >= signalRetryAt;
 			const due = Date.now() >= nextBalanceAt;
 			if (!signalled && !due) return;
-			lastSignal = signal;
 			if (due) {
 				balancePollMs = Math.min(balancePollMs * 2, maxBalancePollMs);
 				nextBalanceAt = Date.now() + balancePollMs;
 			}
 			checking = true;
+			// lookupSubscriptions always settles within its timeout, so the loop never stalls.
 			void lookupSubscriptions(options)
 				.then((fresh) => {
-					if (stopped || !fresh || !restored(shortage, fresh)) return;
+					if (!fresh) {
+						signalRetryAt = Date.now() + signalRetryMs;
+						return;
+					}
+					signalPending = false;
+					if (stopped || !restored(shortage, fresh)) return;
 					handle.stop();
 					onRestored();
 				})

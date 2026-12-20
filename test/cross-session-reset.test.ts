@@ -202,11 +202,12 @@ function start(
 	const coordination = opts.coordination === null ? undefined : (opts.coordination ?? fileResetCoordination(() => dir));
 	registerResetOffer(s.host, {
 		fetchImpl,
-		readStoredCredential: async () => undefined,
-		lookupTimeoutMs: 500,
+		lookupTimeoutMs: 100,
 		state: createResetOfferState(),
 		coordination,
+		readStoredCredential: opts.readStoredCredential ?? (async () => undefined),
 		waitSignalPollMs: 5,
+		waitSignalRetryMs: 20,
 		waitBalancePollMs: opts.waitBalancePollMs ?? 60_000,
 		waitMaxBalancePollMs: opts.waitMaxBalancePollMs ?? 60_000,
 	});
@@ -473,6 +474,45 @@ describe("cross-session reset awareness", () => {
 		assert.equal(s.selects.length, 1, "no new modal during the two-minute suppression");
 		assert.equal(s.statuses.at(-1), WAITING_STATUS_TEXT, "the session waits instead of stopping silently");
 		assert.equal(server.state.posts, 1);
+	});
+
+	it("keeps watching after a balance check that hangs on the credential read", async () => {
+		const server = account();
+		delete process.env[QDIV0_USER_API_KEY_ENV];
+		let reads = 0;
+		const s = start(server.fetchImpl, {
+			choice: NOT_NOW_OPTION,
+			readStoredCredential: async () => {
+				reads += 1;
+				// The first check after the signal never gets its credential back.
+				if (reads === 3) return new Promise<never>(() => {});
+				return { type: "api_key" as const, key: "tk_dummy_account_732", env: { [QDIV0_USER_API_KEY_ENV]: fakeUserKey } };
+			},
+		});
+		await s.fail();
+		assert.equal(s.statuses.at(-1), WAITING_STATUS_TEXT);
+		fileResetCoordination(() => dir).signalRedeem(Date.now());
+		server.state.available = 500;
+		await waitFor(() => s.resumes() === 1, "resumed after the hung check timed out");
+		assert.ok(reads >= 4, "a later check ran");
+	});
+
+	it("retries a redeem signal whose balance check failed instead of dropping it", async () => {
+		const server = account();
+		const failingOnce = (async (input: unknown, init?: RequestInit) => {
+			if (String(input) === subscriptionsUrl && server.state.gets === 2) {
+				server.state.gets += 1;
+				return new Response(null, { status: 503 });
+			}
+			return server.fetchImpl(input as string, init);
+		}) as typeof fetch;
+		const s = start(failingOnce, { choice: NOT_NOW_OPTION });
+		await s.fail();
+		assert.equal(server.state.gets, 2, "the settle read the balance twice");
+		fileResetCoordination(() => dir).signalRedeem(Date.now());
+		server.state.available = 500;
+		await waitFor(() => s.resumes() === 1, "resumed on the retried signal");
+		assert.equal(server.state.posts, 0);
 	});
 
 	it("announces confirmed and unknown-outcome redeems on the signal, never failed ones", async () => {
