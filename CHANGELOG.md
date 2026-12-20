@@ -4,6 +4,19 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.27.0] - 2026-12-20
+
+### Added
+
+- `qdiv0_image_edit` and `/qdiv0:image-edit` edit a local reference photo through the documented `POST /v1/images/edits` multipart endpoint: required `model`, `prompt` and `image`; optional `mask`, `strength` (0–1), `size`, `seed`, `num_inference_steps` (1–200) and `guidance_scale` (0–20). `image` and `mask` are local `png`, `jpg`, `jpeg` or `webp` files (readable regular files up to a 50 MiB client cap) validated before any request with a warning and `Nothing was sent.` The response `b64_json` images are decoded and saved to `outputPath` or numbered files, reporting each path and byte size; no file is written on error. Auth, `X-Account-Id`, personal-key 401/403 messages, 402/balance billing hints naming the complementary serving variant, clear timeout errors and no-retry behavior match `qdiv0_image`.
+- `qdiv0_image` and `qdiv0_image_edit` resolve short model aliases through `GET /v1/serving-endpoints` with the shared preference order (`subscription:`, unprefixed, `public:`, `unlimited:`); exact endpoint names and names containing `:` are used as-is, and ambiguous or unmatched aliases fail before any paid request listing the candidates. `qdiv0_image` keeps its JSON request body and defaults unchanged.
+- Both image tools show in their result text the resolved serving name, the billing lane and, only when the serving catalog reports `public_image_price_tiers_eur` for that endpoint, the matching per-image price tier for the requested output area (`generation_per_image` or `editing_per_image`) and the total for the number of images, labelled as an estimate from the serving catalog. Missing tiers or sizes report that no price is reported and never block the call; `/qdiv0:serving` output and `--json` keep their shape.
+
+### Changed
+
+- The tool descriptions, prompt guidelines, `docs/media.md`, `docs/README.md` and the README tool and command tables document image editing, image model aliases and image price visibility.
+- `package.json` and `package-lock.json` are bumped to 0.27.0.
+
 ## [0.26.0] - 2026-12-20
 
 ### Added

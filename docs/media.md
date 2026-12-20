@@ -1,10 +1,11 @@
-# Image, speech and transcription through QDivZero (`qdiv0_image`, `qdiv0_speech`, `qdiv0_transcribe`)
+# Image, speech and transcription through QDivZero (`qdiv0_image`, `qdiv0_image_edit`, `qdiv0_speech`, `qdiv0_transcribe`)
 
 QDivZero serves media models (image generation, video, speech synthesis and audio transcription) that are not chat models, so Pi does not list them in the model picker. The plugin makes them usable through its own commands and agent tools:
 
 | Media | Command | Agent tool | Doc |
 | --- | --- | --- | --- |
 | Image generation | `/qdiv0:image` | `qdiv0_image` | This page |
+| Image editing | `/qdiv0:image-edit` | `qdiv0_image_edit` | This page |
 | Video generation | `/qdiv0:video` | `qdiv0_video` | [video.md](video.md) |
 | Speech synthesis | `/qdiv0:speech` | `qdiv0_speech` | This page |
 | Audio transcription | `/qdiv0:transcribe` | `qdiv0_transcribe` | This page |
@@ -15,11 +16,11 @@ QDivZero serves media models (image generation, video, speech synthesis and audi
 
 Media calls appear in `/qdiv0:spend` (tool `qdiv0_spend`) under `media` and are marked `unpriced` because the gateway does not report a reliable per-request media price or usage. With an AI-credit soft budget set (`QDIV0_SOFT_BUDGET` or `/qdiv0:budget`), billable `subscription:` and unprefixed media calls ask for confirmation before any request, showing that the per-request price is unknown; declining sends no request and changes no counter. `unlimited:` media is free and never asks. `public:` media bills the euro balance, so the AI-credit budget does not gate it; its price remains unpriced in the spend view rather than guessed. See [spend-control.md](spend-control.md).
 
-All three tools need a personal `uk_` key (same resolution as the other personal-key commands: `QDIV0_USER_API_KEY`, the key stored by `/login qdiv0`, then the account key) and send the active account as `X-Account-Id` (select it with `/qdiv0:account-use`). Validation failures return a warning that says `Nothing was sent.` and make no request. Failed requests return an error and never claim success.
+All four tools need a personal `uk_` key (same resolution as the other personal-key commands: `QDIV0_USER_API_KEY`, the key stored by `/login qdiv0`, then the account key) and send the active account as `X-Account-Id` (select it with `/qdiv0:account-use`). Validation failures return a warning that says `Nothing was sent.` and make no request. Failed requests return an error and never claim success.
 
 ## Model aliases
 
-Media serving names are long (`subscription:valendra/duende-expressive-1.7b-experimental`, `subscription:minimax/h3-lite`, `subscription:openai/whisper-large-v3`). `qdiv0_video`, `qdiv0_speech` and `qdiv0_transcribe` accept a short alias instead:
+Media serving names are long (`subscription:valendra/duende-expressive-1.7b-experimental`, `subscription:minimax/h3-lite`, `subscription:openai/whisper-large-v3`). `qdiv0_video`, `qdiv0_image`, `qdiv0_image_edit`, `qdiv0_speech` and `qdiv0_transcribe` accept a short alias instead:
 
 - A name containing `:` (for example `subscription:minimax/h3-lite` or `public:h3-lite`) is used exactly as given, with no catalog lookup.
 - A name that matches a serving endpoint exactly is used as-is.
@@ -38,7 +39,7 @@ When a media request fails with a balance or credits error, the tool looks up `/
 
 ## Image generation (`qdiv0_image` / `/qdiv0:image`)
 
-Contract confirmed against the QDivZero OpenAPI schema (`POST /v1/images/generations`) and a live call on 2026-12-18: the request is JSON, and the response is `{ "data": [ { "b64_json": "...", "content_type": "image/png" } ] }`. The tool decodes each `b64_json` payload, writes the bytes locally and reports each saved path and byte size.
+Contract confirmed against the QDivZero OpenAPI schema (`POST /v1/images/generations`) and a live call on 2026-12-18: the request is JSON, and the response is `{ "data": [ { "b64_json": "...", "content_type": "image/png" } ] }`. The tool decodes each `b64_json` payload, writes the bytes locally and reports each saved path and byte size. The request body and defaults are unchanged by aliases and price reporting: a model name containing `:` is sent exactly as given with the same fields.
 
 ```text
 /qdiv0:image h3-image "a lighthouse at sunset" --size 1024x1024 --output ./lighthouse.png
@@ -52,7 +53,7 @@ Tool call:
 
 | Tool field | Command flag | Default | Meaning |
 | --- | --- | --- | --- |
-| `model` | first positional | required | Image serving endpoint name, for example `h3-image` or `subscription:minimax/h3-image`. |
+| `model` | first positional | required | Image serving endpoint name or short alias, for example `h3-image` or `subscription:minimax/h3-image`. |
 | `prompt` | remaining positionals (quote it) | required | Text prompt. |
 | `n` | `--n` | `1` | Number of images, an integer of 1 or more. |
 | `size` | `--size` | unset | Size such as `1024x1024`. |
@@ -66,6 +67,39 @@ Tool call:
 | `outputPath` | `--output` | temp folder | A single image is written to that file; several images become numbered files sharing the base name (`name-1.png`, `name-2.jpg`). Relative paths resolve against the working directory. |
 
 `response_format` is fixed to `b64_json` because that is the confirmed response shape. When `outputPath` is omitted, images go under `<temp dir>/qdiv0-image/<model>-<n>.<ext>`.
+
+## Image editing (`qdiv0_image_edit` / `/qdiv0:image-edit`)
+
+Contract confirmed against the QDivZero OpenAPI schema (`POST /v1/images/edits`, `multipart/form-data`) on 2026-12-20: required parts are `model`, `prompt` and `image`; optional parts are `mask`, `strength` (0–1), `size` (`WIDTHxHEIGHT`), `seed`, `num_inference_steps` (1–200) and `guidance_scale` (0–20). The response carries `b64_json` image data like image generation (`{ "data": [ { "b64_json": "...", "content_type": "image/png" } ] }`). The tool decodes each `b64_json` payload, writes the bytes locally and reports each saved path and byte size; no file is written on error.
+
+`image` and `mask` are local file paths. Each must exist, be a readable regular file, be `png`, `jpg`, `jpeg` or `webp`, and be at most 50 MiB (client-side cap). All checks, including the documented strength, step and guidance ranges, run before any request: a failure returns a warning naming the problem and `Nothing was sent.`
+
+```text
+/qdiv0:image-edit public:h3-image ./photo.png "turn the sky into a sunset" --mask ./mask.png --strength 0.6 --size 1024x1024 --output ./edited.png
+```
+
+Tool call:
+
+```json
+{ "model": "h3-image", "prompt": "turn the sky into a sunset", "image": "./photo.png", "strength": 0.6, "size": "1024x1024" }
+```
+
+| Tool field | Command flag | Default | Meaning |
+| --- | --- | --- | --- |
+| `model` | first positional | required | Image serving endpoint name or short alias, for example `h3-image` or `public:h3-image`. Names containing `:` are used as-is. |
+| `image` | second positional | required | Local source image path: readable regular `png`, `jpg`, `jpeg` or `webp` file up to 50 MiB. Relative paths resolve against the working directory. |
+| `prompt` | remaining positionals (quote it) | required | Text prompt describing the edit. |
+| `mask` | `--mask` | unset | Optional local mask image path with the same checks as `image`, sent as the `mask` part. |
+| `strength` | `--strength` | unset | Denoising strength, a number from 0 to 1; lower values preserve the original image. |
+| `size` | `--size` | unset | Output size such as `1024x1024`. |
+| `seed` | `--seed` | unset | Integer seed. |
+| `num_inference_steps` | `--steps` | unset | Inference steps, an integer from 1 to 200. |
+| `guidance_scale` | `--guidance-scale` | unset | Guidance scale, a number from 0 to 20. |
+| `outputPath` | `--output` | temp folder | A single image is written to that file; several images become numbered files sharing the base name (`name-1.png`, `name-2.jpg`). Relative paths resolve against the working directory. When omitted, images go under `<temp dir>/qdiv0-image-edit/<model>-<n>.<ext>`. |
+
+## Image model and price visibility
+
+Both image tools show in their result text the resolved serving name and its billing lane, then a price estimate taken from `GET /v1/serving-endpoints`. That read is the only extra request (never a paid image request); names containing `:` are still used exactly as given for the image request. Only when the serving catalog returns `public_image_price_tiers_eur` for that endpoint does the tool show a price: it matches the requested output area (`width × height`, for example from `size`) to the first catalog tier whose `max_pixels` covers it (an area equal to a tier boundary uses that tier), uses `generation_per_image` for `qdiv0_image` or `editing_per_image` for `qdiv0_image_edit`, and shows the per-image price and the total for the number of saved images. The line is labelled as an estimate from the serving catalog. When tiers are absent, when no output size was requested, or when the area exceeds every tier, the result says no price is reported and never invents a number; a missing or failed catalog read never blocks a normal call. `/qdiv0:serving` and `/qdiv0:serving --json` keep their existing output.
 
 ## Speech synthesis (`qdiv0_speech` / `/qdiv0:speech`)
 
