@@ -14,6 +14,7 @@ Pi package that connects Pi to QDivZero: QDivZero chat models in Pi's model pick
 - **Only the models you want.** Hide or show model ids and patterns per user with `/qdiv0:model-filter` or the `qdiv0.json` file.
 - **A prompt cache that stays warm.** Pi keeps the qdiv0 prompt cache warm during idle breaks, so the turn after a pause is cheaper.
 - **Deployments, GPUs, keys and credits from Pi.** Commands and agent tools list GPUs and serving endpoints, create, start, stop, update, scale or delete GPU deployments, poll their state, and read your usage, API keys and AI credits.
+- **Chat failure recovery and diagnostics.** Truncated or silently ended streams, context-length overflow, and reasoning-only or empty responses become clear actionable errors instead of hangs or deceptive empty successes. A bounded pre-stream retry honors `Retry-After` for transient gateway statuses without retrying streamed content, and `/qdiv0:diagnostics` shows sanitized metadata for recent attempts.
 
 ## Quick start
 
@@ -139,7 +140,7 @@ Banked resets use `GET /v1/billing/subscriptions` and `POST /v1/billing/subscrip
 
 ## Commands
 
-`--json` is available on `/qdiv0:models`, `/qdiv0:serving`, `/qdiv0:balance`, `/qdiv0:pricing`, `/qdiv0:deployment`, `/qdiv0:usage`, `/qdiv0:me`, `/qdiv0:accounts` and `/qdiv0:keys`. Chat, `/qdiv0:credits`, `qdiv0_read_document`, `/qdiv0:pricing` and `/qdiv0:model-filter` work without a personal `uk_` key (chat, credits and document reading use the account `tk_` key; pricing and the model filter need no key). Every other command needs a personal `uk_` key; an account `tk_` key is rejected with HTTP 401/403.
+`--json` is available on `/qdiv0:models`, `/qdiv0:serving`, `/qdiv0:balance`, `/qdiv0:pricing`, `/qdiv0:deployment`, `/qdiv0:usage`, `/qdiv0:me`, `/qdiv0:accounts`, `/qdiv0:keys` and `/qdiv0:diagnostics`. Chat, `/qdiv0:credits`, `qdiv0_read_document`, `/qdiv0:pricing`, `/qdiv0:model-filter` and `/qdiv0:diagnostics` work without a personal `uk_` key (chat, credits and document reading use the account `tk_` key; pricing, the model filter and diagnostics need no key). Every other command needs a personal `uk_` key; an account `tk_` key is rejected with HTTP 401/403.
 
 | Command | What it does |
 | --- | --- |
@@ -152,6 +153,7 @@ Banked resets use `GET /v1/billing/subscriptions` and `POST /v1/billing/subscrip
 | `/qdiv0:account-use <id>` | Select the account sent as `X-Account-Id` (in memory only). With an API key only the current account can be selected. |
 | `/qdiv0:models [--limit N] [--json]` | Model catalog (`--limit` 1–50, default 15). |
 | `/qdiv0:model-filter [hide\|show\|only <pattern>...\|all\|clear]` | Choose which qdiv0 models Pi lists. No key needed. |
+| `/qdiv0:diagnostics [--json]` | Show sanitized metadata for recent chat attempts (attempt, status, request id, retry-after, stream termination, finish/stop reason, response category). In memory only; no prompts, tool payloads, credentials or private headers. No key and no network needed. [docs/failure-recovery.md](docs/failure-recovery.md) |
 | `/qdiv0:serving [--json]` | List serving endpoints with kind; media endpoints also show billing lane and their command/tool. |
 | `/qdiv0:serving-create <name> --instance <id> [--display-name <text>] [--type <type>]` | Create a serving endpoint (confirmed). |
 | `/qdiv0:deployments` | List deployments. |
@@ -220,6 +222,10 @@ Or add `qdiv0.json` with `visibleModels` and `hiddenModels`; see [Choosing which
 | `/login qdiv0` says the created models key is missing its secret | QDivZero created the key but did not return it. Revoke it by the name shown in the message under <https://platform.qdiv0.com/en/account/api-keys> and run `/login qdiv0` again. |
 | `Missing qdiv0 API key. Run /login qdiv0 or set QDIV0_API_KEY.` | No account key is stored and `QDIV0_API_KEY` is unset. |
 | A model is missing from `/model` | Check the model filter: `/qdiv0:model-filter` shows it. `hiddenModels` wins, and a non-empty `visibleModels` lists only its matches. `/qdiv0:models` shows the raw API catalog, unfiltered. After editing, reopen `/model` or run `/reload`. |
+| `qdiv0 stream closed before a finish_reason arrived` or `qdiv0 response stopped at the model output token limit` | The reply was incomplete. The provider never retries data that already streamed, to avoid a duplicate billed request; run `/qdiv0:diagnostics` to see the attempt, then send the message again or ask for a smaller step. Recoverable length stops are left to Pi's one-shot compact-and-retry. |
+| `qdiv0 context length exceeded` | The conversation is too long for the selected model. Run `/compact` or reduce the context before sending again; Pi's overflow compaction still recognizes the message. |
+| `qdiv0 returned only reasoning and no final answer` or `qdiv0 produced an empty response` | The model finished without usable answer text or tool call. Retry with a lower thinking level or another model, and inspect `/qdiv0:diagnostics` for the recorded response shape. |
+| A transient gateway failure lasts through the retry, or the server asks to wait more than 30 seconds | The provider retried at most once before the stream started, honoring `Retry-After` up to 30 seconds. Wait and try again manually; `/qdiv0:diagnostics` shows each attempt, status, retry-after and termination. |
 | `qdiv0 document request does not fit the model's context window …` | The document is larger than the model context. Split the file and call the tool once per part, or ask a narrower question, or retry with `model: "subscription:z.ai/glm-5.3-flash"` (1M context, costs AI credits). |
 | A `qdiv0_read_document` timeout error | Send one file per call (especially heavy multi-sheet workbooks), narrow the request, or raise the limit with `timeoutMs` or `QDIV0_DOCUMENT_TIMEOUT_MS`. |
 | Web search results say "raw lane: weak provider (searxng)" or "results may be unrelated" | The service chose a weak provider for the raw lane. The tool retried once and fell back to the model lane; the warning means nothing better was available. |
@@ -256,6 +262,7 @@ A successful live refresh publishes the live catalog so Pi saves it, and the nex
 - [docs/credits-and-account.md](docs/credits-and-account.md) — credits, balance, pricing, accounts and API keys.
 - [docs/models.md](docs/models.md) — tiers, labels, Fusion, Qwen 3.8 27B alias, filter details and the offline snapshot.
 - [docs/prompt-cache.md](docs/prompt-cache.md) — prompt cache, mid-session notes, warming internals and measurements.
+- [docs/failure-recovery.md](docs/failure-recovery.md) — chat failure recovery, Pi retry coordination, sanitized `/qdiv0:diagnostics` fields and limitations.
 - [docs/migration.md](docs/migration.md) — migrating from `qdivzero-cli`.
 - [docs/README.md](docs/README.md) — path-protection records for contributors.
 

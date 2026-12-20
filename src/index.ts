@@ -1,5 +1,6 @@
 import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID } from "./catalog.ts";
 import { registerCacheWarming } from "./cache-warming.ts";
+import { registerDiagnosticsCommand } from "./failure-recovery.ts";
 import { registerCreditsCommand, type CreditsContext } from "./credits.ts";
 import { registerDeploymentsCommands } from "./deployments.ts";
 import { registerImageCommands, registerImageTools } from "./image.ts";
@@ -101,6 +102,7 @@ export default async function qdiv0ProviderExtension(
 		registerImageCommands(commandPi, opts);
 		registerSpeechCommands(commandPi, opts);
 		registerTranscribeCommands(commandPi, opts);
+		registerDiagnosticsCommand(commandPi);
 	}
 
 	if (typeof pi.registerTool === "function") {

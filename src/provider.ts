@@ -10,6 +10,20 @@ import {
 	type Qdiv0PiModel,
 } from "./catalog.ts";
 import { rewriteConcurrencyErrorMessage } from "./concurrency.ts";
+import {
+	abortableRetrySleep,
+	createRecoveryFetch,
+	createStreamDiagnosticsState,
+	markDiagnosticError,
+	normalizeFinalSuccessMessage,
+	observeDiagnosticChunk,
+	recordThrownStreamFailure,
+	rewriteFailureErrorMessage,
+	startDiagnosticAttempt,
+	type AssistantMessageLike,
+	type RetrySleep,
+	type StreamDiagnosticsState,
+} from "./failure-recovery.ts";
 import { beginQdiv0Request, endQdiv0Request } from "./in-flight.ts";
 import { isInsufficientCreditsFailure } from "./insufficient-credits.ts";
 import { filterQdiv0Models } from "./model-filter.ts";
@@ -152,6 +166,8 @@ export interface CreateQdiv0ProviderOptions {
 	now?: () => Date;
 	/** Receives the billing account the user picked on the login account question. */
 	selectAccount?: (id: string) => void;
+	/** Retry sleep used for one bounded pre-stream retry; tests inject it. */
+	retrySleep?: RetrySleep;
 	/**
 	 * Optional best-effort rewrite for a stream error message. The extension wires the
 	 * reset hint here; without it, insufficient-credit errors stay unchanged.
@@ -443,45 +459,125 @@ interface ProviderErrorHooks {
 
 type ErrorRewriteCache = Map<string, Promise<string>>;
 
+function markFallbackError(message: string, state: StreamDiagnosticsState): void {
+	const current = state.current ?? startDiagnosticAttempt(state, { status: null });
+	if (/abort/i.test(message) || current.termination === "aborted") {
+		markDiagnosticError(state, { category: "aborted", termination: "aborted", stopReason: "error" });
+		return;
+	}
+	const existing = current.category;
+	const category =
+		existing.length > 0 && existing !== "pending" && existing !== "streaming"
+			? existing
+			: /fetch failed|network|ECONN|ENOTFOUND|getaddrinfo|socket/i.test(message)
+				? "network_error"
+				: "error";
+	markDiagnosticError(state, { category, stopReason: "error" });
+}
+
 async function rewriteProviderErrorMessage(
 	message: string,
 	hooks: ProviderErrorHooks,
 	cache: ErrorRewriteCache,
+	state: StreamDiagnosticsState,
 ): Promise<string> {
 	const concurrency = rewriteConcurrencyErrorMessage(message);
-	if (concurrency !== message) return concurrency;
-	if (!hooks.rewriteErrorMessage || !isInsufficientCreditsFailure({ message })) return message;
-	const cached = cache.get(message);
-	if (cached) return cached;
-	const pending = Promise.resolve()
-		.then(() => hooks.rewriteErrorMessage?.(message))
-		.then((rewritten) => (typeof rewritten === "string" && rewritten.length > 0 ? rewritten : message))
-		.catch(() => message);
-	cache.set(message, pending);
-	return pending;
+	if (concurrency !== message) {
+		markDiagnosticError(state, {
+			category: "concurrency_limit",
+			termination: "http_error",
+			stopReason: "error",
+		});
+		return concurrency;
+	}
+	if (isInsufficientCreditsFailure({ message })) {
+		markDiagnosticError(state, {
+			category: "insufficient_credits",
+			termination: "http_error",
+			stopReason: "error",
+		});
+		if (!hooks.rewriteErrorMessage) return message;
+		const cached = cache.get(message);
+		if (cached) return cached;
+		const pending = Promise.resolve()
+			.then(() => hooks.rewriteErrorMessage?.(message))
+			.then((rewritten) => (typeof rewritten === "string" && rewritten.length > 0 ? rewritten : message))
+			.catch(() => message);
+		cache.set(message, pending);
+		return pending;
+	}
+	const failure = rewriteFailureErrorMessage(message, state);
+	if (failure !== null) return failure;
+	markFallbackError(message, state);
+	return message;
 }
 
-async function rewriteStreamEvent(
+async function processStreamEvent(
 	event: AssistantStreamEventLike,
 	hooks: ProviderErrorHooks,
 	cache: ErrorRewriteCache,
+	state: StreamDiagnosticsState,
 ): Promise<AssistantStreamEventLike> {
-	const error = event.error;
-	if (event.type !== "error" || !error || typeof error.errorMessage !== "string") return event;
-	const rewritten = await rewriteProviderErrorMessage(error.errorMessage, hooks, cache);
-	if (rewritten === error.errorMessage) return event;
-	return { ...event, error: { ...error, errorMessage: rewritten } };
+	if (event.type === "error" && event.error) {
+		const error = event.error;
+		if (typeof error.errorMessage !== "string") {
+			if (error.stopReason === "aborted") {
+				markDiagnosticError(state, {
+					category: "aborted",
+					termination: "aborted",
+					stopReason: "aborted",
+				});
+			}
+			return event;
+		}
+		const rewritten = await rewriteProviderErrorMessage(error.errorMessage, hooks, cache, state);
+		if (rewritten === error.errorMessage) return event;
+		return { ...event, error: { ...error, errorMessage: rewritten } };
+	}
+	if (event.type === "done" && event.message) {
+		const processed = await processTerminalMessage(event.message, hooks, cache, state);
+		if (processed === event.message) return event;
+		if (processed.stopReason === "error") {
+			return { type: "error", reason: "error", error: processed };
+		}
+		return { ...event, message: processed };
+	}
+	return event;
+}
+
+async function processTerminalMessage(
+	message: StreamErrorMessageLike,
+	hooks: ProviderErrorHooks,
+	cache: ErrorRewriteCache,
+	state: StreamDiagnosticsState,
+): Promise<StreamErrorMessageLike> {
+	const hasErrorMessage = typeof message.errorMessage === "string" && message.errorMessage.length > 0;
+	if (message.stopReason === "error" || hasErrorMessage) {
+		if (hasErrorMessage) {
+			const rewritten = await rewriteProviderErrorMessage(
+				message.errorMessage as string,
+				hooks,
+				cache,
+				state,
+			);
+			if (rewritten !== message.errorMessage) {
+				return { ...message, errorMessage: rewritten };
+			}
+			return message;
+		}
+		markDiagnosticError(state, { category: "error", stopReason: "error" });
+		return message;
+	}
+	return normalizeFinalSuccessMessage(message as AssistantMessageLike, state) as StreamErrorMessageLike;
 }
 
 async function rewriteStreamMessage(
 	message: StreamErrorMessageLike,
 	hooks: ProviderErrorHooks,
 	cache: ErrorRewriteCache,
+	state: StreamDiagnosticsState,
 ): Promise<StreamErrorMessageLike> {
-	if (typeof message.errorMessage !== "string") return message;
-	const rewritten = await rewriteProviderErrorMessage(message.errorMessage, hooks, cache);
-	if (rewritten === message.errorMessage) return message;
-	return { ...message, errorMessage: rewritten };
+	return processTerminalMessage(message, hooks, cache, state);
 }
 
 type Qdiv0IteratorSource =
@@ -494,6 +590,7 @@ function wrapQdiv0Iterator(
 	onAcquireFailure: () => void,
 	hooks: ProviderErrorHooks,
 	cache: ErrorRewriteCache,
+	state: StreamDiagnosticsState,
 ): AsyncIterableIterator<AssistantStreamEventLike> {
 	let closed = false;
 	let released = false;
@@ -570,7 +667,7 @@ function wrapQdiv0Iterator(
 					release();
 					return step;
 				}
-				return { done: false, value: await rewriteStreamEvent(step.value, hooks, cache) };
+				return { done: false, value: await processStreamEvent(step.value, hooks, cache, state) };
 			} catch (error) {
 				return failClosed(error);
 			}
@@ -597,7 +694,7 @@ function wrapQdiv0Iterator(
 						release();
 						return step;
 					}
-					return { done: false, value: await rewriteStreamEvent(step.value, hooks, cache) };
+					return { done: false, value: await processStreamEvent(step.value, hooks, cache, state) };
 				} catch (thrown) {
 					return failClosed(thrown);
 				}
@@ -614,7 +711,11 @@ function wrapQdiv0Iterator(
  * rate-limit error message, plus an insufficient-credits 402 through the optional hook.
  * Other stream events and messages pass through unchanged.
  */
-function watchQdiv0Stream(stream: unknown, hooks: ProviderErrorHooks): object {
+function watchQdiv0Stream(
+	stream: unknown,
+	hooks: ProviderErrorHooks,
+	state: StreamDiagnosticsState,
+): object {
 	const candidate = stream as AssistantStreamLike | null;
 	if (!candidate || typeof candidate !== "object") {
 		endQdiv0Request();
@@ -658,6 +759,7 @@ function watchQdiv0Stream(stream: unknown, hooks: ProviderErrorHooks): object {
 						finish,
 						hooks,
 						rewriteCache,
+						state,
 					);
 				};
 			}
@@ -666,7 +768,7 @@ function watchQdiv0Stream(stream: unknown, hooks: ProviderErrorHooks): object {
 					try {
 						const message = await (target.result as () => Promise<StreamErrorMessageLike>).call(target);
 						finish();
-						return await rewriteStreamMessage(message, hooks, rewriteCache);
+						return await rewriteStreamMessage(message, hooks, rewriteCache, state);
 					} catch (error) {
 						finish();
 						throw error;
@@ -680,11 +782,27 @@ function watchQdiv0Stream(stream: unknown, hooks: ProviderErrorHooks): object {
 	});
 }
 
-function runQdiv0Stream(invoke: () => unknown, hooks: ProviderErrorHooks = {}): object {
+function streamModelInfo(model: unknown): { modelId: string | null; modelMaxTokens: number | null } {
+	const candidate = model as { id?: unknown; maxTokens?: unknown } | null;
+	const modelId = candidate && typeof candidate.id === "string" && candidate.id.length > 0 ? candidate.id : null;
+	const modelMaxTokens =
+		candidate && typeof candidate.maxTokens === "number" && Number.isFinite(candidate.maxTokens)
+			? candidate.maxTokens
+			: null;
+	return { modelId, modelMaxTokens };
+}
+
+function runQdiv0Stream(
+	invoke: (state: StreamDiagnosticsState) => unknown,
+	hooks: ProviderErrorHooks,
+	modelInfo: { modelId: string | null; modelMaxTokens: number | null },
+): object {
 	beginQdiv0Request();
+	const state = createStreamDiagnosticsState(modelInfo.modelId, modelInfo.modelMaxTokens);
 	try {
-		return watchQdiv0Stream(invoke(), hooks);
+		return watchQdiv0Stream(invoke(state), hooks, state);
 	} catch (error) {
+		recordThrownStreamFailure(state, error);
 		endQdiv0Request();
 		throw error;
 	}
@@ -697,20 +815,20 @@ export async function createQdiv0Provider(
 	const api = await resolveApi();
 	const errorHooks: ProviderErrorHooks = { rewriteErrorMessage: options.rewriteErrorMessage };
 	const readStoredCredential = options.readStoredCredential ?? readQdiv0StoredCredential;
+	const retrySleep = options.retrySleep ?? abortableRetrySleep;
 
 	let currentCatalog: Qdiv0PiModel[] = snapshotCatalogModels();
 
-	const withSanitizer = (options: unknown): Record<string, unknown> => {
+	const withSanitizer = (options: unknown, state: StreamDiagnosticsState): Record<string, unknown> => {
 		// pi-ai's StreamOptions.onPayload hook lets a provider inspect or replace the
 		// request body just before it is sent (awaited in openai-completions.js, so
 		// both stream and streamSimple reach it). A caller-supplied onPayload is
 		// preserved and chained AFTER sanitization, so the final payload is always
 		// byte-stable.
-		const userOnPayload =
-			typeof options === "object" && options !== null && "onPayload" in options
-				? (options as { onPayload?: unknown }).onPayload
-				: undefined;
-		const merged: Record<string, unknown> = { ...((options ?? {}) as Record<string, unknown>) };
+		const optionObject = (options ?? {}) as Record<string, unknown>;
+		const userOnPayload = optionObject.onPayload;
+		const userOnProviderStreamEvent = optionObject.onProviderStreamEvent;
+		const merged: Record<string, unknown> = { ...optionObject };
 		merged.onPayload = async (payload: unknown, model: unknown): Promise<unknown> => {
 			const sanitized = sanitizeQdiv0Payload(payload);
 			if (typeof userOnPayload === "function") {
@@ -722,6 +840,18 @@ export async function createQdiv0Provider(
 			}
 			return sanitized;
 		};
+		merged.onProviderStreamEvent = async (chunk: unknown, model: unknown): Promise<unknown> => {
+			observeDiagnosticChunk(state, chunk);
+			if (typeof userOnProviderStreamEvent === "function") {
+				return await (userOnProviderStreamEvent as (c: unknown, m: unknown) => unknown)(chunk, model);
+			}
+			return undefined;
+		};
+		const baseFetch =
+			typeof optionObject.fetch === "function" ? (optionObject.fetch as typeof fetch) : globalThis.fetch;
+		if (typeof baseFetch === "function") {
+			merged.fetch = createRecoveryFetch(baseFetch, state, retrySleep);
+		}
 		return merged;
 	};
 
@@ -799,27 +929,29 @@ export async function createQdiv0Provider(
 		},
 		stream: (model, context, streamOptions) =>
 			runQdiv0Stream(
-				() =>
+				(state) =>
 					api.stream(
 							model,
 							rewritesMidSessionSystemMessages((model as { id?: string }).id ?? "")
 									? rewriteMidSessionSystemMessages(context as ContextLike & Record<string, unknown>)
 									: context,
-							withSanitizer(streamOptions),
+							withSanitizer(streamOptions, state),
 					),
 				errorHooks,
+				streamModelInfo(model),
 			),
 		streamSimple: (model, context, streamOptions) =>
 			runQdiv0Stream(
-				() =>
+				(state) =>
 					api.streamSimple(
 								model,
 								rewritesMidSessionSystemMessages((model as { id?: string }).id ?? "")
 									? rewriteMidSessionSystemMessages(context as ContextLike & Record<string, unknown>)
 									: context,
-								withSanitizer(streamOptions),
+								withSanitizer(streamOptions, state),
 					),
 				errorHooks,
+				streamModelInfo(model),
 			),
 	};
 }

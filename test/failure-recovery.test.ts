@@ -1,0 +1,469 @@
+import { after, before, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import qdiv0Extension from "../src/index.ts";
+import { createQdiv0Provider, getSnapshotModels } from "../src/provider.ts";
+import { isContextOverflow, isRetryableAssistantError } from "@earendil-works/pi-ai/compat";
+
+type StreamMessage = {
+	stopReason: string;
+	errorMessage?: string;
+	content: Array<{ type: string; text?: string; thinking?: string }>;
+};
+
+type StreamEvent = {
+	type?: string;
+	message?: StreamMessage;
+	error?: StreamMessage;
+};
+
+type StreamLike = {
+	result(): Promise<StreamMessage>;
+	[Symbol.asyncIterator](): AsyncIterator<StreamEvent>;
+};
+
+const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
+const emptyAgentDir = mkdtempSync(join(tmpdir(), "qdiv0-failure-recovery-agent-"));
+process.env.PI_CODING_AGENT_DIR = emptyAgentDir;
+
+after(() => {
+	rmSync(emptyAgentDir, { recursive: true, force: true });
+	if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+	else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
+});
+
+function sse(chunks: unknown[], done = true): string {
+	const lines = chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("");
+	return done ? `${lines}data: [DONE]\n\n` : lines;
+}
+
+function chunk(delta: Record<string, unknown>, finishReason: string | null = null, extra: Record<string, unknown> = {}) {
+	return {
+		id: "chatcmpl-test",
+		object: "chat.completion.chunk",
+		created: 1,
+		model: "unlimited:qwen/qwen4-35b-pi",
+		choices: [{ index: 0, delta, finish_reason: finishReason }],
+		...extra,
+	};
+}
+
+function sseResponse(chunks: unknown[], options: { done?: boolean; headers?: Record<string, string> } = {}): Response {
+	return new Response(sse(chunks, options.done ?? true), {
+		status: 200,
+		headers: { "content-type": "text/event-stream", ...options.headers },
+	});
+}
+
+function jsonResponse(status: number, body: unknown, headers: Record<string, string> = {}): Response {
+	return new Response(JSON.stringify(body), {
+		status,
+		headers: { "content-type": "application/json", ...headers },
+	});
+}
+
+class Harness {
+	provider!: Awaited<ReturnType<typeof createQdiv0Provider>>;
+	commands = new Map<string, { description: string; handler: (args: string, ctx: any) => Promise<void> }>();
+	sleeps: number[] = [];
+
+	static async create(): Promise<Harness> {
+		const harness = new Harness();
+		const completions = await import("@earendil-works/pi-ai/api/openai-completions");
+		harness.provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: completions.stream as (m: unknown, c: unknown, o?: unknown) => unknown,
+				streamSimple: completions.streamSimple as (m: unknown, c: unknown, o?: unknown) => unknown,
+			}),
+			retrySleep: async (ms: number) => {
+				harness.sleeps.push(ms);
+			},
+		} as any);
+		await qdiv0Extension(
+			{
+				registerProvider() {},
+				registerCommand(name: string, options: any) {
+					harness.commands.set(name, options);
+				},
+				registerTool() {},
+				on() {},
+				sendMessage() {},
+			} as any,
+			{ createProvider: async () => harness.provider },
+		);
+		return harness;
+	}
+
+	async stream(
+		fetchImpl: typeof fetch,
+		prompt = "hello",
+	): Promise<{ message: StreamMessage; events: StreamEvent[]; requestCount: () => number }> {
+		let requests = 0;
+		const countingFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+			requests += 1;
+			return fetchImpl(input, init);
+		}) as typeof fetch;
+		const model = getSnapshotModels()[0]!;
+		const stream = this.provider.stream(
+			model,
+			{ messages: [{ role: "user", content: prompt, timestamp: 1 }] },
+			{ apiKey: "tk_test", fetch: countingFetch, maxRetries: 0 },
+		) as StreamLike;
+		const events: StreamEvent[] = [];
+		for await (const event of stream) events.push(event);
+		const message = await stream.result();
+		return { message, events, requestCount: () => requests };
+	}
+
+	async diagnostics(args = ""): Promise<{ text: string; level?: string }> {
+		const command = this.commands.get("qdiv0:diagnostics");
+		if (!command) throw new Error("qdiv0:diagnostics command is not registered");
+		let text = "";
+		let level: string | undefined;
+		await command.handler(args, {
+			ui: {
+				notify(message: string, type?: string) {
+					text = message;
+					level = type;
+				},
+			},
+			modelRegistry: {},
+		});
+		return { text, level };
+	}
+}
+
+describe("qdiv0 failure recovery and diagnostics", () => {
+	let harness: Harness;
+
+	before(async () => {
+		harness = await Harness.create();
+	});
+
+	it("rewrites a silently terminated stream into an actionable non-retried terminal error", async () => {
+		const fetchImpl = (async () =>
+			sseResponse([chunk({ role: "assistant", content: "partial answer" })], { done: false })) as typeof fetch;
+		const { message, events, requestCount } = await harness.stream(fetchImpl);
+
+		assert.equal(requestCount(), 1, "provider must not retry after stream content started");
+		assert.equal(message.stopReason, "error");
+		assert.match(message.errorMessage ?? "", /closed before a finish_reason/i);
+		assert.match(message.errorMessage ?? "", /qdiv0:diagnostics/);
+		assert.doesNotMatch(message.errorMessage ?? "", /Stream ended without finish_reason/i);
+		const last = events.at(-1);
+		assert.equal(last?.type, "error");
+
+		const diagnostics = await harness.diagnostics();
+		assert.match(diagnostics.text, /termination silent_termination/i);
+		assert.match(diagnostics.text, /status 200/i);
+	});
+
+	it("surfaces a non-recoverable length truncation as an actionable error", async () => {
+		const model = getSnapshotModels()[0]!;
+		const fetchImpl = (async () =>
+			sseResponse([
+				chunk({ role: "assistant", content: "partial " }),
+				chunk({}, "length"),
+				{
+					id: "chatcmpl-test",
+					object: "chat.completion.chunk",
+					created: 1,
+					model: "unlimited:qwen/qwen4-35b-pi",
+					choices: [],
+					usage: {
+						prompt_tokens: 10,
+						completion_tokens: model.maxTokens,
+						total_tokens: 10 + model.maxTokens,
+					},
+				},
+			])) as typeof fetch;
+		const { message, events, requestCount } = await harness.stream(fetchImpl);
+
+		assert.equal(requestCount(), 1);
+		assert.equal(message.stopReason, "error");
+		assert.match(message.errorMessage ?? "", /token limit|truncat/i);
+		assert.match(message.errorMessage ?? "", /\/compact|smaller/i);
+		assert.match(message.errorMessage ?? "", /qdiv0:diagnostics/);
+		assert.equal(events.at(-1)?.type, "error");
+
+		const diagnostics = await harness.diagnostics();
+		assert.match(diagnostics.text, /finish reason length/i);
+		assert.match(diagnostics.text, /terminal truncated|truncated/i);
+	});
+
+	it("leaves a recoverable length stop as length so Pi can run its bounded compact and retry", async () => {
+		const fetchImpl = (async () =>
+			sseResponse([
+				chunk({ role: "assistant", content: "first part" }),
+				chunk({}, "length"),
+				{
+					id: "chatcmpl-test",
+					object: "chat.completion.chunk",
+					created: 1,
+					model: "unlimited:qwen/qwen4-35b-pi",
+					choices: [],
+					usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+				},
+			])) as typeof fetch;
+		const { message, requestCount } = await harness.stream(fetchImpl);
+
+		assert.equal(requestCount(), 1);
+		assert.equal(message.stopReason, "length");
+	});
+
+	it("turns a reasoning-only response into a clear terminal error instead of an empty success", async () => {
+		const fetchImpl = (async () =>
+			sseResponse([
+				chunk({ role: "assistant", reasoning_content: "thinking but no answer" }),
+				chunk({}, "stop"),
+			])) as typeof fetch;
+		const { message, events, requestCount } = await harness.stream(fetchImpl);
+
+		assert.equal(requestCount(), 1);
+		assert.equal(message.stopReason, "error");
+		assert.match(message.errorMessage ?? "", /reasoning/i);
+		assert.match(message.errorMessage ?? "", /no .*answer/i);
+		assert.match(message.errorMessage ?? "", /qdiv0:diagnostics/);
+		assert.equal(events.at(-1)?.type, "error");
+
+		const diagnostics = await harness.diagnostics();
+		assert.match(diagnostics.text, /reasoning_only/i);
+		assert.match(diagnostics.text, /stop reason stop/i);
+	});
+
+	it("turns an empty successful response into a clear terminal error", async () => {
+		const fetchImpl = (async () =>
+			sseResponse([chunk({ role: "assistant" }), chunk({}, "stop")])) as typeof fetch;
+		const { message, requestCount } = await harness.stream(fetchImpl);
+
+		assert.equal(requestCount(), 1);
+		assert.equal(message.stopReason, "error");
+		assert.match(message.errorMessage ?? "", /empty response/i);
+		assert.match(message.errorMessage ?? "", /qdiv0:diagnostics/);
+	});
+
+	it("adds compact guidance to a context-length overflow without retrying", async () => {
+		const fetchImpl = (async () =>
+			jsonResponse(400, {
+				error: {
+					message:
+						"This model's maximum context length is 131072 tokens. However, your request has 200000 tokens.",
+					type: "invalid_request_error",
+				},
+			})) as typeof fetch;
+		const { message, requestCount } = await harness.stream(fetchImpl);
+
+		assert.equal(requestCount(), 1, "a context overflow must not be retried");
+		assert.equal(message.stopReason, "error");
+		assert.match(message.errorMessage ?? "", /context length/i);
+		assert.match(message.errorMessage ?? "", /\/compact|reduce/i);
+		assert.match(message.errorMessage ?? "", /qdiv0:diagnostics/);
+
+		const diagnostics = await harness.diagnostics();
+		assert.match(diagnostics.text, /context_overflow/i);
+		assert.match(diagnostics.text, /status 400/i);
+	});
+
+	it("honors Retry-After on a transient pre-stream status with one bounded retry", async () => {
+		harness.sleeps.length = 0;
+		let calls = 0;
+		const fetchImpl = (async () => {
+			calls += 1;
+			if (calls === 1) {
+				return jsonResponse(
+					503,
+					{ error: { message: "upstream busy" } },
+					{ "retry-after-ms": "25", "x-request-id": "req_retry_001" },
+				);
+			}
+			return sseResponse([chunk({ role: "assistant", content: "recovered" }), chunk({}, "stop")], {
+				headers: { "x-request-id": "req_success_002" },
+			});
+		}) as typeof fetch;
+		const { message, requestCount } = await harness.stream(fetchImpl);
+
+		assert.equal(requestCount(), 2, "one bounded retry only");
+		assert.deepEqual(harness.sleeps, [25], "must wait for the server-requested Retry-After");
+		assert.equal(message.stopReason, "stop", message.errorMessage);
+		assert.equal(message.content.find((block) => block.type === "text")?.text, "recovered");
+
+		const { text } = await harness.diagnostics("--json");
+		const entries = JSON.parse(text) as Array<Record<string, unknown>>;
+		const first = entries.find((entry) => entry.requestId === "req_retry_001");
+		const second = entries.find((entry) => entry.requestId === "req_success_002");
+		assert.ok(first, "failed attempt must be recorded");
+		assert.equal(first.attempt, 1);
+		assert.equal(first.status, 503);
+		assert.equal(first.retryAfter, "25");
+		assert.equal(first.retryAfterMs, 25);
+		assert.equal(first.retryDelayMs, 25);
+		assert.equal(first.recovery, "retried_pre_stream");
+		assert.ok(second, "successful retry must be recorded");
+		assert.equal(second.attempt, 2);
+		assert.equal(second.status, 200);
+	});
+
+	it("does not wait or retry when Retry-After exceeds the bounded cap", async () => {
+		harness.sleeps.length = 0;
+		const fetchImpl = (async () =>
+			jsonResponse(503, { error: { message: "upstream busy" } }, { "retry-after": "120" })) as typeof fetch;
+		const { message, requestCount } = await harness.stream(fetchImpl);
+
+		assert.equal(requestCount(), 1);
+		assert.deepEqual(harness.sleeps, []);
+		assert.equal(message.stopReason, "error");
+		assert.match(message.errorMessage ?? "", /120 seconds|wait/i);
+		assert.match(message.errorMessage ?? "", /qdiv0:diagnostics/);
+		const { text } = await harness.diagnostics();
+		assert.match(text, /retry-after 120/i);
+	});
+
+
+	it("bounds transient retries to one retry with exponential backoff and keeps terminal errors non-retryable by Pi", async () => {
+		harness.sleeps.length = 0;
+		const fetchImpl = (async () =>
+			jsonResponse(503, { error: { message: "upstream busy" } }, { "x-request-id": "req_busy" })) as typeof fetch;
+		const { message, requestCount } = await harness.stream(fetchImpl);
+
+		assert.equal(requestCount(), 2, "one retry plus the original attempt, then stop");
+		assert.deepEqual(harness.sleeps, [500], "default bounded backoff when Retry-After is absent");
+		assert.equal(message.stopReason, "error");
+		assert.match(message.errorMessage ?? "", /after 2 attempts/i);
+		assert.match(message.errorMessage ?? "", /qdiv0:diagnostics/);
+		assert.equal(
+			isRetryableAssistantError({
+				role: "assistant",
+				stopReason: "error",
+				errorMessage: message.errorMessage,
+			} as any),
+			false,
+			"the terminal transient error must not trigger another automatic Pi retry",
+		);
+
+		const { text } = await harness.diagnostics();
+		assert.match(text, /attempt 1/);
+		assert.match(text, /attempt 2/);
+		assert.match(text, /status 503/);
+		assert.match(text, /retry-after unavailable/i);
+	});
+
+	it("keeps terminal failure messages out of Pi's retry patterns and keeps overflow detectable for compaction", async () => {
+		const terminalCases: Array<{ fetchImpl: typeof fetch }> = [
+			{
+				fetchImpl: (async () =>
+					sseResponse([chunk({ role: "assistant", content: "partial" })], { done: false })) as typeof fetch,
+			},
+			{
+				fetchImpl: (async () =>
+					sseResponse([
+						chunk({ role: "assistant", reasoning_content: "only thinking" }),
+						chunk({}, "stop"),
+					])) as typeof fetch,
+			},
+			{
+				fetchImpl: (async () => sseResponse([chunk({ role: "assistant" }), chunk({}, "stop")])) as typeof fetch,
+			},
+		];
+		for (const testCase of terminalCases) {
+			const { message } = await harness.stream(testCase.fetchImpl);
+			assert.equal(message.stopReason, "error");
+			assert.equal(
+				isRetryableAssistantError({
+					role: "assistant",
+					stopReason: "error",
+					errorMessage: message.errorMessage,
+				} as any),
+				false,
+				message.errorMessage,
+			);
+		}
+		const fetchImpl = (async () =>
+			jsonResponse(400, { error: { message: "prompt is too long: 200000 tokens > 131072 maximum" } })) as typeof fetch;
+		const { message } = await harness.stream(fetchImpl);
+		assert.equal(message.stopReason, "error");
+		assert.equal(
+			isContextOverflow({ role: "assistant", stopReason: "error", errorMessage: message.errorMessage } as any),
+			true,
+			"Pi must still detect overflow to run its bounded compaction",
+		);
+		assert.equal(
+			isRetryableAssistantError({
+				role: "assistant",
+				stopReason: "error",
+				errorMessage: message.errorMessage,
+			} as any),
+			false,
+		);
+	});
+
+	it("shows sanitized recent diagnostics with unavailable metadata never guessed", async () => {
+		const promptSecret = "PROMPT_SECRET_VALUE_XYZ";
+		const apiKeySecret = "tk_api_secret_xyz_123";
+		const headerSecret = "SECRET_HEADER_VALUE_XYZ";
+		const fetchImpl = (async () =>
+			sseResponse([chunk({ role: "assistant", content: "safe answer" }), chunk({}, "stop")], {
+				headers: {
+					"x-request-id": "req_sanitized_777",
+					authorization: `Bearer ${headerSecret}`,
+					"x-api-key": headerSecret,
+					"set-cookie": `session=${headerSecret}`,
+				},
+			})) as typeof fetch;
+
+		let requests = 0;
+		const countingFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+			requests += 1;
+			return fetchImpl(input, init);
+		}) as typeof fetch;
+		const model = getSnapshotModels()[0]!;
+		const stream = harness.provider.stream(
+			model,
+			{ messages: [{ role: "user", content: promptSecret, timestamp: 1 }] },
+			{ apiKey: apiKeySecret, fetch: countingFetch, maxRetries: 0 },
+		) as StreamLike;
+		for await (const _event of stream) {
+			// consume
+		}
+		await stream.result();
+		assert.equal(requests, 1);
+
+		// One more attempt without a request id so the report must say unavailable.
+		const noIdFetch = (async () =>
+			sseResponse([chunk({ role: "assistant", content: "second answer" }), chunk({}, "stop")])) as typeof fetch;
+		await harness.stream(noIdFetch, "second prompt secret prompt");
+
+		const report = await harness.diagnostics();
+		assert.equal(report.level, "info");
+		assert.match(report.text, /req_sanitized_777/);
+		assert.match(report.text, /status 200/);
+		assert.match(report.text, /retry-after unavailable/i);
+		assert.match(report.text, /request-id unavailable/i);
+		assert.match(report.text, /termination done/i);
+		assert.match(report.text, /finish reason stop/i);
+		assert.match(report.text, /stop reason stop/i);
+		assert.match(report.text, /category text/i);
+		for (const secret of [promptSecret, apiKeySecret, headerSecret, "session="]) {
+			assert.ok(!report.text.includes(secret), `text must redact ${secret}`);
+		}
+		for (const privateHeader of ["authorization", "set-cookie", "x-api-key"]) {
+			assert.ok(!report.text.toLowerCase().includes(privateHeader), `text must not show ${privateHeader}`);
+		}
+
+		const jsonReport = await harness.diagnostics("--json");
+		const entries = JSON.parse(jsonReport.text) as Array<Record<string, unknown>>;
+		const withId = entries.find((entry) => entry.requestId === "req_sanitized_777");
+		const withoutId = entries.find((entry) => entry.responseId === "chatcmpl-test" && entry.requestId === null);
+		assert.ok(withId);
+		assert.ok(withoutId, "unknown request id must be stored as null, not guessed");
+		assert.equal(withId.finishReason, "stop");
+		assert.equal(withId.stopReason, "stop");
+		assert.equal(withId.category, "text");
+		assert.equal(withoutId.requestId, null);
+		assert.equal(withoutId.retryAfter, null);
+		for (const secret of [promptSecret, apiKeySecret, headerSecret, "second prompt secret prompt"]) {
+			assert.ok(!jsonReport.text.includes(secret), `json must redact ${secret}`);
+		}
+	});
+});
