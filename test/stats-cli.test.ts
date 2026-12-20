@@ -103,6 +103,90 @@ describe("local stats query parser", () => {
 			assert.equal(parsed.query.agent, undefined);
 		}
 	});
+
+	it("warns for missing explicit filter values instead of dropping the filter", async () => {
+		const missing = [
+			"today --project",
+			"today --session",
+			"today --agent",
+			"today --model",
+			"today --project --json",
+			"today --session --agent explorer",
+			"today --agent --json",
+			"today --model --json",
+			"today --model --project p_keep",
+			"today model --json",
+		];
+		for (const query of missing) {
+			const parsed = parseStatsQuery(query);
+			assert.ok(parsed.warning, `${query} must warn`);
+			assert.equal(parsed.query.projectId, undefined, query);
+			assert.equal(parsed.query.sessionId, undefined, query);
+			assert.equal(parsed.query.model, undefined, query);
+			assert.equal(parsed.query.agent, undefined, query);
+			let reads = 0;
+			const result = await qdiv0StatsResult(query, {
+				readUsage: async () => {
+					reads += 1;
+					return { records: [], counts: counts() };
+				},
+			});
+			assert.equal(result.level, "warning", query);
+			assert.equal(reads, 0, `${query} must not read usage`);
+		}
+	});
+
+	it("consumes reserved words as explicit filter values and warns before reading on invalid filters", async () => {
+		for (const value of ["stats", "report", "usage", "qdiv0", "today"]) {
+			const agent = parseStatsQuery(`today --agent ${value}`);
+			assert.equal(agent.warning, undefined);
+			assert.equal(agent.query.agent, value);
+			const model = parseStatsQuery(`today --model ${value}`);
+			assert.equal(model.warning, undefined);
+			assert.equal(model.query.model, value);
+			for (const flag of ["project", "session"]) {
+				const parsed = parseStatsQuery(`today --${flag} ${value}`);
+				assert.ok(parsed.warning, `${flag} ${value}`);
+				let reads = 0;
+				const result = await qdiv0StatsResult(`today --${flag} ${value}`, {
+					readUsage: async () => {
+						reads += 1;
+						return { records: [], counts: counts() };
+					},
+				});
+				assert.equal(result.level, "warning", `${flag} ${value}`);
+				assert.equal(reads, 0, `${flag} ${value}`);
+			}
+		}
+		const combined = parseStatsQuery("today --model astra 6.3 week compare --json");
+		assert.equal(combined.query.model, "astra 6.3");
+		assert.equal(combined.query.period, "week");
+		assert.equal(combined.query.compare, true);
+		assert.equal(combined.query.json, true);
+		const records = [
+			rec({ agent: "stats", model: astra, tokens: tokens(100, 0, 0) }),
+			rec({ model: paid, tokens: tokens(999, 0, 0) }),
+		];
+		let reads = 0;
+		const filtered = await qdiv0StatsResult(
+			"today --agent stats --model qdiv0 --json",
+			opts(records, {
+				readUsage: async () => {
+					reads += 1;
+					return { records, counts: counts() };
+				},
+			}),
+		);
+		const parsed = JSON.parse(filtered.text) as {
+			filters: Record<string, string>;
+			overall: { requests: { total: number } };
+			models: Array<{ model: string }>;
+		};
+		assert.equal(reads, 1);
+		assert.deepEqual(parsed.filters, { model: "qdiv0", agent: "stats" });
+		assert.equal(parsed.overall.requests.total, 1);
+		assert.deepEqual(parsed.models.map((model) => model.model), [astra]);
+	});
 });
 
 describe("local stats report", () => {

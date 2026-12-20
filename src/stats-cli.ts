@@ -82,6 +82,8 @@ const PERIOD_TOKENS = new Map<string, StatsPeriod>([
 	["ever", "all"],
 	["todo", "all"],
 ]);
+const CONNECTOR_MARKERS = new Set(["for", "using", "with", "from", "of", "de", "del"]);
+const FIELD_LABELS: Record<ValueField, string> = { model: "model", projectId: "project", sessionId: "session", agent: "agent" };
 const COMPARE_WORDS = new Set(["compare", "compared", "comparison", "comparar", "comparado", "comparacion", "vs", "versus"]);
 const FILLER_WORDS = new Set([
 	"how", "many", "much", "muchos", "cuantos", "cuanto", "cual", "cuales", "what", "whats", "which", "when", "where",
@@ -132,7 +134,11 @@ export function parseStatsQuery(input: string): ParsedStatsQuery {
 	const values: Partial<Record<Exclude<ValueField, "model">, string>> = {};
 	const modelParts: string[] = [];
 	const leftoverParts: string[] = [];
-	let pending: ValueField | undefined;
+	let pending: { field: ValueField; connector: boolean } | undefined;
+	const missingValue = (field: ValueField): ParsedStatsQuery => ({
+		query: { period, compare, json },
+		warning: `Invalid ${FIELD_LABELS[field]} filter: missing value.`,
+	});
 	for (const rawToken of tokenize(replacePhrases(input))) {
 		const token = cleanToken(rawToken);
 		if (token.length === 0) continue;
@@ -140,24 +146,34 @@ export function parseStatsQuery(input: string): ParsedStatsQuery {
 		const equals = lower.indexOf("=");
 		const colon = lower.indexOf(":");
 		const separator = equals >= 0 ? equals : colon;
+		let inlineField: ValueField | undefined;
+		let inlineTail = "";
 		if (separator > 0) {
 			const head = lower.slice(0, separator);
-			const tail = token.slice(separator + 1);
-			const inlineField = VALUE_MARKERS.get(head);
-			if (inlineField) {
-				pending = undefined;
-				if (tail.length > 0) {
-					if (inlineField === "model") {
-						modelParts.push(tail);
-						pending = "model";
-					} else {
-						values[inlineField] = tail;
-					}
-				} else {
-					pending = inlineField;
-				}
-				continue;
+			const field = VALUE_MARKERS.get(head);
+			if (field) {
+				inlineField = field;
+				inlineTail = token.slice(separator + 1);
 			}
+		}
+		if (pending && !pending.connector) {
+			if (lower.startsWith("--") || VALUE_MARKERS.has(lower) || inlineField) {
+				return missingValue(pending.field);
+			}
+			if (pending.field === "model") modelParts.push(token);
+			else values[pending.field] = token;
+			pending = undefined;
+			continue;
+		}
+		if (inlineField) {
+			pending = undefined;
+			if (inlineTail.length > 0) {
+				if (inlineField === "model") modelParts.push(inlineTail);
+				else values[inlineField] = inlineTail;
+			} else {
+				pending = { field: inlineField, connector: false };
+			}
+			continue;
 		}
 		if (lower === "--json" || lower === "json") {
 			json = true;
@@ -177,7 +193,7 @@ export function parseStatsQuery(input: string): ParsedStatsQuery {
 		}
 		const marker = VALUE_MARKERS.get(lower);
 		if (marker) {
-			pending = marker;
+			pending = { field: marker, connector: CONNECTOR_MARKERS.has(lower) };
 			continue;
 		}
 		const periodToken = PERIOD_TOKENS.get(lower);
@@ -190,19 +206,17 @@ export function parseStatsQuery(input: string): ParsedStatsQuery {
 			pending = undefined;
 			continue;
 		}
-		if (pending === "model") {
-			modelParts.push(token);
-			continue;
-		}
 		if (pending) {
-			values[pending] = token;
+			if (pending.field === "model") modelParts.push(token);
+			else values[pending.field] = token;
 			pending = undefined;
 			continue;
 		}
 		leftoverParts.push(token);
 	}
+	if (pending) return missingValue(pending.field);
 	const baseQuery: StatsQuery = { period, compare, json };
-	const model = (modelParts.length > 0 ? modelParts : leftoverParts).join(" ").trim();
+	const model = [...modelParts, ...leftoverParts].join(" ").trim();
 	if (model.length > 0 && !MODEL_FILTER.test(model)) {
 		return { query: baseQuery, warning: "Invalid model filter; use a model id or substring, not a path or control characters." };
 	}
