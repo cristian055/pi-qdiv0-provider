@@ -183,6 +183,35 @@ describe("local usage metadata reader", () => {
 		assert.ok(!serialized.includes(originalPath));
 	});
 
+	it("tie-breaks fork duplicates deterministically when session header timestamps are missing or invalid", async () => {
+		const root = tempRoot();
+		const iso = "2026-03-15T10:00:00.000Z";
+		const dup = usageEntry("dup-entry", iso);
+		const tiny = (id: string, total: number) => {
+			const entry = usageEntry(id, iso);
+			entry.message.usage = { input: total, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, totalTokens: total, cost: { total: 0 } };
+			return entry;
+		};
+		writeSession(root, "--a-first--", "first.jsonl", [
+			{ type: "session", version: 3, id: "zzz-session", cwd: "/project/zzz" },
+			dup,
+			tiny("zzz-only", 1),
+		]);
+		writeSession(root, "--z-second--", "second.jsonl", [
+			{ type: "session", version: 3, id: "aaa-session", timestamp: "not-a-timestamp", cwd: "/project/aaa" },
+			dup,
+			tiny("aaa-only", 2),
+		]);
+		const read = await readLocalUsage({ sessionsRoot: root });
+		assert.equal(read.records.length, 3);
+		assert.equal(read.counts.duplicateRecords, 1);
+		const dupRecord = read.records.find((record) => record.tokens.totalTokens === 155)!;
+		const aaaOnly = read.records.find((record) => record.tokens.totalTokens === 2)!;
+		const zzzOnly = read.records.find((record) => record.tokens.totalTokens === 1)!;
+		assert.notEqual(aaaOnly.projectId, zzzOnly.projectId);
+		assert.equal(dupRecord.projectId, aaaOnly.projectId);
+	});
+
 	it("skips symlinks and tolerates missing, unreadable and malformed inputs with safe counts", async () => {
 		const root = tempRoot();
 		const outside = tempRoot();

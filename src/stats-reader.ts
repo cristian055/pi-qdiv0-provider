@@ -376,7 +376,7 @@ function compareRank(a: ScannedSession, b: ScannedSession): number {
 		return Number.isFinite(parsed) ? parsed : Number.POSITIVE_INFINITY;
 	};
 	const delta = time(a) - time(b);
-	if (delta !== 0) return delta;
+	if (delta !== 0 && !Number.isNaN(delta)) return delta;
 	const idA = a.header?.id ?? basename(a.filePath);
 	const idB = b.header?.id ?? basename(b.filePath);
 	return idA.localeCompare(idB) || a.filePath.localeCompare(b.filePath);
