@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { QDIV0_BASE_URL } from "../src/catalog.ts";
@@ -12,6 +12,7 @@ import {
 	fileAutoResetStore,
 	memoryAutoResetStore,
 	parseAutoResetConfig,
+	withAutoResetLock,
 	type AutoResetConfig,
 } from "../src/auto-reset.ts";
 import {
@@ -409,15 +410,27 @@ describe("automatic reset at the 402 settle point", () => {
 		assert.match(sent[0]?.message.content, /no reset was used \(5 left\)/);
 	});
 
-	it("skips the redeem when another Pi session used an automatic reset moments ago", async () => {
+	it("skips the redeem when another Pi session used an automatic reset moments ago and credits are back", async () => {
 		writeFileSync(join(dir, AUTO_RESET_STATE_FILE), JSON.stringify({ lastRedeemAt: new Date(NOW - 10_000).toISOString() }));
-		const gateway = server();
+		const gateway = server({ resets: 5, available: 450 });
 		const { host, failed, sent } = offerHost();
 		registerResetOffer(host, options(gateway.fetchImpl, () => NOW, memoryAutoResetStore(enabled())));
 		const ui = uiCtx();
 		await failed(ui.ctx);
 		assert.equal(gateway.state.posts, 0);
 		assert.match(ui.notifies.at(-1)?.text ?? "", /another Pi session used one 10 s ago/);
+		assert.equal(sent.length, 1);
+	});
+
+	it("still redeems after another session's recent reset when this account's credits did not come back", async () => {
+		writeFileSync(join(dir, AUTO_RESET_STATE_FILE), JSON.stringify({ lastRedeemAt: new Date(NOW - 10_000).toISOString() }));
+		const gateway = server({ available: 0 });
+		const { host, failed, sent } = offerHost();
+		registerResetOffer(host, options(gateway.fetchImpl, () => NOW, memoryAutoResetStore(enabled())));
+		const ui = uiCtx({ hasUI: false });
+		await failed(ui.ctx);
+		assert.equal(gateway.state.posts, 1);
+		assert.doesNotMatch(ui.notifies.at(-1)?.text ?? "", /already restored/);
 		assert.equal(sent.length, 1);
 	});
 
@@ -472,6 +485,18 @@ describe("automatic reset at the 402 settle point", () => {
 		assert.equal(sent.length, 0, "still no resume");
 	});
 
+	it("does not invite a manual redeem right after an ambiguous automatic redeem", async () => {
+		const gateway = server({ postStatus: 500 });
+		const { host, failed, sent } = offerHost();
+		registerResetOffer(host, options(gateway.fetchImpl, () => NOW, memoryAutoResetStore(enabled())));
+		const ui = uiCtx({ selects: [USE_RESET_OPTION] });
+		await failed(ui.ctx);
+		assert.equal(gateway.state.posts, 1);
+		assert.equal(ui.selects.length, 0, "no modal while the outcome is unknown");
+		assert.equal(sent.length, 0);
+		assert.match(ui.notifies.at(-1)?.text ?? "", /Automatic reset did not complete/);
+	});
+
 	it("waits for a lock held by another Pi process and spends nothing when it stays held", async () => {
 		writeFileSync(join(dir, "qdiv0-auto-reset.lock"), "12345\n");
 		const gateway = server();
@@ -487,6 +512,47 @@ describe("automatic reset at the 402 settle point", () => {
 		assert.equal(sent.length, 0);
 		assert.match(ui.notifies.at(-1)?.text ?? "", /Another Pi session is applying an automatic reset right now\./);
 		assert.ok(existsSync(join(dir, "qdiv0-auto-reset.lock")), "another process's lock is never removed while fresh");
+	});
+
+	it("gives up after the wait instead of spinning when a stale lock cannot be removed", async () => {
+		const lock = join(dir, "qdiv0-auto-reset.lock");
+		mkdirSync(lock);
+		const old = new Date(Date.now() - 5 * 60_000);
+		utimesSync(lock, old, old);
+		const started = Date.now();
+		const result = await withAutoResetLock(lock, async () => "ran", { waitMs: 60, pollMs: 5 });
+		assert.deepEqual(result, { acquired: false });
+		assert.ok(Date.now() - started < 2_000);
+	});
+
+	it("keeps a held lock fresh so a slow redeem is never taken over by another process", async () => {
+		const lock = join(dir, "qdiv0-auto-reset.lock");
+		let releaseFirst: () => void = () => {};
+		const firstHolds = new Promise<void>((resolve) => {
+			releaseFirst = resolve;
+		});
+		const order: string[] = [];
+		const first = withAutoResetLock(
+			lock,
+			async () => {
+				order.push("first-start");
+				await firstHolds;
+				order.push("first-end");
+			},
+			{ waitMs: 5_000, pollMs: 5, staleMs: 80 },
+		);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		const second = withAutoResetLock(
+			lock,
+			async () => {
+				order.push("second");
+			},
+			{ waitMs: 5_000, pollMs: 5, staleMs: 80 },
+		);
+		await new Promise((resolve) => setTimeout(resolve, 300));
+		releaseFirst();
+		await Promise.all([first, second]);
+		assert.deepEqual(order, ["first-start", "first-end", "second"]);
 	});
 
 	it("takes over a lock left behind by a crashed process", async () => {

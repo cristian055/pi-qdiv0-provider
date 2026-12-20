@@ -12,12 +12,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `/qdiv0:auto-reset`: with no arguments a menu shows the state, the reserve and the banked reset count, and turns automatic resets on, changes the reserve or turns them off in one step. Typed forms `on <resets to keep>`, `off` and `keep <resets to keep>` work without a UI. The out-of-credits modal gains a third option, `Always reset automatically`.
 - Turning automatic resets on always asks how many resets to keep in reserve and shows the current count; `Keep 0 — use as many as needed` is a first-class choice and the plugin sets no reserve of its own.
 - Every automatic-reset notification states the resets used and left. When the reserve, a zero-spent period, a request larger than a full allowance or a safety guard stops it, the notification says why and the existing modal or hint is shown instead.
-- Loop guards that never ration legitimate use: a 120-second cooldown after an automatic resume and at most 10 automatic resets per hour per session (`cooldownSeconds`, `maxPerHour`). A lock file next to `qdiv0.json` lets only one Pi process redeem at a time; the redeem is skipped (and the task still resumes) when a fresh read shows the credits already rose or another session reset moments ago.
+- Loop guards that never ration legitimate use: a 120-second cooldown after an automatic resume and at most 10 automatic resets per hour per session (`cooldownSeconds`, `maxPerHour`). A lock file next to `qdiv0.json`, refreshed while held, lets only one Pi process redeem at a time; the redeem is skipped (and the task still resumes) when a fresh read shows the credits already rose, or another session reset moments ago and at least half of the allowance is back. After a redeem with an unknown outcome, no manual reset is offered for two minutes.
 - `src/auto-reset.ts` (setting, policy, lock), `src/auto-reset-command.ts` (menu, reserve question, command) and `test/auto-reset.test.ts`, which uses mocked gateway responses only.
 
 ### Changed
 
-- The redeem path accepts an `auto` source that skips the confirmation dialog only when the caller passes the enabled `autoReset` consent; commands, the agent tool and the modal keep their confirmations. No agent tool can turn automatic resets on.
+- The redeem path accepts an `auto` source that skips the confirmation dialog only when the caller passes the enabled `autoReset` consent; commands, the agent tool and the modal keep their confirmations. No qdiv0 agent tool can turn automatic resets on.
 - Saving the model filter now keeps the other keys of `qdiv0.json` (such as `autoReset`) instead of rewriting the file with only the filter lists, through the shared `src/qdiv0-config-file.ts`.
 - `docs/credits-and-account.md` documents the consent rule, automatic resets, their guards and the setting; README and `docs/models.md` mention the setting and the command.
 - `package.json` and `package-lock.json` are bumped to 0.27.0.

@@ -1,4 +1,14 @@
-import { closeSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import {
+	closeSync,
+	mkdirSync,
+	openSync,
+	readFileSync,
+	statSync,
+	unlinkSync,
+	utimesSync,
+	writeFileSync,
+	writeSync,
+} from "node:fs";
 import { join } from "node:path";
 import type { ConfirmContext } from "./confirm.ts";
 import type { Qdiv0KeyContext } from "./http.ts";
@@ -136,6 +146,8 @@ export interface AutoResetRunResult {
 	level: "info" | "warning" | "error";
 	/** Set only when the interrupted task should continue. */
 	resumeMessage?: string;
+	/** The redeem outcome is unknown: a reset may have been used, so nothing else may offer one now. */
+	ambiguous?: boolean;
 }
 
 function activeTotal(summary: SubscriptionsSummary | undefined, nowMs: number): number | undefined {
@@ -177,12 +189,38 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
  * a minute is treated as left behind by a crashed process. When the directory cannot
  * hold a lock file the work runs with the in-process guard only.
  */
-async function withLockFile<T>(
+/** True when the lock vanished or was stale and is now removed, so acquiring can be retried at once. */
+function removeIfStale(path: string, staleMs: number): boolean {
+	let modifiedMs: number;
+	try {
+		modifiedMs = statSync(path).mtimeMs;
+	} catch (error) {
+		return (error as { code?: unknown }).code === "ENOENT";
+	}
+	if (Date.now() - modifiedMs <= staleMs) return false;
+	try {
+		unlinkSync(path);
+		return true;
+	} catch (error) {
+		return (error as { code?: unknown }).code === "ENOENT";
+	}
+}
+
+export interface AutoResetLockOptions {
+	waitMs?: number;
+	pollMs?: number;
+	/** A lock whose file was not touched for this long is treated as left behind. */
+	staleMs?: number;
+}
+
+export async function withAutoResetLock<T>(
 	path: string,
 	run: () => Promise<T>,
-	waitMs: number,
-	pollMs: number,
+	lockOptions: AutoResetLockOptions = {},
 ): Promise<{ acquired: true; value: T } | { acquired: false }> {
+	const waitMs = lockOptions.waitMs ?? LOCK_WAIT_MS;
+	const pollMs = lockOptions.pollMs ?? LOCK_POLL_MS;
+	const staleMs = lockOptions.staleMs ?? LOCK_STALE_MS;
 	const started = Date.now();
 	let held = false;
 	for (;;) {
@@ -198,21 +236,28 @@ async function withLockFile<T>(
 			break;
 		} catch (error) {
 			if ((error as { code?: unknown }).code !== "EEXIST") break;
-			try {
-				if (Date.now() - statSync(path).mtimeMs > LOCK_STALE_MS) {
-					unlinkSync(path);
-					continue;
-				}
-			} catch {
-				continue;
-			}
+			if (removeIfStale(path, staleMs)) continue;
+			// A live lock, or one that cannot be removed: wait within the budget, never spin.
 			if (Date.now() - started >= waitMs) return { acquired: false };
 			await sleep(pollMs);
 		}
 	}
+	// The holder keeps the lock file fresh so a slow redeem is never mistaken for a crash.
+	const heartbeat = held
+		? setInterval(() => {
+				try {
+					const now = new Date();
+					utimesSync(path, now, now);
+				} catch {
+					// The next beat retries.
+				}
+			}, Math.max(5, Math.floor(staleMs / 4)))
+		: undefined;
+	heartbeat?.unref?.();
 	try {
 		return { acquired: true, value: await run() };
 	} finally {
+		if (heartbeat) clearInterval(heartbeat);
 		if (held) {
 			try {
 				unlinkSync(path);
@@ -230,6 +275,17 @@ function serialized<T>(run: () => Promise<T>): Promise<T> {
 	const next = inProcessQueue.then(run, run);
 	inProcessQueue = next.catch(() => undefined);
 	return next;
+}
+
+/**
+ * Evidence that a reset was just applied to this account: a reset restores the whole
+ * allowance, so at least half of it is available again. Another session's note alone
+ * (it may be a different account, or an ambiguous redeem that did not apply) is not enough.
+ */
+function creditsAreBack(fresh: SubscriptionsSummary): boolean {
+	if (fresh.available === undefined) return false;
+	if (fresh.allowance === undefined) return fresh.available > 0;
+	return fresh.available * 2 >= fresh.allowance;
 }
 
 function guard(input: AutoResetRunInput, lastRedeemAt: number | undefined) {
@@ -254,7 +310,13 @@ function guard(input: AutoResetRunInput, lastRedeemAt: number | undefined) {
 				text: `Automatic reset: no reset used · ${left} (reserve ${config.keepResets}). Credits were already restored (another Pi session used a reset or a new period started). Continuing the interrupted task.`,
 			};
 		}
-		if (lastRedeemAt !== undefined && cooldownMs > 0 && nowMs - lastRedeemAt >= 0 && nowMs - lastRedeemAt < cooldownMs) {
+		if (
+			lastRedeemAt !== undefined &&
+			cooldownMs > 0 &&
+			nowMs - lastRedeemAt >= 0 &&
+			nowMs - lastRedeemAt < cooldownMs &&
+			creditsAreBack(fresh)
+		) {
 			return {
 				action: "skip",
 				text: `Automatic reset: no reset used · ${left} (reserve ${config.keepResets}). Credits were already restored: another Pi session used one ${seconds(nowMs - lastRedeemAt)} s ago. Continuing the interrupted task.`,
@@ -302,7 +364,7 @@ export async function runAutoReset(input: AutoResetRunInput): Promise<AutoResetR
 
 	const dir = (input.dir ?? qdiv0AgentDir)();
 	const locked = await serialized(() =>
-		withLockFile(
+		withAutoResetLock(
 			join(dir, AUTO_RESET_LOCK_FILE),
 			async () => {
 				const result = await qdiv0UseResetResult("", input.ctx, {
@@ -317,8 +379,7 @@ export async function runAutoReset(input: AutoResetRunInput): Promise<AutoResetR
 				}
 				return result;
 			},
-			input.lockWaitMs ?? LOCK_WAIT_MS,
-			input.lockPollMs ?? LOCK_POLL_MS,
+			{ waitMs: input.lockWaitMs, pollMs: input.lockPollMs },
 		),
 	);
 	if (!locked.acquired) {
@@ -368,5 +429,6 @@ export async function runAutoReset(input: AutoResetRunInput): Promise<AutoResetR
 		outcome: "failed",
 		text: `Automatic reset did not complete · ${left}. ${result.text}`,
 		level: result.outcome === "ambiguous" ? "warning" : "error",
+		ambiguous: result.outcome === "ambiguous",
 	};
 }

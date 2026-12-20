@@ -249,8 +249,16 @@ export function registerResetOffer(pi: ResetOfferHost, options: ResetOfferOption
 		return typeof ctx.ui?.notify === "function" ? ctx.ui.notify.bind(ctx.ui) : () => {};
 	}
 
-	/** Runs the automatic reset; true when the interrupted task was resumed. */
-	async function autoReset(ctx: ResetOfferContext, errorText: string, config: AutoResetConfig): Promise<boolean> {
+	/**
+	 * Runs the automatic reset. "resumed": the task continues; "fallback": nothing was
+	 * spent, so the modal or hint may follow; "stop": the redeem outcome is unknown, so no
+	 * manual reset is offered right away.
+	 */
+	async function autoReset(
+		ctx: ResetOfferContext,
+		errorText: string,
+		config: AutoResetConfig,
+	): Promise<"resumed" | "fallback" | "stop"> {
 		const notify = notifier(ctx);
 		try {
 			const snapshot = await cachedResetLookup(state, errorText, options);
@@ -266,15 +274,19 @@ export function registerResetOffer(pi: ResetOfferHost, options: ResetOfferOption
 				lockPollMs: options.autoReset?.lockPollMs,
 			});
 			notify(result.text, result.level);
-			if (!result.resumeMessage) return false;
+			if (result.ambiguous) {
+				suppressUntil = now() + RESET_SUPPRESSION_MS;
+				return "stop";
+			}
+			if (!result.resumeMessage) return "fallback";
 			pi.sendMessage?.(
 				{ customType: RESET_MESSAGE_TYPE, content: result.resumeMessage, display: true },
 				{ triggerTurn: true },
 			);
-			return true;
+			return "resumed";
 		} catch {
 			notify("Could not run the automatic qdiv0 reset.", "warning");
-			return false;
+			return "fallback";
 		}
 	}
 
@@ -295,7 +307,7 @@ export function registerResetOffer(pi: ResetOfferHost, options: ResetOfferOption
 			prompting = true;
 			try {
 				// With automatic resets on, a blocked or failed attempt falls back to the modal or hint below.
-				if (await autoReset(ctx, errorText, auto)) return;
+				if ((await autoReset(ctx, errorText, auto)) !== "fallback") return;
 			} finally {
 				prompting = false;
 			}

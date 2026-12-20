@@ -49,7 +49,7 @@ The redeem endpoint is not in qdiv0's public API reference and could change with
 
 Agents must never call `qdiv0_use_reset` unless the user explicitly asks to redeem a reset, and must set `confirmed: true` only after the user agreed in chat. Pi still shows its own confirmation dialog.
 
-Consent: every reset is redeemed only after an explicit confirmation by you, with one exception you choose yourself. When you turn on [automatic resets](#automatic-resets), that saved setting is your standing consent, and the plugin redeems one reset at a time without a dialog when a qdiv0 request runs out of AI credits, within the reserve you chose. No agent tool can turn automatic resets on or change the reserve; only `/qdiv0:auto-reset`, the `Always reset automatically` option of the out-of-credits modal, or editing `qdiv0.json` yourself can.
+Consent: every reset is redeemed only after an explicit confirmation by you, with one exception you choose yourself. When you turn on [automatic resets](#automatic-resets), that saved setting is your standing consent, and the plugin redeems one reset at a time without a dialog when a qdiv0 request runs out of AI credits, within the reserve you chose. No qdiv0 agent tool can turn automatic resets on or change the reserve; `/qdiv0:auto-reset`, the `Always reset automatically` option of the out-of-credits modal and the `autoReset` key of `qdiv0.json` are the ways to set it. The setting is a plain file in Pi's agent directory, so anything allowed to edit files there (you, or a general file or shell tool you let an agent use) can change it like any other setting; the safety guards below still apply.
 
 ## When credits run out
 
@@ -109,9 +109,9 @@ It does not redeem, says why and keeps today's behavior (the modal with an inter
 - no banked reset is left;
 - a safety guard fires (see below), or another Pi session holds the reset lock for more than 15 seconds.
 
-It does not redeem but still continues the task when credits are already back: the available credits rose since the failure (another Pi session redeemed, or a new period started), or another Pi session on this machine used an automatic reset within the cooldown. The notification says `no reset used` with the count left.
+It does not redeem but still continues the task when credits are already back: the available credits rose since the failure (another Pi session redeemed, or a new period started), or another Pi session on this machine used an automatic reset within the cooldown and at least half of the allowance is available again. The notification says `no reset used` with the count left.
 
-A redeem whose outcome is unknown (timeout or server error) is never retried and never resumes; the notification says `Automatic reset did not complete` with the details of the manual redeem.
+A redeem whose outcome is unknown (timeout or server error) is never retried and never resumes; the notification says `Automatic reset did not complete` with the details of the manual redeem, and no manual reset is offered for the next two minutes so a reset that did apply is not spent twice.
 
 ### Safety guards
 
@@ -119,7 +119,7 @@ The guards exist only to stop a loop caused by a bug, never to ration resets; on
 
 - **Cooldown** (`cooldownSeconds`, default `120`): another out-of-credits error within this time after an automatic resume is treated as a possible loop. Nothing is spent automatically and the modal or hint is shown instead.
 - **Hourly cap** (`maxPerHour`, default `10`): at most this many automatic resets per Pi session in one hour.
-- **One at a time:** a lock file next to `qdiv0.json` (`qdiv0-auto-reset.lock`, taken over after a minute if a crashed process left it) lets only one Pi process redeem at a time; the others then see the restored credits and continue without redeeming. `qdiv0-auto-reset-state.json` records the time of the last automatic reset for the other sessions.
+- **One at a time:** a lock file next to `qdiv0.json` (`qdiv0-auto-reset.lock`) lets only one Pi process redeem at a time. The holder refreshes it while it works, and a lock not refreshed for a minute is treated as left behind by a crashed process; the others then see the restored credits and continue without redeeming. `qdiv0-auto-reset-state.json` records the time of the last automatic reset for the other sessions.
 
 ### The setting
 
