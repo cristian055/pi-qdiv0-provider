@@ -553,14 +553,14 @@ export function registerResetOffer(pi: ResetOfferHost, options: ResetOfferOption
 				return;
 			}
 			const baseline = fresh ?? shortage.snapshot;
-			// Without a balance read (no personal uk_ key) there is nothing to watch; with
-			// nothing spent this period a reset cannot help and nothing can come back.
-			if (!baseline || creditsConsumed(baseline) === 0) return;
+			// Without a balance read (no personal uk_ key) there is nothing to redeem or watch.
+			if (!baseline) return;
 			shortage.snapshot ??= baseline;
 
 			const auto = autoStore.read().config;
 			if (auto.enabled) {
-				// A blocked or failed automatic reset falls back to the modal or hint, and the wait.
+				// A blocked or failed automatic reset says why, then falls back to the modal or
+				// hint and the wait.
 				const outcome = await autoReset(ctx, errorText, shortage, auto);
 				if (outcome === "resumed") return;
 				if (outcome === "wait") {
@@ -568,6 +568,8 @@ export function registerResetOffer(pi: ResetOfferHost, options: ResetOfferOption
 					return;
 				}
 			}
+			// With nothing spent this period a reset cannot help and nothing can come back.
+			if (creditsConsumed(baseline) === 0) return;
 
 			const modal = new AbortController();
 			let modalOpen = false;

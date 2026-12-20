@@ -461,6 +461,38 @@ describe("automatic reset at the 402 settle point", () => {
 		assert.ok(!existsSync(join(dir, RESET_LOCK_FILE)), "the lock is released");
 	});
 
+	it("an automatic reset in one session releases waiting sessions that have automatic resets off", async () => {
+		const gateway = server();
+		const manual = [0, 1].map(() => {
+			const { host, failed, sent } = offerHost();
+			registerResetOffer(host, options(gateway.fetchImpl, () => NOW, memoryAutoResetStore()));
+			return { failed, sent };
+		});
+		await manual[0]!.failed(uiCtx({ selects: [NOT_NOW_OPTION] }).ctx);
+		await manual[1]!.failed(uiCtx({ hasUI: false }).ctx);
+		assert.equal(gateway.state.posts, 0);
+
+		const automatic = offerHost();
+		registerResetOffer(automatic.host, options(gateway.fetchImpl, () => NOW, memoryAutoResetStore(enabled())));
+		await automatic.failed(uiCtx({ hasUI: false }).ctx);
+		assert.equal(gateway.state.posts, 1);
+		assert.equal(automatic.sent.length, 1);
+		const keepAlive = setInterval(() => {}, 1_000);
+		try {
+			const started = Date.now();
+			while (manual.some((session) => session.sent.length === 0) && Date.now() - started < 3_000) {
+				await new Promise((resolve) => setTimeout(resolve, 5));
+			}
+		} finally {
+			clearInterval(keepAlive);
+		}
+		for (const session of manual) {
+			assert.equal(session.sent.length, 1, "every waiting session resumes on its own");
+			assert.equal(session.sent[0]?.message.content, RESTORED_RESUME_MESSAGE);
+		}
+		assert.equal(gateway.state.posts, 1, "still one reset");
+	});
+
 	it("does not spend a reset when nothing was spent or the request needs more than a full allowance", async () => {
 		const zero = server({ available: 500 });
 		const first = offerHost();
