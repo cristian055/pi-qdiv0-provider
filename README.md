@@ -4,20 +4,40 @@
 
 > Inspired by and built upon the work of [pi-nan-provider](https://github.com/gtrabanco/pi-nan-provider) by gtrabanco, who deserves the credit for this implementation.
 
-Pi package that connects Pi to QDivZero: QDivZero chat models in Pi's model picker, exact document reading without local scripts, web search with a quality guard, and GPU deployments, GPUs and AI credits from inside Pi.
+pi-qdiv0-provider is the Pi package that connects Pi to QDivZero. It brings QDivZero chat models into Pi's model picker, together with exact document reading, grounded web search, media generation (image, video, speech and transcription), spend and credit control, banked and automatic resets, and GPU deployments.
 
 ## What you get
 
-- **QDivZero models inside Pi**, loaded from your account's live catalog: the free `unlimited:` models and the paid `subscription:` models your plan includes. A saved copy keeps them listed offline.
-- **Exact document reading without local scripts.** Read PDF, DOCX, PPTX, XLSX and CSV files through QDivZero. You ask your question; the answer quotes the values in the file instead of summarizing it.
-- **Web search you can trust.** Raw results with URLs when you have a personal key, a free QDivZero model as fallback, and an explicit warning when results come from a weak provider.
+### Chat models in Pi
+
+- **QDivZero models inside Pi**, loaded from your account's live catalog: the free `unlimited:` models and the paid `subscription:` models your plan includes. A saved copy keeps them listed offline. See [docs/models.md](docs/models.md).
 - **Only the models you want.** Hide or show model ids and patterns per user with `/qdiv0:model-filter` or the `qdiv0.json` file.
-- **Keep working when AI credits run out.** Turn on automatic resets once and Pi uses a banked reset and continues the interrupted task without asking each time, while keeping the reserve you choose.
 - **A prompt cache that stays warm and is shared.** Pi keeps the qdiv0 prompt cache warm during idle breaks, sessions with the same configuration in different working directories share the cached head (the working directory moves to the first user message), and oversized new tool results are capped before they enter the transcript (`QDIV0_TOOL_RESULT_MAX_BYTES`). See [docs/prompt-cache.md](docs/prompt-cache.md).
-- **Deployments, GPUs, keys and credits from Pi.** Commands and agent tools list GPUs and serving endpoints, create, start, stop, update, scale or delete GPU deployments, poll their state, and read your usage, API keys and AI credits.
-- **Chat failure recovery and diagnostics.** Truncated or silently ended streams, context-length overflow, and reasoning-only or empty responses become clear actionable errors instead of hangs or deceptive empty successes. A bounded pre-stream retry honors `Retry-After` for transient gateway statuses without retrying streamed content, and `/qdiv0:diagnostics` shows sanitized metadata for recent attempts.
+
+### Documents and web search
+
+- **Exact document reading without local scripts.** Read PDF, DOCX, PPTX, XLSX and CSV files through QDivZero. You ask your question; the answer quotes the values in the file instead of summarizing it. See [docs/documents.md](docs/documents.md).
+- **Web search you can trust.** Raw results with URLs when you have a personal key, a free QDivZero model as fallback, and an explicit warning when results come from a weak provider. See [docs/web-search.md](docs/web-search.md).
+
+### Create media
+
+- **Images, video, speech and transcription** through QDivZero: generate and edit images, create video with image or video references and optional audio mixing, turn text into speech, and transcribe audio files. See [docs/media.md](docs/media.md) and [docs/video.md](docs/video.md).
+- Media models are not chat models, so Pi does not list them in the model picker; use the plugin's own commands and agent tools instead.
+
+### Spend, credits and resets
+
 - **Spend under control and measured per task.** `/qdiv0:spend` (tool `qdiv0_spend`) shows the local spend breakdown per turn/task and the session total from actual gateway usage and official prices, marking unknown amounts. An optional AI-credit soft budget (`QDIV0_SOFT_BUDGET` or `/qdiv0:budget`) asks before a billable action that would exceed it while never blocking free `unlimited:` models. See [docs/spend-control.md](docs/spend-control.md).
 - **Local usage history.** `/qdiv0:stats` (tool `qdiv0_stats`) aggregates local qdiv0 usage across Pi sessions: default today, week (last seven local days), month, all history, per-model tokens and cache hit rate, estimated AI credits and cache savings with rate reliability, previous-period comparison, model substring and opaque project/session or agent filters. It never exposes paths or transcripts and labels missing rates unknown, not zero. See [docs/local-stats.md](docs/local-stats.md).
+- **Credits, resets and accounts.** Keep working when AI credits run out: turn on automatic resets once and Pi uses a banked reset and continues the interrupted task without asking each time, while keeping the reserve you choose. `/qdiv0:balance` shows your balance and banked resets, `/login qdiv0` stores your keys, and `/qdiv0:me` and `/qdiv0:accounts` show your identity and accounts. See [docs/credits-and-account.md](docs/credits-and-account.md).
+
+### Deployments and GPUs
+
+- **Deployments, GPUs, keys and credits from Pi.** Commands and agent tools list GPUs and serving endpoints, create, start, stop, update, scale or delete GPU deployments, poll their state, and read your usage, API keys and AI credits. See [docs/deployments.md](docs/deployments.md) and [docs/credits-and-account.md](docs/credits-and-account.md).
+
+### Reliability and tool surface
+
+- **Chat failure recovery and diagnostics.** Truncated or silently ended streams, context-length overflow, and reasoning-only or empty responses become clear actionable errors instead of hangs or deceptive empty successes. A bounded pre-stream retry honors `Retry-After` for transient gateway statuses without retrying streamed content, and `/qdiv0:diagnostics` shows sanitized metadata for recent attempts. See [docs/failure-recovery.md](docs/failure-recovery.md).
+- **Only two tools visible by default.** `qdiv0_read_document` and `qdiv0_web_search` are shown by default; the remaining tools are discovered on demand with Pi's `tool_search`, while every `/qdiv0:*` command still works. See [docs/tool-exposure.md](docs/tool-exposure.md).
 
 ## Quick start
 
