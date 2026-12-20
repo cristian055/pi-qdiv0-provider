@@ -11,6 +11,7 @@ import {
 	type Qdiv0KeyContext,
 } from "./http.ts";
 import type { StoredCredentialReader } from "./provider.ts";
+import { getActiveSpendTracker, type SpendTracker } from "./spend.ts";
 
 const MAX_REPLICAS = 20;
 const USAGE = `Usage: /qdiv0:scale <deployment-id> <replicas>  (replicas: integer 0-${MAX_REPLICAS})`;
@@ -23,6 +24,8 @@ export interface ScaleOptions {
 	/** "command" is typed by a human; "tool" needs confirmed === true. Defaults to "command". */
 	source?: "command" | "tool";
 	confirmed?: boolean;
+	/** Shared spend tracker; defaults to the extension's active tracker. */
+	spend?: SpendTracker;
 }
 
 export type ScaleContext = Qdiv0KeyContext & ConfirmContext;
@@ -98,6 +101,11 @@ export async function qdiv0ScaleResult(
 		});
 		if (!decision.ok) return { text: decision.text, level: decision.level };
 
+		(options.spend ?? getActiveSpendTracker()).recordDeploymentAction({
+			kind: "qdiv0_scale",
+			model: `deployment ${id}`,
+			...(total ? { priceInfo: total } : hourly ? { priceInfo: hourly } : {}),
+		});
 		await qdiv0Request({
 			...common,
 			method: "POST",

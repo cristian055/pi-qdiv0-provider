@@ -4,6 +4,25 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.25.0] - 2026-12-20
+
+### Added
+
+- `/qdiv0:spend [--json]` and the `qdiv0_spend` tool show a local, in-memory spend view per turn/task and as a session total. The breakdown separates chat, auxiliary calls (`qdiv0_read_document`, `qdiv0_web_search`), media and deployments, and reports input, cached-input, output and reasoning tokens plus AI-credit and EUR totals separately. Costs come only from gateway-reported usage and official token prices (live credit catalog or bundled snapshot); free `unlimited:` models cost 0 and missing prices or unmeasured actions are marked `unpriced` instead of inventing an amount. Duplicate retries with the same request/response id are counted once, and failed or cancelled requests that report usage are counted once. No key, file or network request is needed, and no secret is stored.
+- `/qdiv0:budget [<ai credits>|off]`, the `qdiv0_budget` tool and the `QDIV0_SOFT_BUDGET` environment variable configure an AI-credit soft budget for the session. Paid chat requests estimate cost from the request payload and official token prices in the provider payload hook before `fetch`; paid document/web-search model calls, billable subscription media actions and over-budget chat ask for confirmation with the known spend and estimate or an explicit unknown-cost note. Declining sends no paid request and leaves spend counters unchanged; free `unlimited:` usage is never blocked. Deployments keep their confirmation and show the known hourly price or price cap; euro-balance actions are not gated by the AI-credit budget and their spend rows stay unpriced rather than guessed.
+- `docs/spend-control.md` documents the spend report, soft budget, confirmation paths and known pricing limitations; README, media, video, deployments, documents, web-search and credits docs describe spend tracking and budget behavior.
+
+### Changed
+
+- Tool exposure covers the two new spend-control tools too: `qdiv0_spend` and `qdiv0_budget` register as deferred like the other infrequent qdiv0 tools while `qdiv0_read_document` and `qdiv0_web_search` stay direct. The plugin now exposes 31 qdiv0 tools in total (2 direct, 29 deferred) with the same `tool_search` activation and direct fallback introduced in 0.24.0.
+- Document and web-search usage records can carry a response id (`requestId`) so retries are not double counted in the spend view.
+- `package.json` and `package-lock.json` are bumped to 0.25.0.
+
+### Fixed
+
+- `qdiv0_budget` tool changes now require `confirmed: true` and Pi's interactive confirmation dialog, so a model cannot silently enlarge or disable the soft budget; conflicting `limit` and `off: true` input is rejected without changing state, while the human-typed `/qdiv0:budget` command stays direct.
+- Soft-budget gating now treats prior unpriced AI-credit usage conservatively: after an unknown-cost AI-credit action, later billable actions ask for confirmation again instead of relying only on the known priced total.
+
 ## [0.24.0] - 2026-12-20
 
 ### Added

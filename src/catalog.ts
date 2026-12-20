@@ -186,6 +186,13 @@ export async function fetchModels(options: FetchOptions): Promise<Qdiv0ModelEntr
 	return payload.data as Qdiv0ModelEntry[];
 }
 
+let liveCreditPrices: ReadonlyMap<string, Qdiv0CreditEntry> | undefined;
+
+/** Official live credit prices from the last successful catalog fetch, when available. */
+export function liveCreditPrice(modelId: string): Qdiv0CreditEntry | undefined {
+	return liveCreditPrices?.get(modelId);
+}
+
 export async function fetchCredits(options: FetchOptions): Promise<Map<string, Qdiv0CreditEntry>> {
 	const fetchFn = options.fetch ?? globalThis.fetch;
 	const baseUrl = (options.baseUrl ?? QDIV0_BASE_URL).replace(/\/+$/, "");
@@ -232,6 +239,7 @@ export async function loadCatalog(options: LoadCatalogOptions): Promise<CatalogR
 	let liveCredits: Map<string, Qdiv0CreditEntry> | undefined;
 	try {
 		liveCredits = await fetchCredits(options);
+		liveCreditPrices = liveCredits;
 	} catch {
 		liveCredits = undefined;
 	}

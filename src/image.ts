@@ -12,6 +12,7 @@ import {
 } from "./http.ts";
 import { mediaBillingHint } from "./media-catalog.ts";
 import { readQdiv0StoredCredential, type StoredCredentialReader } from "./provider.ts";
+import { checkAndConfirmSpend, getActiveSpendTracker, type SpendTracker } from "./spend.ts";
 import type { Qdiv0ToolResult } from "./tools.ts";
 
 const IMAGES_PATH = "/images/generations";
@@ -47,10 +48,21 @@ export interface Qdiv0ImageOptions {
 	/** Base directory for relative output paths; defaults to ctx.cwd, then process.cwd(). */
 	cwd?: string;
 	fsOps?: Partial<Qdiv0ImageFsOps>;
+	/** Shared spend tracker; defaults to the extension's active tracker. */
+	spend?: SpendTracker;
 }
 
 export interface Qdiv0ImageContext extends Qdiv0KeyContext {
 	cwd?: string;
+	hasUI?: boolean;
+	ui?: {
+		notify?(message: string, type?: "info" | "warning" | "error"): void;
+		confirm?(
+			title: string,
+			message: string,
+			opts?: { signal?: AbortSignal; timeout?: number },
+		): Promise<boolean>;
+	};
 }
 
 export interface Qdiv0ImageCommandContext extends Qdiv0ImageContext {
@@ -400,6 +412,19 @@ async function runImage(
 	);
 	if (!apiKey) return warn(MISSING_KEY_MESSAGE);
 	const accountId = options.accountId?.();
+	const tracker = options.spend ?? getActiveSpendTracker();
+	if (!prepared.model.startsWith("unlimited:") && !prepared.model.startsWith("public:")) {
+		const gate = await checkAndConfirmSpend(ctx as never, tracker, {
+			title: "qdiv0 soft budget",
+			intent: `Generate image(s) with ${prepared.model}. Known cost is not reported before the request.`,
+			model: prepared.model,
+			unpriced: true,
+			source: "command",
+			signal,
+		});
+		if (!gate.ok) return warn(gate.text);
+	}
+	tracker.recordMediaAttempt({ kind: "qdiv0_image", model: prepared.model });
 
 	let payload: unknown;
 	try {

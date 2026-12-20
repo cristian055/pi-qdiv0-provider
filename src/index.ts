@@ -26,6 +26,16 @@ import { registerServingCommands, registerServingTools } from "./serving.ts";
 import { registerWaitCommands, registerWaitTools } from "./wait.ts";
 import { registerVideoCommands, registerVideoTools } from "./video.ts";
 import { registerWebSearchTools } from "./web-search.ts";
+import {
+	QDIV0_SOFT_BUDGET_ENV,
+	createChatSpendGate,
+	createSpendTracker,
+	parseSoftBudget,
+	registerSpendCommands,
+	registerSpendHooks,
+	registerSpendTools,
+	setActiveSpendTracker,
+} from "./spend.ts";
 import { createToolSurface, type Qdiv0ToolInfo } from "./tool-exposure.ts";
 import { registerDeploymentsTools, type Qdiv0ToolDefinition } from "./tools.ts";
 import {
@@ -70,6 +80,12 @@ export default async function qdiv0ProviderExtension(
 	const accountId = () => qdiv0ActiveAccount.get();
 	// Resolves the agent directory the model filter file lives in before any model list is built.
 	await initModelFilterAgentDir();
+	const spendTracker = createSpendTracker({
+		budgetAiCredits: parseSoftBudget(process.env[QDIV0_SOFT_BUDGET_ENV]),
+	});
+	setActiveSpendTracker(spendTracker);
+	const spendContextHolder: { current?: any } = {};
+	registerSpendHooks(pi, spendTracker, { contextHolder: spendContextHolder });
 	// Registered before the provider so the legacy fallback path keeps the cache warm too.
 	registerCacheWarming(pi);
 	// Shared so one failed request does at most one reset lookup across rewrite and modal.
@@ -83,9 +99,10 @@ export default async function qdiv0ProviderExtension(
 	let currentProvider: Qdiv0Provider | undefined;
 	if (typeof pi.registerCommand === "function") {
 		const commandPi = { registerCommand: pi.registerCommand.bind(pi) };
+		registerSpendCommands(commandPi, { tracker: spendTracker });
 		registerCreditsCommand(commandPi, { fetchImpl: deps.fetchImpl });
 		registerDeploymentsCommands(commandPi, { fetchImpl: deps.fetchImpl, accountId });
-		const opts = { fetchImpl: deps.fetchImpl, accountId };
+		const opts = { fetchImpl: deps.fetchImpl, accountId, spend: spendTracker };
 		registerAccountsCommands(commandPi, opts);
 		registerModelsCommands(commandPi, opts);
 		registerModelFilterCommands(commandPi, {
@@ -119,16 +136,24 @@ export default async function qdiv0ProviderExtension(
 		});
 		const toolPi = {
 			registerTool: (tool: Qdiv0ToolDefinition) => void toolSurface.register(tool),
-			appendUsage: typeof pi.appendUsage === "function" ? pi.appendUsage.bind(pi) : undefined,
+			appendUsage: (record: Qdiv0UsageRecord) => {
+				try {
+					spendTracker.recordAuxiliaryUsage(record as never);
+				} catch {
+					// Spend tracking must never fail the tool.
+				}
+				if (typeof pi.appendUsage === "function") pi.appendUsage(record);
+			},
 		};
 		if (typeof pi.on === "function") {
 			pi.on("session_start", () => {
 				toolSurface.ensureDiscovery();
 			});
 		}
-		const opts = { fetchImpl: deps.fetchImpl, accountId };
+		registerSpendTools(toolPi, { tracker: spendTracker });
+		const opts = { fetchImpl: deps.fetchImpl, accountId, spend: spendTracker };
 		registerDeploymentsTools(toolPi, { fetchImpl: deps.fetchImpl, accountId });
-		registerDocumentTools(toolPi, { fetchImpl: deps.fetchImpl });
+		registerDocumentTools(toolPi, { fetchImpl: deps.fetchImpl, spend: spendTracker });
 		registerAccountsTools(toolPi, opts);
 		registerModelsTools(toolPi, opts);
 		registerServingTools(toolPi, opts);
@@ -144,13 +169,14 @@ export default async function qdiv0ProviderExtension(
 		registerImageTools(toolPi, opts);
 		registerSpeechTools(toolPi, opts);
 		registerTranscribeTools(toolPi, opts);
-		registerWebSearchTools(toolPi, { fetchImpl: deps.fetchImpl });
+		registerWebSearchTools(toolPi, { fetchImpl: deps.fetchImpl, spend: spendTracker });
 	}
 
 	const buildProvider =
 		deps.createProvider ??
 		(() =>
 			createQdiv0Provider({
+				spendGate: createChatSpendGate(spendTracker, () => spendContextHolder.current),
 				rewriteErrorMessage: (message) =>
 					errorMessageWithResetHint(message, {
 						fetchImpl: deps.fetchImpl,

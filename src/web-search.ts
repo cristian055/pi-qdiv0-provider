@@ -4,6 +4,7 @@ import { concurrencyLimitMessage, isConcurrencyLimitFailure } from "./concurrenc
 import { errorText, resolveQdiv0UserKey, type Qdiv0KeyContext } from "./http.ts";
 import { beginQdiv0Request, endQdiv0Request } from "./in-flight.ts";
 import { QDIV0_API_KEY_ENV, type StoredCredentialReader } from "./provider.ts";
+import { checkAndConfirmSpend, getActiveSpendTracker, type SpendTracker } from "./spend.ts";
 import type { Qdiv0ToolResult } from "./tools.ts";
 
 export const DEFAULT_WEB_SEARCH_MODEL = "unlimited:qwen/qwen4-35b" as const;
@@ -88,6 +89,8 @@ export interface Qdiv0WebSearchOptions {
 	baseUrl?: string;
 	readStoredCredential?: StoredCredentialReader;
 	appendUsage?: (record: Qdiv0UsageRecord) => void;
+	/** Shared spend tracker; defaults to the extension's active tracker. */
+	spend?: SpendTracker;
 }
 
 export interface Qdiv0WebSearchParams {
@@ -576,10 +579,18 @@ function buildUsageRecord(
 			? (cacheRead * creditInfo.cached_input_per_million) / 1_000_000
 			: 0;
 
+	const responseId =
+		typeof payload.id === "string"
+			? payload.id
+			: typeof payload.response_id === "string"
+				? payload.response_id
+				: undefined;
+
 	return {
 		kind: "tool",
 		provider: QDIV0_PROVIDER_ID,
 		model: responseModel,
+		...(responseId ? { requestId: responseId } : {}),
 		usage: {
 			input: inputTokens,
 			output: outputTokens,
@@ -1023,6 +1034,17 @@ export async function qdiv0WebSearchResult(
 		if (options.signal?.aborted) return cancelledResult();
 	}
 
+	if (!validated.model.startsWith("unlimited:")) {
+		const gate = await checkAndConfirmSpend(ctx as never, options.spend ?? getActiveSpendTracker(), {
+			title: "qdiv0 soft budget",
+			intent: `Run the paid web-search model ${validated.model}. The final cost is estimated from gateway usage; an exact preflight estimate is unavailable.`,
+			model: validated.model,
+			unpriced: true,
+			source: "command",
+			signal: options.signal,
+		});
+		if (!gate.ok) return { text: gate.text, level: gate.level };
+	}
 	const inference = await runInferenceSearch(
 		fetchFn,
 		`${baseUrl}${RESPONSES_PATH}`,

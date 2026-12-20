@@ -44,7 +44,7 @@ On the inference path, a timeout spends the rest of the time budget and is not r
 
 The simultaneous-request limit is recognised on HTTP 429 and on concurrency or rate-limit messages (for example `409: concurrency limit exceeded`, or plural `rate limits`). For 5xx responses the baseline retry runs first: a 500 or 503 whose body mentions a rate limit or too many requests is retried once, and the plain-language Unlimited Lite message appears only after the retries are exhausted. A 429 gets that message when no retry is possible (a `Retry-After` longer than 30 seconds, or a second 429). Other errors keep their normal HTTP message.
 
-When the service answers `No search results found`, the tool returns an explicit warning rather than reporting success. When Pi exposes `pi.appendUsage` and the inference response includes token usage, the tool reports it defensively like `qdiv0_read_document`, with 0 cost for free models.
+When the service answers `No search results found`, the tool returns an explicit warning rather than reporting success. When Pi exposes `pi.appendUsage` and the inference response includes token usage, the tool reports it defensively like `qdiv0_read_document`, with 0 cost for free models; the plugin also records the inference call in `/qdiv0:spend` as an auxiliary call using the official model price (unpriced when no price is published). When a paid `model` is selected on the inference lane and an AI-credit soft budget is set (`QDIV0_SOFT_BUDGET` or `/qdiv0:budget`), the plugin asks for confirmation before sending the model request; declining sends nothing. Free `unlimited:` models are never blocked. See [spend-control.md](spend-control.md).
 
 ## Output limits
 

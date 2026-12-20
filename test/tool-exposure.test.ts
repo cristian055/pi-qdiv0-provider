@@ -36,6 +36,8 @@ const allToolNames = [
 	"qdiv0_speech",
 	"qdiv0_transcribe",
 	"qdiv0_web_search",
+	"qdiv0_spend",
+	"qdiv0_budget",
 ];
 
 const dailyToolNames = ["qdiv0_read_document", "qdiv0_web_search"];
@@ -165,7 +167,7 @@ async function load(pi: FakePi): Promise<void> {
 }
 
 describe("qdiv0 tool exposure", () => {
-	it("registers every qdiv0 tool once and keeps all 29 names stable", async () => {
+	it("registers every qdiv0 tool once and keeps all 31 names stable", async () => {
 		const pi = new FakePi();
 		await load(pi);
 		const names = pi.qdiv0Tools().map((tool) => tool.name);
