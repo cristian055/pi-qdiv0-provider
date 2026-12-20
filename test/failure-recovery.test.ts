@@ -99,6 +99,7 @@ class Harness {
 	async stream(
 		fetchImpl: typeof fetch,
 		prompt = "hello",
+		streamOptions: Record<string, unknown> = {},
 	): Promise<{ message: StreamMessage; events: StreamEvent[]; requestCount: () => number }> {
 		let requests = 0;
 		const countingFetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -109,7 +110,7 @@ class Harness {
 		const stream = this.provider.stream(
 			model,
 			{ messages: [{ role: "user", content: prompt, timestamp: 1 }] },
-			{ apiKey: "tk_test", fetch: countingFetch, maxRetries: 0 },
+			{ apiKey: "tk_test", fetch: countingFetch, ...streamOptions },
 		) as StreamLike;
 		const events: StreamEvent[] = [];
 		for await (const event of stream) events.push(event);
@@ -398,6 +399,82 @@ describe("qdiv0 failure recovery and diagnostics", () => {
 		);
 	});
 
+
+	it("preserves abort before the first token without failed model diagnostics", async () => {
+		const controller = new AbortController();
+		let startedResolve: (() => void) | undefined;
+		const started = new Promise<void>((resolve) => { startedResolve = resolve; });
+		const fetchImpl = ((_input: string | URL | Request, init?: RequestInit) =>
+			new Promise<Response>((_resolve, reject) => {
+				startedResolve?.();
+				const signal = init?.signal;
+				const abort = () => reject(signal?.reason ?? new DOMException("This operation was aborted", "AbortError"));
+				if (signal?.aborted) abort(); else signal?.addEventListener("abort", abort, { once: true });
+			})) as typeof fetch;
+		const stream = harness.provider.stream(getSnapshotModels()[0]!, { messages: [{ role: "user", content: "hello", timestamp: 1 }] }, { apiKey: "tk_test", fetch: fetchImpl, signal: controller.signal }) as StreamLike;
+		const eventsPromise = (async () => { const list: StreamEvent[] = []; for await (const event of stream) list.push(event); return list; })();
+		await started; controller.abort();
+		const events = await eventsPromise; const message = await stream.result();
+		assert.equal(message.stopReason, "aborted");
+		assert.doesNotMatch(message.errorMessage ?? "", /empty response|reasoning/i);
+		assert.equal(events.at(-1)?.type, "error");
+		const last = (JSON.parse((await harness.diagnostics("--json")).text) as Array<Record<string, unknown>>).at(-1)!;
+		assert.equal(last.termination, "aborted"); assert.equal(last.category, "aborted");
+		assert.equal(last.stopReason, "aborted"); assert.notEqual(last.streamPhase, "failed");
+	});
+
+	it("preserves an aborted result without errorMessage and records aborted diagnostics", async () => {
+		const aborted = {
+			role: "assistant", content: [], api: "openai-completions", provider: "qdiv0", model: "unlimited:abort-no-message",
+			usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+			stopReason: "aborted", timestamp: 1,
+		};
+		const abortedStream = {
+			[Symbol.asyncIterator]() {
+				let sent = false;
+				return {
+					async next() {
+						if (sent) return { done: true as const, value: undefined };
+						sent = true; return { done: false as const, value: { type: "error", reason: "aborted", error: aborted } };
+					},
+					async return() { return { done: true as const, value: undefined }; },
+				};
+			},
+			async result() { return aborted; },
+		};
+		const provider = await createQdiv0Provider({ resolveApi: async () => ({ stream: () => abortedStream as never, streamSimple: () => abortedStream as never }) });
+		const stream = provider.stream({ ...getSnapshotModels()[0]!, id: "unlimited:abort-no-message" }, { messages: [{ role: "user", content: "hello", timestamp: 1 }] }, { apiKey: "tk_test" }) as StreamLike;
+		const events: StreamEvent[] = []; for await (const event of stream) events.push(event);
+		const message = await stream.result();
+		assert.equal(message.stopReason, "aborted"); assert.equal(message.errorMessage, undefined); assert.equal(events.at(-1)?.type, "error");
+		const entries = JSON.parse((await harness.diagnostics("--json")).text) as Array<Record<string, unknown>>;
+		const entry = entries.find((candidate) => candidate.model === "unlimited:abort-no-message");
+		assert.ok(entry); assert.equal(entry.termination, "aborted"); assert.equal(entry.category, "aborted");
+		assert.equal(entry.stopReason, "aborted"); assert.notEqual(entry.streamPhase, "failed");
+	});
+
+	it("bounds HTTP attempts to two when maxRetries is nonzero after the recovery retry", async () => {
+		harness.sleeps.length = 0;
+		const fetchImpl = (async () => jsonResponse(503, { error: { message: "upstream busy" } }, { "retry-after-ms": "1", "x-request-id": "req_budget_bound" })) as typeof fetch;
+		const { message, requestCount } = await harness.stream(fetchImpl, "hello", { maxRetries: 3 });
+		assert.equal(requestCount(), 2); assert.deepEqual(harness.sleeps, [1]);
+		assert.equal(message.stopReason, "error"); assert.match(message.errorMessage ?? "", /after 2 attempts/i);
+		const entries = JSON.parse((await harness.diagnostics("--json")).text) as Array<Record<string, unknown>>;
+		assert.equal(entries.filter((entry) => entry.requestId === "req_budget_bound").length, 2);
+	});
+
+	it("keeps Pi provider retries for a first non-transient response that recovery does not own", async () => {
+		let calls = 0;
+		const fetchImpl = (async () => {
+			calls += 1;
+			if (calls === 1) return jsonResponse(429, { error: { message: "Too many concurrent requests; limit is 2" } }, { "retry-after-ms": "1" });
+			return sseResponse([chunk({ role: "assistant", content: "ok" }), chunk({}, "stop")]);
+		}) as typeof fetch;
+		const { message, requestCount } = await harness.stream(fetchImpl, "hello", { maxRetries: 2 });
+		assert.equal(requestCount(), 2); assert.equal(message.stopReason, "stop", message.errorMessage);
+		assert.equal(message.content.find((block) => block.type === "text")?.text, "ok");
+	});
+
 	it("shows sanitized recent diagnostics with unavailable metadata never guessed", async () => {
 		const promptSecret = "PROMPT_SECRET_VALUE_XYZ";
 		const apiKeySecret = "tk_api_secret_xyz_123";
@@ -421,7 +498,7 @@ describe("qdiv0 failure recovery and diagnostics", () => {
 		const stream = harness.provider.stream(
 			model,
 			{ messages: [{ role: "user", content: promptSecret, timestamp: 1 }] },
-			{ apiKey: apiKeySecret, fetch: countingFetch, maxRetries: 0 },
+			{ apiKey: apiKeySecret, fetch: countingFetch },
 		) as StreamLike;
 		for await (const _event of stream) {
 			// consume

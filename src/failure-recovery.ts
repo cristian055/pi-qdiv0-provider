@@ -14,7 +14,7 @@ export const PRE_STREAM_MAX_RETRIES = 1 as const;
 export const PRE_STREAM_RETRY_DELAY_CAP_MS = 30_000 as const;
 export const PRE_STREAM_BASE_BACKOFF_MS = 500 as const;
 
-export type DiagnosticStreamPhase = "pre_stream" | "streaming" | "completed" | "failed";
+export type DiagnosticStreamPhase = "pre_stream" | "streaming" | "completed" | "failed" | "aborted";
 
 export interface Qdiv0DiagnosticAttempt {
 	timestamp: string;
@@ -300,6 +300,26 @@ export function observeDiagnosticChunk(state: StreamDiagnosticsState, chunk: unk
 	if (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) state.shape.toolCalls = true;
 }
 
+function isAbortFailure(error: unknown, signal?: AbortSignal | null): boolean {
+	if (signal?.aborted) return true;
+	if (error instanceof Error && error.name === "AbortError") return true;
+	return typeof DOMException !== "undefined" && error instanceof DOMException && error.name === "AbortError";
+}
+
+/**
+ * Marks a response so pi-ai's retryProviderRequest layer does not retry it.
+ * OpenAI reads `x-should-retry: false` and refuses to retry the response.
+ */
+function withoutClientRetry(response: Response): Response {
+	const headers = new Headers(response.headers);
+	headers.set("x-should-retry", "false");
+	return new Response(response.body, {
+		status: response.status,
+		statusText: response.statusText,
+		headers,
+	});
+}
+
 /** Wraps fetch with one bounded retry for pre-stream transient HTTP responses. */
 export function createRecoveryFetch(
 	baseFetch: typeof fetch,
@@ -315,6 +335,13 @@ export function createRecoveryFetch(
 		try {
 			response = await baseFetch(input, init);
 		} catch (error) {
+			if (isAbortFailure(error, init?.signal)) {
+				record.streamPhase = "aborted";
+				record.termination = "aborted";
+				record.category = "aborted";
+				record.stopReason = "aborted";
+				throw error;
+			}
 			record.streamPhase = "failed";
 			record.termination = "network_error";
 			record.category = "network_error";
@@ -328,11 +355,19 @@ export function createRecoveryFetch(
 		record.retryAfterMs = retryAfter.ms;
 		if (!response.ok) record.category = statusCategory(response.status);
 
-		const canRetry =
-			!response.ok &&
-			isTransientPreStreamStatus(response.status) &&
-			state.attempts <= PRE_STREAM_MAX_RETRIES;
-		if (!canRetry) return response;
+		const transient = !response.ok && isTransientPreStreamStatus(response.status);
+		const canRetry = transient && state.attempts <= PRE_STREAM_MAX_RETRIES;
+		if (!canRetry) {
+			if (!response.ok && state.attempts > PRE_STREAM_MAX_RETRIES) {
+				// The bounded recovery retry produced a final error response. Keep pi-ai's
+				// higher retry layer from sending more HTTP requests for it.
+				record.streamPhase = "failed";
+				record.termination = "http_error";
+				record.stopReason = "error";
+				return withoutClientRetry(response);
+			}
+			return response;
+		}
 
 		const requestReusable =
 			(typeof input === "string" || input instanceof URL) &&
@@ -340,7 +375,8 @@ export function createRecoveryFetch(
 		if (!requestReusable) {
 			record.recovery = "retry_skipped_body";
 			record.termination = "http_error";
-			return response;
+			record.stopReason = "error";
+			return withoutClientRetry(response);
 		}
 		const delayMs = computePreStreamRetryDelayMs({
 			retryAfterMs: retryAfter.ms,
@@ -349,8 +385,9 @@ export function createRecoveryFetch(
 		if (delayMs > PRE_STREAM_RETRY_DELAY_CAP_MS) {
 			record.recovery = "retry_skipped_cap";
 			record.termination = "http_error";
+			record.stopReason = "error";
 			state.retrySkippedCapMs = retryAfter.ms ?? delayMs;
-			return response;
+			return withoutClientRetry(response);
 		}
 		record.recovery = "retried_pre_stream";
 		record.termination = "retried";
@@ -365,7 +402,7 @@ export function createRecoveryFetch(
 		} catch (error) {
 			record.termination = "aborted";
 			record.category = "aborted";
-			record.streamPhase = "failed";
+			record.streamPhase = "aborted";
 			throw error;
 		}
 		if (init?.signal?.aborted) {
@@ -595,6 +632,15 @@ export function normalizeFinalSuccessMessage(
 	const record = state.current ?? startDiagnosticAttempt(state);
 	const blocks = messageContentBlocks(message as Record<string, unknown>);
 	const stopReason = typeof message.stopReason === "string" ? message.stopReason : null;
+	if (stopReason === "aborted") {
+		markDiagnosticAttempt(state, {
+			streamPhase: "aborted",
+			termination: "aborted",
+			category: "aborted",
+			stopReason: "aborted",
+		});
+		return message;
+	}
 	if (record.finishReason === null && typeof message.rawStopReason === "string" && message.rawStopReason.length > 0) {
 		record.finishReason = sanitizeDiagnosticValue(message.rawStopReason, 80);
 	}
@@ -669,8 +715,10 @@ export function recordThrownStreamFailure(state: StreamDiagnosticsState, error: 
 	record.stopReason = "error";
 	const message = error instanceof Error ? error.message : String(error);
 	if (/abort/i.test(message)) {
+		record.streamPhase = "aborted";
 		record.termination = "aborted";
 		record.category = "aborted";
+		record.stopReason = "aborted";
 	}
 }
 

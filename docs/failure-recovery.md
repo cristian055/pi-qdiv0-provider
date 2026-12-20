@@ -18,6 +18,7 @@ OpenAI-completions adapter (`dist/api/openai-completions.js`) and
 | Silent termination: HTTP 200 SSE closes without a `finish_reason` | pi-ai raises `Stream ended without finish_reason` | Replaces it with an actionable terminal error: the stream closed before `finish_reason`, the reply may be incomplete, no automatic retry was attempted to avoid a duplicate billed request, and `/qdiv0:diagnostics` shows the attempt. It does not retry after content started, and the wording avoids Pi's automatic retry patterns. |
 | Truncated response: `finish_reason: "length"` | pi-ai maps it to `stopReason: "length"`. Pi's agent-session can compact once and retry when the output stayed below the model's declared output cap | When the output is below `model.maxTokens`, the `length` stop is left untouched so Pi's bounded compaction still runs. When the output reached or exceeded `model.maxTokens` (or the model cap is unknown), the provider returns a terminal error that names the output token limit and suggests a smaller step or `/compact`. |
 | Context-length overflow: HTTP 400/413 body matching a known overflow pattern (`maximum context length`, `context length exceeded`, `prompt is too long`, `request_too_large`, and similar) | pi-ai returns an error message; Pi's `isContextOverflow` can trigger its one-shot compaction | Rewrites the message to include "context length exceeded" plus `Run /compact or reduce the context`, preserving the original body and keeping the phrase Pi's `isContextOverflow` detects so ordinary compaction still works. No retry. |
+| User cancellation: abort before or after the first token | pi-ai emits `stopReason: "aborted"` (the `errorMessage` may be absent) | Preserved unchanged as `aborted` with aborted diagnostics; never converted into an empty or reasoning-only model failure. |
 | Reasoning-only response: `finish_reason: "stop"` with only reasoning/thinking and no answer text or tool call | pi-ai finishes with `stopReason: "stop"`, which is an empty success | Converts it to a terminal error: the model returned only reasoning and no final answer; retry with a lower thinking level or another model, and check `/qdiv0:diagnostics`. No retry. |
 | Empty successful response: `finish_reason: "stop"` with no content at all | pi-ai finishes with `stopReason: "stop"`, which is an empty success | Converts it to a terminal error: the model produced an empty response; retry once or switch models, and check `/qdiv0:diagnostics`. No retry. |
 | Transient pre-stream HTTP status: 408, 500, 502, 503, 504 or 529 | pi-ai returns an error status message; Pi may retry retryable wording with its own settings | Makes at most **one** retry (two HTTP attempts total) before any response stream starts. The retry honors `retry-after-ms` or `retry-after` (seconds or HTTP-date), capped at 30 seconds; without a header it waits a bounded 500 ms backoff. If the server asks for more than 30 seconds, the provider does not wait or retry. After the bounded retry or cap skip, it returns a terminal error with manual-retry guidance; the wording avoids Pi's retry patterns so the attempts are not multiplied. |
@@ -47,6 +48,7 @@ provider's bounded recovery from being multiplied by automatic Pi retries.
 Recoverable `length` stops and context overflow are left detectable so Pi's own
 bounded compaction-and-retry path can still handle them, and the existing
 concurrency and 402 paths keep their previous messages and semantics.
+When the recovery retry or cap skip produces the final error response, the wrapper marks it `x-should-retry: false` so pi-ai's provider retry layer cannot add extra HTTP attempts; a first non-transient response still keeps its configured provider retries.
 
 ## Diagnostics
 
@@ -64,7 +66,7 @@ Fields per attempt:
 - response id from the streamed chunk `id` when exposed
 - raw `retry-after` / `retry-after-ms` header and parsed milliseconds
 - retry delay actually waited, when a retry used one
-- stream phase (`pre_stream`, `streaming`, `completed`, `failed`)
+- stream phase (`pre_stream`, `streaming`, `completed`, `failed`, `aborted`)
 - termination (`done`, `retried`, `silent_termination`, `truncated`,
   `reasoning_only`, `empty_response`, `http_error`, `network_error`, `aborted`,
   or an unavailable value)

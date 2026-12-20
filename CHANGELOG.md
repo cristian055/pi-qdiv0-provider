@@ -18,6 +18,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - README, `docs/README.md` and the new `docs/failure-recovery.md` document the handled failure modes, observed Pi retry/compaction semantics, diagnostic fields, redaction and unverified gateway-shape limitations.
 - `package.json` and `package-lock.json` are bumped to 0.26.0.
 
+### Fixed
+
+- Aborted chat results, including abort before the first token and results without `errorMessage`, keep `stopReason: "aborted"` and record aborted diagnostics instead of empty-response guidance.
+- After the bounded pre-stream retry or cap skip, the final error response is marked non-retryable for pi-ai's provider retry layer so nonzero `maxRetries` cannot push total HTTP attempts past two, while first non-transient responses keep configured retries.
+
 ## [0.25.0] - 2026-12-20
 
 ### Added

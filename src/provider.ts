@@ -14,6 +14,7 @@ import {
 	abortableRetrySleep,
 	createRecoveryFetch,
 	createStreamDiagnosticsState,
+	markDiagnosticAttempt,
 	markDiagnosticError,
 	normalizeFinalSuccessMessage,
 	observeDiagnosticChunk,
@@ -464,7 +465,12 @@ type ErrorRewriteCache = Map<string, Promise<string>>;
 function markFallbackError(message: string, state: StreamDiagnosticsState): void {
 	const current = state.current ?? startDiagnosticAttempt(state, { status: null });
 	if (/abort/i.test(message) || current.termination === "aborted") {
-		markDiagnosticError(state, { category: "aborted", termination: "aborted", stopReason: "error" });
+		markDiagnosticAttempt(state, {
+			streamPhase: "aborted",
+			termination: "aborted",
+			category: "aborted",
+			stopReason: "aborted",
+		});
 		return;
 	}
 	const existing = current.category;
@@ -522,16 +528,16 @@ async function processStreamEvent(
 ): Promise<AssistantStreamEventLike> {
 	if (event.type === "error" && event.error) {
 		const error = event.error;
-		if (typeof error.errorMessage !== "string") {
-			if (error.stopReason === "aborted") {
-				markDiagnosticError(state, {
-					category: "aborted",
-					termination: "aborted",
-					stopReason: "aborted",
-				});
-			}
+		if (error.stopReason === "aborted") {
+			markDiagnosticAttempt(state, {
+				streamPhase: "aborted",
+				termination: "aborted",
+				category: "aborted",
+				stopReason: "aborted",
+			});
 			return event;
 		}
+		if (typeof error.errorMessage !== "string") return event;
 		const rewritten = await rewriteProviderErrorMessage(error.errorMessage, hooks, cache, state);
 		if (rewritten === error.errorMessage) return event;
 		return { ...event, error: { ...error, errorMessage: rewritten } };
@@ -553,6 +559,15 @@ async function processTerminalMessage(
 	cache: ErrorRewriteCache,
 	state: StreamDiagnosticsState,
 ): Promise<StreamErrorMessageLike> {
+	if (message.stopReason === "aborted") {
+		markDiagnosticAttempt(state, {
+			streamPhase: "aborted",
+			termination: "aborted",
+			category: "aborted",
+			stopReason: "aborted",
+		});
+		return message;
+	}
 	const hasErrorMessage = typeof message.errorMessage === "string" && message.errorMessage.length > 0;
 	if (message.stopReason === "error" || hasErrorMessage) {
 		if (hasErrorMessage) {
