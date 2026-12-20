@@ -74,6 +74,10 @@ export interface Qdiv0ToolDefinition {
 	promptSnippet?: string;
 	promptGuidelines?: string[];
 	executionMode?: "parallel" | "sequential";
+	/** Pi tool exposure; see src/tool-exposure.ts. Undefined means Pi's default `direct`. */
+	exposure?: "direct" | "deferred";
+	/** Pi registers a `direct` tool active unless this is false; deferred tools never start active. */
+	defaultActive?: boolean;
 	parameters: ToolParameters;
 	execute(
 		toolCallId: string,

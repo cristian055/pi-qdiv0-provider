@@ -4,6 +4,19 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.24.0] - 2026-12-20
+
+### Added
+
+- Smaller default tool surface: `src/tool-exposure.ts` applies Pi's documented `exposure` contract to the qdiv0 agent tools. Only `qdiv0_read_document` and `qdiv0_web_search` are declared to the model by default; the other 27 qdiv0 tools keep their names, parameters, results and confirmations but register with `exposure: "deferred"`.
+- On `session_start` the plugin activates Pi's built-in `tool_search` tool (only when it is registered and declares `reachesTools`), so the agent can discover and load a deferred tool on demand. When `tool_search` is missing, excluded or cannot be activated, the plugin re-registers the deferred tools with `exposure: "direct"` at session start; hosts without Pi's discovery surface keep every tool direct, as before.
+- New [docs/tool-exposure.md](docs/tool-exposure.md) page and README notes explain which tools are visible by default, how the others are discovered, the fallback behavior, and the deterministic before/after measurement: 29 active tools with 31,607 schema bytes and 8,731 prompt bytes become 2 active qdiv0 tools with 4,951 schema bytes and 3,151 prompt bytes (4.98x smaller with prompt metadata; 6.38x smaller for schemas alone; 4.59x with the active `tool_search` included).
+- `test/tool-exposure.test.ts` covers registration exposure, active-set stability, discovery of every deferred tool through Pi's built-in `tool_search`, the direct fallback when discovery is missing or fails, legacy hosts without discovery hooks, and the measurement.
+
+### Changed
+
+- `package.json` is bumped to 0.24.0.
+
 ## [0.23.1] - 2026-12-18
 
 ### Fixed
