@@ -6,11 +6,12 @@
 - [tool-exposure.md](tool-exposure.md) — which qdiv0 tools are visible by default, how the others are discovered with Pi's `tool_search`, the fallback on older or restricted Pi builds, and the measured tool surface.
 - [web-search.md](web-search.md) — `qdiv0_web_search`.
 - [video.md](video.md) — `qdiv0_video` and `/qdiv0:video`: video jobs, parameters, limits and serving endpoints.
-- [media.md](media.md) — serving endpoint classification, media billing lanes, and `qdiv0_image`, `qdiv0_speech` and `qdiv0_transcribe` with their commands.
+- [media.md](media.md) — serving endpoint classification, media billing lanes, and `qdiv0_image`, `qdiv0_image_edit`, `qdiv0_speech` and `qdiv0_transcribe` with their commands.
 - [deployments.md](deployments.md) — deployments, GPUs and serving endpoints.
-- [credits-and-account.md](credits-and-account.md) — signing in with `/login qdiv0`, credits, balance, pricing, account and API keys.
+- [credits-and-account.md](credits-and-account.md) — signing in with `/login qdiv0`, credits, balance, banked and automatic resets, pricing, account and API keys.
 - [spend-control.md](spend-control.md) — `/qdiv0:spend`, `qdiv0_spend`, soft budget `/qdiv0:budget`, `qdiv0_budget`, measured vs unknown costs and limitations.
 - [local-stats.md](local-stats.md) — `/qdiv0:stats` and `qdiv0_stats`: local usage periods, model/agent/project/session filters, natural-language queries, estimates, rate reliability and privacy.
+- [failure-recovery.md](failure-recovery.md) — chat failure recovery, Pi retry/compaction coordination, sanitized `/qdiv0:diagnostics` fields, redaction and limitations.
 - [models.md](models.md) — tiers, labels, the model filter and the offline snapshot.
 - [prompt-cache.md](prompt-cache.md) — prompt cache and warming.
 - [migration.md](migration.md) — migrating from `qdivzero-cli`.

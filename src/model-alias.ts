@@ -1,4 +1,4 @@
-import { errorText, qdiv0Request } from "./http.ts";
+import { errorText, Qdiv0HttpError, qdiv0Request } from "./http.ts";
 import { classifyServingEndpoint, flattenServingPayload, type MediaKind } from "./media-catalog.ts";
 
 export interface ResolveMediaModelAliasParams {
@@ -11,12 +11,28 @@ export interface ResolveMediaModelAliasParams {
 	timeoutMs?: number;
 }
 
-export type AliasResolution = { ok: true; model: string; resolved: boolean } | { ok: false; error: string };
+export type ServingEndpointRecord = Record<string, unknown>;
+
+export type AliasResolution =
+	| { ok: true; model: string; resolved: boolean; endpoints?: ServingEndpointRecord[] }
+	| { ok: false; error: string; status?: number };
+
+export interface ReadServingEndpointsParams {
+	apiKey: string;
+	accountId?: string;
+	fetchImpl?: typeof fetch;
+	signal?: AbortSignal;
+	timeoutMs?: number;
+}
+
+export type ServingEndpointsResult =
+	| { ok: true; endpoints: ServingEndpointRecord[] }
+	| { ok: false; error: string; status?: number };
 
 const SERVING_PATH = "/serving-endpoints";
 const CATALOG_TIMEOUT_MS = 10_000;
 
-type EndpointRecord = Record<string, unknown>;
+type EndpointRecord = ServingEndpointRecord;
 
 function endpointName(endpoint: EndpointRecord): string | undefined {
 	return typeof endpoint.name === "string" && endpoint.name.trim().length > 0 ? endpoint.name.trim() : undefined;
@@ -53,6 +69,29 @@ function laneRank(name: string): number {
 	return 4;
 }
 
+/** Reads GET /v1/serving-endpoints and flattens its endpoint arrays. */
+export async function readServingEndpoints(params: ReadServingEndpointsParams): Promise<ServingEndpointsResult> {
+	try {
+		const payload = await qdiv0Request({
+			apiKey: params.apiKey,
+			method: "GET",
+			path: SERVING_PATH,
+			accountId: params.accountId,
+			fetch: params.fetchImpl,
+			signal: params.signal,
+			timeoutMs: params.timeoutMs ?? CATALOG_TIMEOUT_MS,
+			noun: "serving endpoints",
+		});
+		return { ok: true, endpoints: flattenServingPayload(payload) as EndpointRecord[] };
+	} catch (error) {
+		return {
+			ok: false,
+			error: errorText(error),
+			...(error instanceof Qdiv0HttpError ? { status: error.status } : {}),
+		};
+	}
+}
+
 function knownNames(endpoints: EndpointRecord[], mediaKind: MediaKind): string[] {
 	const ofKind = endpoints
 		.filter((endpoint) => classifyServingEndpoint(endpoint).mediaKind === mediaKind)
@@ -70,27 +109,23 @@ export async function resolveMediaModelAlias(params: ResolveMediaModelAliasParam
 	const model = params.model.trim();
 	if (model.includes(":")) return { ok: true, model, resolved: false };
 
-	let payload: unknown;
-	try {
-		payload = await qdiv0Request({
-			apiKey: params.apiKey,
-			method: "GET",
-			path: SERVING_PATH,
-			accountId: params.accountId,
-			fetch: params.fetchImpl,
-			signal: params.signal,
-			timeoutMs: params.timeoutMs ?? CATALOG_TIMEOUT_MS,
-			noun: "serving endpoints",
-		});
-	} catch (error) {
+	const catalog = await readServingEndpoints({
+		apiKey: params.apiKey,
+		accountId: params.accountId,
+		fetchImpl: params.fetchImpl,
+		signal: params.signal,
+		timeoutMs: params.timeoutMs,
+	});
+	if (!catalog.ok) {
 		return {
 			ok: false,
-			error: `Could not resolve model "${model}": could not read the serving endpoints (${errorText(error)}).`,
+			error: `Could not resolve model "${model}": could not read the serving endpoints (${catalog.error}).`,
+			...(catalog.status !== undefined ? { status: catalog.status } : {}),
 		};
 	}
-	const endpoints = flattenServingPayload(payload);
+	const endpoints = catalog.endpoints;
 	const exact = endpoints.find((endpoint) => endpointName(endpoint) === model);
-	if (exact) return { ok: true, model, resolved: false };
+	if (exact) return { ok: true, model, resolved: false, endpoints };
 
 	const alias = model.toLowerCase();
 	const suffixMatched = endpoints.filter((endpoint) => suffixMatches(endpointIdentityValues(endpoint), alias));
@@ -122,5 +157,5 @@ export async function resolveMediaModelAlias(params: ResolveMediaModelAliasParam
 	if (!chosen) {
 		return { ok: false, error: `No ${params.mediaKind} serving endpoint matches model "${model}".` };
 	}
-	return { ok: true, model: chosen, resolved: true };
+	return { ok: true, model: chosen, resolved: true, endpoints };
 }

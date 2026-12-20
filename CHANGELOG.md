@@ -4,24 +4,89 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.27.0] - 2026-12-20
+## [0.31.0] - 2026-12-20
 
 ### Added
 
 - `/qdiv0:stats [today|week|month|all] [model <substring>] [compare] [--project p_…] [--session s_…] [--agent <name>] [--json]` and the read-only `qdiv0_stats` tool report local qdiv0 usage aggregated across Pi sessions from session metadata. Default is local today; `week` covers the last seven local days, `month` the current local month and `all`/historical all recorded history; today/week/month include the previous adjacent period and comparison. Reports tokens, cache hit rate, estimated AI credits and cache savings baseline/amount/percent, rate reliability/source, failed requests, diagnostics and local scan counts per model and overall, with opaque project/session ids and attributable agent filters, and never exposes paths, transcripts, entry ids or response ids. No key, network or telemetry is used.
-- `qdiv0_stats` accepts deterministic local natural-language `query` phrases (periods, model substrings, compare, opaque project/session and agent filters) without an external model or network, plus `json: true` / `--json` structured output. It registers deferred like the other infrequent qdiv0 tools and is discovered through Pi's `tool_search` (or direct fallback); the extension now exposes 32 qdiv0 tools (2 direct, 30 deferred).
+- `qdiv0_stats` accepts deterministic local natural-language `query` phrases (periods, model substrings, compare, opaque project/session and agent filters) without an external model or network, plus `json: true` / `--json` structured output. It registers deferred like the other infrequent qdiv0 tools and is discovered through Pi's `tool_search` (or direct fallback); the extension now exposes 33 qdiv0 tools (2 direct, 31 deferred).
 - [docs/local-stats.md](docs/local-stats.md) documents the command, tool, query phrases, filters, report fields, estimates and rate reliability, privacy and limits; `docs/spend-control.md` and README cross-link it.
 
 ### Changed
 
 - Local stats uses the currently available live, saved or bundled rates through the shared `priceTokenCounts` math in `src/spend.ts`; estimates are labelled local historical estimates, not billed charges or account balance. Missing rates, missing cache rates, partial pricing and zero-record periods are reported as unknown or partial, never as a known zero.
-- `package.json` and `package-lock.json` are bumped to 0.27.0.
+- `package.json` and `package-lock.json` are bumped to 0.31.0.
 
 ### Fixed
 
 - Zero-record aggregation now keeps price reliability `unknown` instead of `reliable` (R4-001).
 - Equal-token models are ordered by code point instead of locale-dependent collation, and records with non-finite timestamps are rejected during aggregation.
 - The shared aggregator supports case-insensitive model substring filtering.
+
+## [0.30.0] - 2026-12-20
+
+### Added
+
+- Automatic resets: when a qdiv0 request runs out of AI credits (HTTP 402 insufficient AI credits) and the new `autoReset` setting is on, the plugin redeems one banked reset by itself at the point where the reset modal appeared, then continues the interrupted task, with or without an interactive UI (print mode, RPC and subagents). It is off by default.
+- `/qdiv0:auto-reset`: with no arguments a menu shows the state, the reserve and the banked reset count, and turns automatic resets on, changes the reserve or turns them off in one step. Typed forms `on <resets to keep>`, `off` and `keep <resets to keep>` work without a UI. The out-of-credits modal gains a third option, `Always reset automatically`.
+- Turning automatic resets on always asks how many resets to keep in reserve and shows the current count; `Keep 0 — use as many as needed` is a first-class choice and the plugin sets no reserve of its own.
+- Every automatic-reset notification states the resets used and left. When the reserve, a zero-spent period, a request larger than a full allowance or a safety guard stops it, the notification says why and the existing modal or hint is shown instead.
+- Loop guards that never ration legitimate use: a 120-second cooldown after an automatic resume and at most 10 automatic resets per hour per session (`cooldownSeconds`, `maxPerHour`). The automatic redeem reuses the shared balance check, redeem signal and machine-wide lock from 0.29.0: only one Pi process redeems at a time, the redeem is skipped (and the task still resumes) when the read right before it shows spent credits dropped since the failure, and every other waiting session resumes without redeeming. After a redeem with an unknown outcome, no manual reset is offered for two minutes and the session keeps waiting for credits.
+- `src/auto-reset.ts` (setting and policy), `src/auto-reset-command.ts` (menu, reserve question, command) and `test/auto-reset.test.ts`, which uses mocked gateway responses only.
+
+### Changed
+
+- The redeem path accepts an `auto` source that skips the confirmation dialog only when the caller passes the enabled `autoReset` consent; commands, the agent tool and the modal keep their confirmations. Its pre-redeem `guard` can now also block a redeem (reserve, zero-spent period, oversized request), not only skip it. No qdiv0 agent tool can turn automatic resets on.
+- Saving the model filter now keeps the other keys of `qdiv0.json` (such as `autoReset`) instead of rewriting the file with only the filter lists, through the shared `src/qdiv0-config-file.ts`.
+- `docs/credits-and-account.md` documents the consent rule, automatic resets, their guards and the setting; README and `docs/models.md` mention the setting and the command.
+- `package.json` and `package-lock.json` are bumped to 0.30.0.
+
+## [0.29.0] - 2026-12-20
+
+### Fixed
+
+- A banked reset restores credits for the whole account, but other Pi sessions on the same account stayed paused on their own reset modal until someone clicked it. Now, after a 402, a session re-reads the balance first and resumes without a modal when credits are already back. Otherwise it waits for credits whatever happens to the modal (open, `Not now`, dismissed, or no UI), shows `qdiv0: waiting for AI credits` in the footer, and resumes on its own when a reset lands in any Pi session (a local signal file, checked every second) or credits come back elsewhere (a balance re-read from 30 seconds, backing off to 5 minutes). An open modal is closed through Pi's dialog abort signal. Only a new turn or closing the session ends the wait; an aborted run never waits.
+- `Use 1 reset` on a stale modal re-reads the balance right before redeeming and spends nothing when credits already rose; the redeem holds a machine-wide lock file so two sessions clicking at once spend one reset.
+- A 402 within two minutes of a confirmed reset in the same session no longer leaves that session paused silently: the modal stays hidden, but the session resumes or waits like any other. A balance read cached before credits came back is discarded, so a request that keeps failing cannot resume in a loop.
+- The wait loop cannot stall: every balance check, credential read included, settles within the lookup timeout, and a redeem signal whose balance check failed is retried after 5 seconds instead of being dropped until the next slow balance poll.
+
+### Changed
+
+- Every redeem that may have applied (confirmed or unknown outcome) from the modal, `/qdiv0:balance use-reset` or `qdiv0_use_reset` writes `qdiv0-reset-signal.json` in Pi's agent directory.
+- `docs/credits-and-account.md` documents several Pi sessions on one account.
+- `package.json` and `package-lock.json` are bumped to 0.29.0.
+
+## [0.28.0] - 2026-12-20
+
+### Added
+
+- Chat failure recovery in the qdiv0 streaming path: silent stream termination (`finish_reason` missing), non-recoverable output-limit truncation, context-length overflow, reasoning-only responses with no final answer and empty successful responses now end in clear actionable errors instead of hangs, loops or deceptive empty successes. Recoverable `length` stops are left for Pi's one-shot compact-and-retry, and context-overflow guidance keeps the phrase Pi's own overflow detection recognizes. Existing concurrency (HTTP 429/409) and insufficient-credit (HTTP 402) messages stay unchanged.
+- Bounded pre-stream recovery: one retry (two HTTP attempts total) for transient statuses 408, 500, 502, 503, 504 and 529 before any response stream starts, honoring `retry-after-ms` or `retry-after` (seconds or HTTP-date) up to a 30-second cap, with a bounded 500 ms default backoff and no retry when the requested wait exceeds the cap or once stream content began. Terminal failure wording avoids Pi's automatic retry patterns so retries are not multiplied, and tests assert Pi's retry classifier leaves those errors non-retryable.
+- `/qdiv0:diagnostics [--json]` shows sanitized metadata for the last 20 chat attempts in memory: attempt number, HTTP status, exposed request id, response id, retry-after and waited delay, stream phase/termination, finish/stop reason and response shape/category. Unavailable values show as `unavailable` (JSON `null`). Credentials, private headers, prompts, tool payloads and response text are never stored; token-like values are redacted. The command needs no key and no network.
+
+### Changed
+
+- `src/provider.ts` wraps the pi-ai stream options with the recovery fetch and stream-event observer while preserving caller hooks, the payload sanitizer and the spend soft-budget gate; new recovery and diagnostics logic lives in `src/failure-recovery.ts`, and the extension registers `/qdiv0:diagnostics` alongside the merged spend, budget, image-edit and deferred-tool commands and tools.
+- README, `docs/README.md` and the new `docs/failure-recovery.md` document the handled failure modes, observed Pi retry/compaction semantics, diagnostic fields, redaction and unverified gateway-shape limitations.
+- `package.json` and `package-lock.json` are bumped to 0.28.0.
+
+### Fixed
+
+- Aborted chat results, including abort before the first token and results without `errorMessage`, keep `stopReason: "aborted"` and record aborted diagnostics instead of empty-response guidance.
+- Recovery retries are tracked separately from pi-ai's configured retries: sequences such as 429, 429, 200 and 429, 503, 200 remain honored, while a response after the wrapper's own recovery retry or cap/body skip is marked non-retryable for pi-ai so that wrapper-owned response is never retried again.
+
+## [0.27.0] - 2026-12-20
+
+### Added
+
+- `qdiv0_image_edit` and `/qdiv0:image-edit` edit a local reference photo through the documented `POST /v1/images/edits` multipart endpoint: required `model`, `prompt` and `image`; optional `mask`, `strength` (0–1), `size`, `seed`, `num_inference_steps` (1–200) and `guidance_scale` (0–20). `image` and `mask` are local `png`, `jpg`, `jpeg` or `webp` files (readable regular files up to a 50 MiB client cap) validated before any request with a warning and `Nothing was sent.` The response `b64_json` images are decoded and saved to `outputPath` or numbered files, reporting each path and byte size; no file is written on error. Auth, `X-Account-Id`, personal-key 401/403 messages, 402/balance billing hints naming the complementary serving variant, clear timeout errors and no-retry behavior match `qdiv0_image`.
+- `qdiv0_image` and `qdiv0_image_edit` resolve short model aliases through `GET /v1/serving-endpoints` with the shared preference order (`subscription:`, unprefixed, `public:`, `unlimited:`); exact endpoint names and names containing `:` are used as-is, and ambiguous or unmatched aliases fail before any paid request listing the candidates. `qdiv0_image` keeps its JSON request body and defaults unchanged.
+- Both image tools show in their result text the resolved serving name, the billing lane and, only when the serving catalog reports `public_image_price_tiers_eur` for that endpoint, the matching per-image price tier for the requested output area (`generation_per_image` or `editing_per_image`) and the total for the number of images, labelled as an estimate from the serving catalog. Missing tiers or sizes report that no price is reported and never block the call; `/qdiv0:serving` output and `--json` keep their shape.
+
+### Changed
+
+- The tool descriptions, prompt guidelines, `docs/media.md`, `docs/README.md` and the README tool and command tables document image editing, image model aliases and image price visibility.
+- `package.json` and `package-lock.json` are bumped to 0.27.0.
 
 ## [0.26.0] - 2026-12-20
 

@@ -33,6 +33,7 @@ const allToolNames = [
 	"qdiv0_wait",
 	"qdiv0_video",
 	"qdiv0_image",
+	"qdiv0_image_edit",
 	"qdiv0_speech",
 	"qdiv0_transcribe",
 	"qdiv0_web_search",

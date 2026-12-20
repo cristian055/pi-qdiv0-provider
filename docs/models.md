@@ -17,7 +17,7 @@ Every mapped model carries the Pi 1.10.0 `label` and `rank` metadata:
 
 ## Model filter details
 
-The filter lives in `qdiv0.json` inside Pi's agent directory: `~/.pi/agent/qdiv0.json`, or `$PI_CODING_AGENT_DIR/qdiv0.json` when that variable is set, next to Pi's `auth.json`.
+The filter lives in `qdiv0.json` inside Pi's agent directory: `~/.pi/agent/qdiv0.json`, or `$PI_CODING_AGENT_DIR/qdiv0.json` when that variable is set, next to Pi's `auth.json`. The same file can also hold the `autoReset` setting of [automatic resets](credits-and-account.md#automatic-resets); saving the filter keeps it and any other key unchanged.
 
 ```json
 {

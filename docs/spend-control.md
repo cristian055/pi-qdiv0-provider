@@ -16,7 +16,7 @@ The text report separates:
 
 - `chat`: qdiv0 chat model requests, with input tokens, cached input tokens, output tokens and reasoning tokens when the gateway reports them.
 - `auxiliary`: model calls made by `qdiv0_read_document` and `qdiv0_web_search`.
-- `media`: `qdiv0_image`, `qdiv0_video`, `qdiv0_speech` and `qdiv0_transcribe` requests.
+- `media`: `qdiv0_image`, `qdiv0_image_edit`, `qdiv0_video`, `qdiv0_speech` and `qdiv0_transcribe` requests.
 - `deployments`: deployment create and scale actions.
 
 Each category shows paid amounts only when the official price is known:

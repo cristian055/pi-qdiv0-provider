@@ -316,6 +316,25 @@ describe("/qdiv0:model-filter", () => {
 		assert.deepEqual(JSON.parse(readConfigFile()), { visibleModels: [], hiddenModels: [] });
 	});
 
+	it("keeps other qdiv0.json keys, such as autoReset, when it saves", async () => {
+		const autoReset = { enabled: true, keepResets: 2 };
+		writeConfig({ hiddenModels: ["kimi*"], autoReset, futureKey: "kept" });
+		await loadCommand().run("hide *glm*");
+		assert.deepEqual(JSON.parse(readConfigFile()), {
+			hiddenModels: ["kimi*", "*glm*"],
+			autoReset,
+			futureKey: "kept",
+			visibleModels: [],
+		});
+		await loadCommand().run("clear");
+		assert.deepEqual(JSON.parse(readConfigFile()), {
+			hiddenModels: [],
+			autoReset,
+			futureKey: "kept",
+			visibleModels: [],
+		});
+	});
+
 	it("reports when show matches no hidden pattern and writes nothing", async () => {
 		writeConfig({ hiddenModels: ["kimi*"] });
 		const before = readConfigFile();

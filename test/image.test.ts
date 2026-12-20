@@ -196,7 +196,10 @@ describe("qdiv0 image generation", () => {
 
 	it("posts the confirmed image request, saves the decoded image and reports path and bytes", async () => {
 		const bytes = pngBytes();
-		const { fetchImpl, calls } = makeFetch(() => imageResponse(bytes));
+		const { fetchImpl, calls } = makeFetch((call) => {
+			if (call.url === servingUrl) return jsonResponse(catalogFixture);
+			return imageResponse(bytes);
+		});
 		const output = join(tempRoot, "cat.png");
 		const result = await qdiv0ImageResult(
 			`h3-image "a cat" --output "${output}"`,
@@ -205,14 +208,17 @@ describe("qdiv0 image generation", () => {
 		);
 
 		assert.equal(result.level, "info");
-		assert.equal(calls.length, 1);
-		assert.equal(calls[0]!.url, imageUrl);
-		assert.equal(calls[0]!.method, "POST");
-		assert.equal(calls[0]!.headers.get("authorization"), `Bearer ${fakeUserKey}`);
-		assert.equal(calls[0]!.headers.get("x-account-id"), "acct_1");
-		assert.equal(calls[0]!.headers.get("content-type"), "application/json");
-		assert.deepEqual(JSON.parse(String(calls[0]!.body)), {
-			model: "h3-image",
+		assert.equal(calls.length, 2);
+		assert.equal(calls[0]!.url, servingUrl);
+		assert.equal(calls[0]!.method, "GET");
+		const post = calls[1]!;
+		assert.equal(post.url, imageUrl);
+		assert.equal(post.method, "POST");
+		assert.equal(post.headers.get("authorization"), `Bearer ${fakeUserKey}`);
+		assert.equal(post.headers.get("x-account-id"), "acct_1");
+		assert.equal(post.headers.get("content-type"), "application/json");
+		assert.deepEqual(JSON.parse(String(post.body)), {
+			model: "subscription:minimax/h3-image",
 			prompt: "a cat",
 		});
 		assert.equal(existsSync(output), true);
@@ -260,7 +266,10 @@ describe("qdiv0 image generation", () => {
 	});
 
 	it("explains the personal key requirement on 403 and never leaks the key", async () => {
-		const { fetchImpl } = makeFetch(() => jsonResponse({ message: "forbidden" }, 403));
+		const { fetchImpl } = makeFetch((call) => {
+			if (call.url === servingUrl) return jsonResponse(catalogFixture);
+			return jsonResponse({ message: "forbidden" }, 403);
+		});
 		const result = await qdiv0ImageResult('h3-image "a cat"', fakeCtx(), {
 			fetchImpl,
 			readStoredCredential: noStoredCredential,
@@ -272,7 +281,10 @@ describe("qdiv0 image generation", () => {
 
 	it("reports a failed response as an error and never writes an image", async () => {
 		const output = join(tempRoot, "never.png");
-		const { fetchImpl } = makeFetch(() => jsonResponse({ message: "runtime failure" }, 502));
+		const { fetchImpl } = makeFetch((call) => {
+			if (call.url === servingUrl) return jsonResponse(catalogFixture);
+			return jsonResponse({ message: "runtime failure" }, 502);
+		});
 		const result = await qdiv0ImageResult(`h3-image "a cat" --output "${output}"`, fakeCtx(), {
 			fetchImpl,
 			readStoredCredential: noStoredCredential,
@@ -286,7 +298,10 @@ describe("qdiv0 image generation", () => {
 
 	it("treats payloads without base64 image data as an error", async () => {
 		for (const payload of [{ data: [] }, { data: [{ url: "https://example.test/x.png" }] }, { nope: true }]) {
-			const { fetchImpl } = makeFetch(() => jsonResponse(payload));
+			const { fetchImpl } = makeFetch((call) => {
+				if (call.url === servingUrl) return jsonResponse(catalogFixture);
+				return jsonResponse(payload);
+			});
 			const result = await qdiv0ImageResult('h3-image "a cat"', fakeCtx(), {
 				fetchImpl,
 				readStoredCredential: noStoredCredential,
@@ -347,7 +362,10 @@ describe("qdiv0 image generation", () => {
 
 	it("tool maps parameters and command parses flags into the same result", async () => {
 		const bytes = pngBytes();
-		const { fetchImpl, calls } = makeFetch(() => imageResponse(bytes));
+		const { fetchImpl, calls } = makeFetch((call) => {
+			if (call.url === servingUrl) return jsonResponse(catalogFixture);
+			return imageResponse(bytes);
+		});
 		const tool = makeTool({ fetchImpl, readStoredCredential: noStoredCredential });
 		const output = join(tempRoot, "tool.png");
 		const toolCtx = fakeCtx();
@@ -360,7 +378,7 @@ describe("qdiv0 image generation", () => {
 		);
 		assert.match(outputResult.content[0]!.text, /tool\.png/);
 		assert.equal(existsSync(output), true);
-		assert.equal(calls.length, 1);
+		assert.equal(calls.filter((call) => call.url === imageUrl).length, 1);
 
 		const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
 		const commandOutput = join(tempRoot, "cmd.png");
