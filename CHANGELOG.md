@@ -4,7 +4,7 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.26.0] - 2026-12-20
+## [0.28.0] - 2026-12-20
 
 ### Added
 
@@ -14,14 +14,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- `src/provider.ts` wraps the pi-ai stream options with the recovery fetch and stream-event observer while preserving caller hooks, the payload sanitizer and the spend soft-budget gate; new recovery and diagnostics logic lives in `src/failure-recovery.ts`, and the extension registers `/qdiv0:diagnostics` alongside the merged spend, budget and deferred-tool commands and tools.
+- `src/provider.ts` wraps the pi-ai stream options with the recovery fetch and stream-event observer while preserving caller hooks, the payload sanitizer and the spend soft-budget gate; new recovery and diagnostics logic lives in `src/failure-recovery.ts`, and the extension registers `/qdiv0:diagnostics` alongside the merged spend, budget, image-edit and deferred-tool commands and tools.
 - README, `docs/README.md` and the new `docs/failure-recovery.md` document the handled failure modes, observed Pi retry/compaction semantics, diagnostic fields, redaction and unverified gateway-shape limitations.
-- `package.json` and `package-lock.json` are bumped to 0.26.0.
+- `package.json` and `package-lock.json` are bumped to 0.28.0.
 
 ### Fixed
 
 - Aborted chat results, including abort before the first token and results without `errorMessage`, keep `stopReason: "aborted"` and record aborted diagnostics instead of empty-response guidance.
 - After the bounded pre-stream retry or cap skip, the final error response is marked non-retryable for pi-ai's provider retry layer so nonzero `maxRetries` cannot push total HTTP attempts past two, while first non-transient responses keep configured retries.
+
+## [0.27.0] - 2026-12-20
+
+### Added
+
+- `qdiv0_image_edit` and `/qdiv0:image-edit` edit a local reference photo through the documented `POST /v1/images/edits` multipart endpoint: required `model`, `prompt` and `image`; optional `mask`, `strength` (0–1), `size`, `seed`, `num_inference_steps` (1–200) and `guidance_scale` (0–20). `image` and `mask` are local `png`, `jpg`, `jpeg` or `webp` files (readable regular files up to a 50 MiB client cap) validated before any request with a warning and `Nothing was sent.` The response `b64_json` images are decoded and saved to `outputPath` or numbered files, reporting each path and byte size; no file is written on error. Auth, `X-Account-Id`, personal-key 401/403 messages, 402/balance billing hints naming the complementary serving variant, clear timeout errors and no-retry behavior match `qdiv0_image`.
+- `qdiv0_image` and `qdiv0_image_edit` resolve short model aliases through `GET /v1/serving-endpoints` with the shared preference order (`subscription:`, unprefixed, `public:`, `unlimited:`); exact endpoint names and names containing `:` are used as-is, and ambiguous or unmatched aliases fail before any paid request listing the candidates. `qdiv0_image` keeps its JSON request body and defaults unchanged.
+- Both image tools show in their result text the resolved serving name, the billing lane and, only when the serving catalog reports `public_image_price_tiers_eur` for that endpoint, the matching per-image price tier for the requested output area (`generation_per_image` or `editing_per_image`) and the total for the number of images, labelled as an estimate from the serving catalog. Missing tiers or sizes report that no price is reported and never block the call; `/qdiv0:serving` output and `--json` keep their shape.
+
+### Changed
+
+- The tool descriptions, prompt guidelines, `docs/media.md`, `docs/README.md` and the README tool and command tables document image editing, image model aliases and image price visibility.
+- `package.json` and `package-lock.json` are bumped to 0.27.0.
+
+## [0.26.0] - 2026-12-20
+
+### Added
+
+- `qdiv0_video` and `/qdiv0:video` accept the remaining documented video-jobs request fields and send them in the multipart body with their exact names: `seed` (integer >= 0), `width` and `height` (integers from 256 to 5760, provided together), `num_inference_steps` (integer from 1 to 200), `flow_shift` (number >= 0) and `audio_flow_shift` (number >= 0). Every new field is omitted when unset, so a call without new fields sends the same multipart fields in the same order as before. Command flags are `--seed`, `--width`, `--height`, `--num-inference-steps`, `--flow-shift` and `--audio-flow-shift`.
+- `references` now also accepts local video files (`mp4`, `mov`, `webm`, `m4v` or `mkv`, each up to 50 MB) in addition to images (each up to 30 MB), and a new `audio_reference` field / `--audio-reference <path>` attaches a local `wav`, `mp3`, `m4a`, `ogg` or `flac` reference (up to 15 MB) as `audio_reference`. The documented limits are enforced locally before any request with `Nothing was sent.` warnings: `fl2va` up to 2 images; `ref2va` up to 9 images, 3 videos and 12 references in total; video references and `audio_reference` only with `ref2va`; `audio_reference` requires at least one image or video reference; references plus audio reference at most 64 MB.
+- `qdiv0_video` with `action: "list"` (no `jobId`) and `/qdiv0:video --list` list the account's recent video jobs from `GET /video-jobs` (up to 100), printing each job's id, status, model when returned and created time, plus a hint to check one with `--job <id>`; empty lists and gateway errors are reported clearly. Existing `jobId` actions stay unchanged.
+- `docs/video.md` documents the new fields, reference limits, listing example and `GET /video-jobs`; the tool description, prompt guidelines, usage text and README tables cover the new fields and `--list`.
+
+### Changed
+
+- `package.json` and `package-lock.json` are bumped to 0.26.0.
 
 ## [0.25.0] - 2026-12-20
 

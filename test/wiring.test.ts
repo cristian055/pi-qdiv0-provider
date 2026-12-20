@@ -9,13 +9,13 @@ import type { Qdiv0Provider } from "../src/provider.ts";
 const commands = [
 	"credits", "spend", "budget", "deployments", "gpus", "me", "accounts", "account-use", "models", "serving", "serving-create",
 	"balance", "pricing", "deployment", "usage", "create", "start", "stop", "delete", "update", "preview",
-	"scale", "keys", "key-create", "key-revoke", "wait", "model-filter", "video", "image", "speech", "transcribe", "diagnostics",
+	"scale", "keys", "key-create", "key-revoke", "wait", "model-filter", "video", "image", "image-edit", "speech", "transcribe", "diagnostics",
 ];
 const tools = [
 	"qdiv0_deployments", "qdiv0_gpus", "qdiv0_spend", "qdiv0_budget", "qdiv0_me", "qdiv0_accounts", "qdiv0_models", "qdiv0_serving",
 	"qdiv0_serving_create", "qdiv0_balance", "qdiv0_pricing", "qdiv0_deployment", "qdiv0_usage", "qdiv0_create",
 	"qdiv0_start", "qdiv0_stop", "qdiv0_delete", "qdiv0_update", "qdiv0_preview", "qdiv0_scale", "qdiv0_keys",
-	"qdiv0_key_create", "qdiv0_key_revoke", "qdiv0_wait", "qdiv0_use_reset", "qdiv0_video", "qdiv0_image", "qdiv0_speech", "qdiv0_transcribe",
+	"qdiv0_key_create", "qdiv0_key_revoke", "qdiv0_wait", "qdiv0_use_reset", "qdiv0_video", "qdiv0_image", "qdiv0_image_edit", "qdiv0_speech", "qdiv0_transcribe",
 ];
 const writeTools = [
 	"qdiv0_create", "qdiv0_start", "qdiv0_stop", "qdiv0_delete", "qdiv0_update", "qdiv0_scale",

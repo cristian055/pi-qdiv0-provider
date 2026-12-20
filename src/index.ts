@@ -4,6 +4,7 @@ import { registerDiagnosticsCommand } from "./failure-recovery.ts";
 import { registerCreditsCommand, type CreditsContext } from "./credits.ts";
 import { registerDeploymentsCommands } from "./deployments.ts";
 import { registerImageCommands, registerImageTools } from "./image.ts";
+import { registerImageEditCommands, registerImageEditTools } from "./image-edit.ts";
 import { registerSpeechCommands, registerSpeechTools } from "./speech.ts";
 import { registerTranscribeCommands, registerTranscribeTools } from "./transcribe.ts";
 import { registerDocumentTools, type Qdiv0UsageRecord } from "./documents.ts";
@@ -121,6 +122,7 @@ export default async function qdiv0ProviderExtension(
 		registerWaitCommands(commandPi, opts);
 		registerVideoCommands(commandPi, opts);
 		registerImageCommands(commandPi, opts);
+		registerImageEditCommands(commandPi, opts);
 		registerSpeechCommands(commandPi, opts);
 		registerTranscribeCommands(commandPi, opts);
 		registerDiagnosticsCommand(commandPi);
@@ -169,6 +171,7 @@ export default async function qdiv0ProviderExtension(
 		registerWaitTools(toolPi, opts);
 		registerVideoTools(toolPi, opts);
 		registerImageTools(toolPi, opts);
+		registerImageEditTools(toolPi, opts);
 		registerSpeechTools(toolPi, opts);
 		registerTranscribeTools(toolPi, opts);
 		registerWebSearchTools(toolPi, { fetchImpl: deps.fetchImpl, spend: spendTracker });
