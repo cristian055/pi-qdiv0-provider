@@ -36,6 +36,7 @@ import {
 	registerSpendTools,
 	setActiveSpendTracker,
 } from "./spend.ts";
+import { createToolSurface, type Qdiv0ToolInfo } from "./tool-exposure.ts";
 import { registerDeploymentsTools, type Qdiv0ToolDefinition } from "./tools.ts";
 import {
 	QDIV0_API_KEY_ENV,
@@ -58,6 +59,9 @@ export interface ExtensionAPI {
 	registerTool?(tool: Qdiv0ToolDefinition): void;
 	appendUsage?(record: Qdiv0UsageRecord): void;
 	on?(event: string, handler: (...args: any[]) => unknown): void;
+	getActiveTools?(): string[];
+	getAllTools?(): Qdiv0ToolInfo[];
+	setActiveTools?(names: string[]): void;
 	sendMessage?(
 		message: { customType: string; content: string; display?: boolean },
 		options?: { triggerTurn?: boolean },
@@ -121,8 +125,17 @@ export default async function qdiv0ProviderExtension(
 	}
 
 	if (typeof pi.registerTool === "function") {
+		// Daily qdiv0 tools stay direct; infrequent ones are deferred and discovered through Pi's
+		// tool_search, with a direct fallback on hosts without that discovery surface.
+		const toolSurface = createToolSurface({
+			registerTool: (tool) => pi.registerTool!(tool),
+			on: typeof pi.on === "function" ? pi.on.bind(pi) : undefined,
+			getAllTools: typeof pi.getAllTools === "function" ? pi.getAllTools.bind(pi) : undefined,
+			getActiveTools: typeof pi.getActiveTools === "function" ? pi.getActiveTools.bind(pi) : undefined,
+			setActiveTools: typeof pi.setActiveTools === "function" ? pi.setActiveTools.bind(pi) : undefined,
+		});
 		const toolPi = {
-			registerTool: pi.registerTool.bind(pi),
+			registerTool: (tool: Qdiv0ToolDefinition) => void toolSurface.register(tool),
 			appendUsage: (record: Qdiv0UsageRecord) => {
 				try {
 					spendTracker.recordAuxiliaryUsage(record as never);
@@ -132,6 +145,11 @@ export default async function qdiv0ProviderExtension(
 				if (typeof pi.appendUsage === "function") pi.appendUsage(record);
 			},
 		};
+		if (typeof pi.on === "function") {
+			pi.on("session_start", () => {
+				toolSurface.ensureDiscovery();
+			});
+		}
 		registerSpendTools(toolPi, { tracker: spendTracker });
 		const opts = { fetchImpl: deps.fetchImpl, accountId, spend: spendTracker };
 		registerDeploymentsTools(toolPi, { fetchImpl: deps.fetchImpl, accountId });

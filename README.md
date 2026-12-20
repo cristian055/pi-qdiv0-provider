@@ -111,7 +111,7 @@ Entries are exact model ids or patterns with `*` wildcards, compared without cas
 
 ## Agent tools
 
-On Pi builds that support `pi.registerTool`, the plugin registers these read and write tools for the agent:
+On Pi builds that support `pi.registerTool`, the plugin registers these read and write tools for the agent. By default only `qdiv0_read_document` and `qdiv0_web_search` are visible to the model; the other 29 tools (including `qdiv0_spend` and `qdiv0_budget`) keep their names and behavior but are deferred, and the agent discovers and loads one on demand with Pi's `tool_search` tool, which the plugin turns on at session start. Commands are not affected: every `/qdiv0:*` command works as before. On Pi builds without `tool_search`, every tool falls back to being declared directly. Details and the measured reduction: [docs/tool-exposure.md](docs/tool-exposure.md).
 
 | Tool | What it does |
 | --- | --- |

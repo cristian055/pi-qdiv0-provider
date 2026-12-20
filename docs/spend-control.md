@@ -31,6 +31,8 @@ The report also shows the active soft budget and its remaining AI credits when o
 
 `--json` returns the structured budget, per-turn and session totals.
 
+Both spend tools (`qdiv0_spend`, `qdiv0_budget`) register as deferred tools like the other infrequent qdiv0 tools, so they are discovered with Pi's `tool_search` unless the host falls back to direct tools; the commands are always available. See [tool-exposure.md](tool-exposure.md).
+
 ## Soft budget
 
 Set an AI-credit soft budget for the session:
