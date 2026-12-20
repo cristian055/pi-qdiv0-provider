@@ -12,7 +12,9 @@ import {
 	requiredCreditsFromError,
 	ZERO_SPENT_LINE,
 } from "../src/insufficient-credits.ts";
+import { memoryAutoResetStore } from "../src/auto-reset.ts";
 import {
+	ALWAYS_AUTO_OPTION,
 	createResetOfferState,
 	errorMessageWithResetHint,
 	NOT_NOW_OPTION,
@@ -450,7 +452,14 @@ function offerHost() {
 }
 
 function offerOptions(fetchImpl: typeof fetch, now: () => number): ResetOfferOptions {
-	return { fetchImpl, readStoredCredential: noStoredCredential, now, lookupTimeoutMs: 50 };
+	// Automatic resets stay off in memory, so these tests never read the user's qdiv0.json.
+	return {
+		fetchImpl,
+		readStoredCredential: noStoredCredential,
+		now,
+		lookupTimeoutMs: 50,
+		autoReset: { store: memoryAutoResetStore() },
+	};
 }
 
 describe("interactive reset offer after a 402", () => {
@@ -475,7 +484,7 @@ describe("interactive reset offer after a 402", () => {
 				"Restores up to 120 spent credits.",
 			].join("\n"),
 		);
-		assert.deepEqual(selects[0]?.options, [USE_RESET_OPTION, NOT_NOW_OPTION]);
+		assert.deepEqual(selects[0]?.options, [USE_RESET_OPTION, ALWAYS_AUTO_OPTION, NOT_NOW_OPTION]);
 		assert.equal(confirms.length, 0, "the modal is the only confirmation");
 		assert.equal(calls.filter((c) => c.method === "POST").length, 1);
 		assert.equal(calls.find((c) => c.method === "POST")?.url, redeemUrl);

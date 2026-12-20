@@ -1,3 +1,11 @@
+import {
+	createAutoResetRunState,
+	fileAutoResetStore,
+	runAutoReset,
+	type AutoResetConfig,
+	type AutoResetStore,
+} from "./auto-reset.ts";
+import { enabledText, pickReserve } from "./auto-reset-command.ts";
 import { QDIV0_PROVIDER_ID } from "./catalog.ts";
 import type { ConfirmContext } from "./confirm.ts";
 import {
@@ -29,6 +37,8 @@ export const RESET_OFFER_COOLDOWN_MS = 60_000;
 /** After a confirmed reset, ignore new signals for two minutes so a slow refresh cannot re-prompt. */
 export const RESET_SUPPRESSION_MS = 2 * 60_000;
 export const USE_RESET_OPTION = "Use 1 reset";
+/** Turns automatic resets on (after asking for the reserve) and resets now. */
+export const ALWAYS_AUTO_OPTION = "Always reset automatically";
 export const NOT_NOW_OPTION = "Not now";
 export const RESET_MESSAGE_TYPE = "qdiv0-banked-reset";
 export const RESET_RESUME_MESSAGE =
@@ -55,6 +65,13 @@ export interface ResetOfferOptions extends ResetsOptions {
 	lookupCacheTtlMs?: number;
 	/** Shared state wired by the extension so the error rewrite and the modal share one lookup. */
 	state?: ResetOfferState;
+	/** Automatic resets: where `autoReset` is read and saved, and where the cross-session lock lives. */
+	autoReset?: {
+		store?: AutoResetStore;
+		dir?: () => string;
+		lockWaitMs?: number;
+		lockPollMs?: number;
+	};
 }
 
 export interface ResetOfferContext extends ConfirmContext, Qdiv0KeyContext {
@@ -62,6 +79,7 @@ export interface ResetOfferContext extends ConfirmContext, Qdiv0KeyContext {
 	model?: { provider?: string; id?: string };
 	ui: ConfirmContext["ui"] & {
 		select?(title: string, options: string[]): Promise<string | undefined>;
+		input?(title: string, placeholder?: string): Promise<string | undefined>;
 		notify?(message: string, type?: "info" | "warning" | "error"): void;
 	};
 }
@@ -212,6 +230,8 @@ export function registerResetOffer(pi: ResetOfferHost, options: ResetOfferOption
 	let cooldownUntil = 0;
 	let suppressUntil = 0;
 	let prompting = false;
+	const autoStore = options.autoReset?.store ?? fileAutoResetStore();
+	const autoState = createAutoResetRunState();
 
 	function noteContext(ctx: ResetOfferContext | undefined): void {
 		if (!isQdiv0Model(ctx)) return;
@@ -225,12 +245,66 @@ export function registerResetOffer(pi: ResetOfferHost, options: ResetOfferOption
 		pendingError = input.message ?? "";
 	}
 
+	function notifier(ctx: ResetOfferContext): (text: string, level: "info" | "warning" | "error") => void {
+		return typeof ctx.ui?.notify === "function" ? ctx.ui.notify.bind(ctx.ui) : () => {};
+	}
+
+	/** Runs the automatic reset; true when the interrupted task was resumed. */
+	async function autoReset(ctx: ResetOfferContext, errorText: string, config: AutoResetConfig): Promise<boolean> {
+		const notify = notifier(ctx);
+		try {
+			const snapshot = await cachedResetLookup(state, errorText, options);
+			const result = await runAutoReset({
+				ctx,
+				config,
+				state: autoState,
+				snapshot,
+				errorText,
+				options: { ...options, readStoredCredential: options.readStoredCredential ?? noStoredCredential },
+				dir: options.autoReset?.dir,
+				lockWaitMs: options.autoReset?.lockWaitMs,
+				lockPollMs: options.autoReset?.lockPollMs,
+			});
+			notify(result.text, result.level);
+			if (!result.resumeMessage) return false;
+			pi.sendMessage?.(
+				{ customType: RESET_MESSAGE_TYPE, content: result.resumeMessage, display: true },
+				{ triggerTurn: true },
+			);
+			return true;
+		} catch {
+			notify("Could not run the automatic qdiv0 reset.", "warning");
+			return false;
+		}
+	}
+
+	function decline(): void {
+		declined = true;
+		declinedAt = now();
+		cooldownUntil = declinedAt + RESET_OFFER_COOLDOWN_MS;
+	}
+
 	async function handleSettled(ctx: ResetOfferContext): Promise<void> {
 		if (prompting || !pending) return;
 		const errorText = pendingError;
 		pending = false;
 		pendingError = "";
-		if (!isQdiv0Model(ctx) || declined || now() < suppressUntil || now() < cooldownUntil) return;
+		if (!isQdiv0Model(ctx)) return;
+		const auto = autoStore.read().config;
+		if (auto.enabled) {
+			prompting = true;
+			try {
+				// With automatic resets on, a blocked or failed attempt falls back to the modal or hint below.
+				if (await autoReset(ctx, errorText, auto)) return;
+			} finally {
+				prompting = false;
+			}
+		}
+		await offerModal(ctx, errorText, auto.enabled);
+	}
+
+	async function offerModal(ctx: ResetOfferContext, errorText: string, autoEnabled: boolean): Promise<void> {
+		if (declined || now() < suppressUntil || now() < cooldownUntil) return;
 		// The text line appended to the error message is the fallback without a UI.
 		if (ctx.hasUI !== true || typeof ctx.ui?.select !== "function") return;
 		prompting = true;
@@ -239,17 +313,36 @@ export function registerResetOffer(pi: ResetOfferHost, options: ResetOfferOption
 			if (!summary) return;
 			const title = buildResetOfferModal(summary, now());
 			if (!title) return;
+			const choices = autoEnabled
+				? [USE_RESET_OPTION, NOT_NOW_OPTION]
+				: [USE_RESET_OPTION, ALWAYS_AUTO_OPTION, NOT_NOW_OPTION];
 			let choice: string | undefined;
 			try {
-				choice = await ctx.ui.select(title, [USE_RESET_OPTION, NOT_NOW_OPTION]);
+				choice = await ctx.ui.select(title, choices);
 			} catch {
 				choice = undefined;
 			}
-			const notify = typeof ctx.ui.notify === "function" ? ctx.ui.notify.bind(ctx.ui) : () => {};
+			const notify = notifier(ctx);
+			if (choice === ALWAYS_AUTO_OPTION) {
+				const count = activeResets(summary, now()).reduce((sum, reset) => sum + reset.remaining, 0);
+				const keepResets = await pickReserve(ctx, count);
+				if (keepResets === undefined) {
+					decline();
+					notify("Automatic resets stay off; no reset was used.", "info");
+					return;
+				}
+				try {
+					autoStore.save({ enabled: true, keepResets });
+				} catch (error) {
+					notify(error instanceof Error ? error.message : String(error), "warning");
+					return;
+				}
+				notify(enabledText(keepResets, count), "info");
+				await autoReset(ctx, errorText, autoStore.read().config);
+				return;
+			}
 			if (choice !== USE_RESET_OPTION) {
-				declined = true;
-				declinedAt = now();
-				cooldownUntil = declinedAt + RESET_OFFER_COOLDOWN_MS;
+				decline();
 				notify("No reset was used. Run /qdiv0:balance use-reset whenever you want to spend one.", "info");
 				return;
 			}

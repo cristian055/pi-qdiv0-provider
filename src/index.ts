@@ -8,6 +8,7 @@ import { registerTranscribeCommands, registerTranscribeTools } from "./transcrib
 import { registerDocumentTools, type Qdiv0UsageRecord } from "./documents.ts";
 import { qdiv0ActiveAccount, registerAccountsCommands, registerAccountsTools } from "./accounts.ts";
 import { registerApiKeysCommands, registerApiKeysTools } from "./api-keys.ts";
+import { registerAutoResetCommand } from "./auto-reset-command.ts";
 import { registerBillingCommands, registerBillingTools } from "./billing.ts";
 import {
 	createResetOfferState,
@@ -111,6 +112,7 @@ export default async function qdiv0ProviderExtension(
 		});
 		registerServingCommands(commandPi, opts);
 		registerBillingCommands(commandPi, opts);
+		registerAutoResetCommand(commandPi, opts);
 		registerInstanceReadCommands(commandPi, opts);
 		registerInstanceCreateCommands(commandPi, opts);
 		registerInstanceLifecycleCommands(commandPi, opts);
