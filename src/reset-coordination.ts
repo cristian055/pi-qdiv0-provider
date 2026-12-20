@@ -211,8 +211,12 @@ export function creditsRestored(
 		}
 	}
 	if (check.strict) return false;
-	// Only a signal from around the failure: a later one must show up in the balance.
+	// Only a signal from around the failure, and only with credits actually available
+	// (a signal may come from another account or from a redeem that did not apply);
+	// a later signal must show up in the balance.
 	if (
+		fresh.available !== undefined &&
+		fresh.available > 0 &&
 		check.signalAt !== undefined &&
 		check.failedAt !== undefined &&
 		check.signalAt >= check.failedAt - RESET_RACE_WINDOW_MS &&
