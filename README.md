@@ -201,7 +201,7 @@ QDivZero plans are sold by QDivZero, not by this plugin. At the time of writing 
 
 Prices and plan contents change: check <https://qdiv0.com/en/pricing/> and <https://qdiv0.com/en/blog>/.
 
-In Pi, costs are shown with a `$` prefix, but for `qdiv0` these numbers are **AI credits per million tokens**, not US dollars. `unlimited:` models have cost `0`. Run `/qdiv0:credits` to see your allowance. For prompt-cache billing and the warming cost, see [docs/prompt-cache.md](docs/prompt-cache.md).
+In Pi, costs are shown with a `$` prefix, but for `qdiv0` these numbers are **AI credits per million tokens**, not US dollars. `unlimited:` models have cost `0`. Run `/qdiv0:credits` to see your allowance. For prompt-cache billing, the warming cost and the bounded tool-result cap, see [docs/prompt-cache.md](docs/prompt-cache.md).
 
 Run `/qdiv0:spend` (or tool `qdiv0_spend`) for the local spend view: input, cached input, output and reasoning tokens, auxiliary document/web-search calls, media and deployments, separated by AI credits and EUR, with unknown prices marked and never guessed. Set an AI-credit soft budget with `/qdiv0:budget <credits>` (or `QDIV0_SOFT_BUDGET`); before a billable action that would exceed it, Pi asks with the known cost or estimate, and declining sends nothing. Free `unlimited:` calls are never blocked. Details and known limitations (media per-request pricing, euro-balance actions): [docs/spend-control.md](docs/spend-control.md).
 
@@ -216,6 +216,7 @@ For historical local usage across Pi sessions, run `/qdiv0:stats` (or tool `qdiv
 | `QDIV0_DOCUMENT_TIMEOUT_MS` | Optional timeout in milliseconds for `qdiv0_read_document`. Whole digits only, clamped to `1000`–`1800000`; invalid values fall back to the automatic timeout. |
 | `QDIV0_WEB_SEARCH_TIMEOUT_MS` | Optional total time budget in milliseconds for `qdiv0_web_search`. Whole digits only, clamped to `1000`–`1800000`; invalid values fall back to the `90 s` default; an explicit `timeoutMs` wins. |
 | `QDIV0_SOFT_BUDGET` | Optional initial AI-credit soft budget for the session (non-negative number; `off`, blank or invalid means no budget). `/qdiv0:budget` changes it for the live session in memory. |
+| `QDIV0_TOOL_RESULT_MAX_BYTES` | Optional cap in UTF-8 bytes for the text of each new tool result while a qdiv0 model is active (default `16384`, minimum `512`; `0`, `off`, `false` or `disabled` turns it off; invalid values fall back to the default). Truncation happens before the result is sent, with a note saying how to read the omitted part; it never rewrites earlier turns. See [docs/prompt-cache.md](docs/prompt-cache.md). |
 | `PI_CODING_AGENT_DIR` | Pi's agent directory; the model filter and the `autoReset` setting live there in `qdiv0.json`, next to the reset signal and lock files shared by Pi sessions (default `~/.pi/agent`). |
 
 Neither key is ever logged, printed, or sent anywhere except as the `Authorization: Bearer` header to the qdiv0 API.

@@ -42,6 +42,7 @@ import {
 } from "./spend.ts";
 import { registerStatsCommands, registerStatsTools } from "./stats-cli.ts";
 import { createToolSurface, type Qdiv0ToolInfo } from "./tool-exposure.ts";
+import { registerToolResultCap } from "./tool-result-cap.ts";
 import { registerDeploymentsTools, type Qdiv0ToolDefinition } from "./tools.ts";
 import {
 	QDIV0_API_KEY_ENV,
@@ -93,6 +94,8 @@ export default async function qdiv0ProviderExtension(
 	registerSpendHooks(pi, spendTracker, { contextHolder: spendContextHolder });
 	// Registered before the provider so the legacy fallback path keeps the cache warm too.
 	registerCacheWarming(pi);
+	// Caps oversized new tool results before they enter the transcript (cache-safe: no history rewrite).
+	registerToolResultCap(pi);
 	// Shared so one failed request does at most one reset lookup across rewrite and modal.
 	const resetOfferState = createResetOfferState();
 	// One reset restores the whole account: every Pi session on this machine shares the

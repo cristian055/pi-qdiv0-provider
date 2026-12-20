@@ -45,6 +45,18 @@ How the plugin keeps the cache warm:
 
 A replay costs one cache read of the prompt plus one output token. On free `unlimited:` models that is 0 credits. On paid models it is the cached-input price (usually 10–20% of the input price) of the prompt, up to 3 times per idle break, against a miss that bills the whole prompt at the full input price.
 
+## Bounding large new tool results
+
+Large tool results (whole-file reads, long shell output, broad searches) enter the transcript as new input on the next request, and every later request re-reads them at the cached rate. The plugin caps the text of each **new** tool result while a qdiv0 model is active, in Pi's `tool_result` hook, before the result is persisted or sent. Results already in the transcript are never rewritten: the prompt prefix stays byte-identical, so earlier requests keep their cache hits. The cap is deterministic (it depends only on the result text and the byte limit, never on history, counters or time), so a retry or branch produces the same bytes.
+
+- Default limit: `16 KiB` of UTF-8 text (about 4,096 tokens at the 4-bytes-per-token estimate), including the note that explains the cut. Set `QDIV0_TOOL_RESULT_MAX_BYTES` to another whole number of bytes (`512` or more), or to `0`, `off`, `false` or `disabled` to turn the cap off. Unset, blank or invalid values use the default.
+- Side: `read`, `grep`, `find`, `ls`, `mem_search`, web-search and other search-style results keep their **head** (the model can continue with `read` offset/limit or a narrower search). `bash`, `bash_background`, `powershell` and `codemode` keep their **tail**, where errors and final lines are.
+- The truncation note is added only when a result is actually cut, so the system prompt and tool definitions gain no head tokens. It states the original size, the cap, which side was kept, and how to get the omitted part.
+- Pi's `structuredContent` is carried over when the tool supplied it; `details`, `isError` and `usage` are left untouched. Non-text blocks (images) are not counted or dropped.
+- The cap applies only when the active model's provider is `qdiv0`; sessions on other providers are left alone.
+
+This is not a cache-aware compaction: it does not summarize old turns or change what was already sent. It only prevents a single oversized result from adding tens of thousands of tokens at once. The synthetic before/after benchmark lives in `scripts/cache-bounded-reads-bench.ts` (`node scripts/cache-bounded-reads-bench.ts`).
+
 ## Does it really cache?
 
 The free `unlimited:` models now cache on the gateway too: `unlimited:fusion` sessions report cache reads (observed 2026-12-15). Earlier, on 2026-12-13, the gateway reported `cached_tokens` 0 for them.
