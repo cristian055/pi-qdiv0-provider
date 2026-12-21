@@ -38,6 +38,12 @@ Every pull request that changes `src/` must:
 
 CI enforces this: a pull request that touches `src/` without raising the version fails the version guard. Documentation-only pull requests need no bump and no changelog entry.
 
+## Release
+
+Maintainers trigger a release from GitHub: **Actions → Release → Run workflow** on `main`. The workflow runs `npm test` and `npm run typecheck`, publishes the version already in `package.json` to npm through Trusted Publishing (OIDC, no npm token), then creates the tag `vX.Y.Z` on that commit and the GitHub release with the matching `CHANGELOG.md` section as notes. A failed publish never leaves a tag behind, and it is safe to run the workflow twice for the same version: the second run finds the version published and the release present and changes nothing.
+
+One-time setup on npmjs.com, in the package settings: set **Trusted Publisher** to GitHub Actions with owner `cristian055`, repository `pi-qdiv0-provider`, workflow `release.yml`, and allow the direct `npm publish` command. After that, no maintainer needs to run `npm login` or answer a passkey prompt to release.
+
 ## Write in English
 
 Code, comments, commit messages and documentation are in English.
