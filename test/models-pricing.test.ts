@@ -220,6 +220,17 @@ describe("qdiv0 chat model prices", () => {
 		assert.equal(calls.length, 0);
 	});
 
+	it("warns when --public is combined with --catalog instead of silently ignoring it", async () => {
+		const { fetchImpl, calls } = liveFetch();
+		const result = await qdiv0ModelsResult("--catalog --public", fakeCtx(), {
+			fetchImpl,
+			readStoredCredential: noStoredCredential,
+		});
+		assert.equal(result.level, "warning");
+		assert.match(result.text, /--public cannot be combined with --catalog/);
+		assert.equal(calls.length, 0);
+	});
+
 	it("warns without a key and sends nothing", async () => {
 		delete process.env.QDIV0_API_KEY;
 		delete process.env.QDIV0_USER_API_KEY;
@@ -701,6 +712,27 @@ describe("qdiv0_models price tool", () => {
 		assert.equal(parsed.query, "1214");
 		assert.equal(parsed.total, 1);
 		assert.equal(parsed.models[0]?.id, "subscription:deepseek/deepseek-v4.1-flash-1214");
+	});
+	it("warns when catalog and public are both requested through the tool", async () => {
+		const tools = new Map<string, { execute: Function }>();
+		const { fetchImpl, calls } = liveFetch();
+		registerModelsTools(
+			{
+				registerTool: (tool) => {
+					tools.set(tool.name, tool as never);
+				},
+			},
+			{ fetchImpl, readStoredCredential: noStoredCredential },
+		);
+		const out = await tools.get("qdiv0_models")?.execute(
+			"call-5",
+			{ catalog: true, public: true },
+			undefined,
+			undefined,
+			fakeCtx(),
+		);
+		assert.match(out.content[0].text, /--public cannot be combined with --catalog/);
+		assert.equal(calls.length, 0);
 	});
 });
 

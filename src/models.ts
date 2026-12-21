@@ -173,7 +173,7 @@ function parseModelsArgs(
 		json,
 		limit,
 		query: queryWords.join(" "),
-		includePublic: catalog ? false : includePublic,
+		includePublic,
 	};
 }
 
@@ -268,6 +268,12 @@ export async function qdiv0ModelsResult(
 	const parsed = parseModelsArgs(args);
 	if ("error" in parsed) {
 		return { text: `Invalid value for ${parsed.error.flag}: ${parsed.error.value}`, level: "warning" };
+	}
+	if (parsed.catalog && parsed.includePublic) {
+		return {
+			text: "--public cannot be combined with --catalog: the raw catalog has no prices",
+			level: "warning",
+		};
 	}
 
 	if (!parsed.catalog) {
