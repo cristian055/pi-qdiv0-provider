@@ -237,6 +237,25 @@ describe("qdiv0 tool exposure", () => {
 		}
 	});
 
+	it("finds qdiv0_models for deepseek price and model cost queries", async () => {
+		const pi = new FakePi();
+		await installBuiltInToolSearch(pi);
+		await load(pi);
+		pi.fire("session_start");
+		const toolSearch = pi.tools.get("tool_search");
+		assert.ok(toolSearch, "built-in tool_search must be registered");
+
+		for (const query of ["deepseek price", "model cost"]) {
+			const baseActive = pi.getActiveTools().filter((name) => !deferredToolNames.includes(name));
+			pi.setActiveTools(baseActive);
+			const result = await toolSearch.execute!("1", { query, limit: 8 }, undefined, undefined, {});
+			assert.ok(
+				result.details?.loaded.includes("qdiv0_models"),
+				`tool_search must find qdiv0_models for "${query}", loaded ${JSON.stringify(result.details?.loaded)}`,
+			);
+		}
+	});
+
 	it("falls back to direct tools when the host has no tool_search", async () => {
 		const pi = new FakePi();
 		await load(pi);

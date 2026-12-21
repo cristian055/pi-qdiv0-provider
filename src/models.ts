@@ -14,6 +14,7 @@ import {
 	classifyServingEndpoint,
 	nameStatesBillingLane,
 } from "./media-catalog.ts";
+import { qdiv0ChatPricesResult } from "./model-prices.ts";
 
 const MODELS_PATH = "/models";
 const SERVING_PATH = "/serving-endpoints";
@@ -26,6 +27,8 @@ const REDACTED = "[redacted]";
 const SECRET_KEYS = new Set(["plaintext_key"]);
 const LIMIT_FLAG = "--limit";
 const JSON_FLAG = "--json";
+const CATALOG_FLAG = "--catalog";
+const PUBLIC_FLAG = "--public";
 
 export interface Qdiv0ModelsResultText {
 	text: string;
@@ -38,13 +41,20 @@ export interface Qdiv0ModelsOptions {
 	readStoredCredential?: StoredCredentialReader;
 	/** Active account id, sent as X-Account-Id when set. */
 	accountId?: () => string | undefined;
+	/** Fixture or override payload for Pi's models-store.json offline fallback. */
+	modelsStore?: unknown;
+	/** Injectable clock for the live price view fetchedAt timestamp. */
+	now?: () => number;
 }
 
 export interface RegisterModelsCommandsOptions extends Qdiv0ModelsOptions {}
 
 export interface Qdiv0ModelsToolParams {
+	query?: string;
 	limit?: number;
 	json?: boolean;
+	public?: boolean;
+	catalog?: boolean;
 }
 
 export interface Qdiv0ServingToolParams {
@@ -110,30 +120,61 @@ function clampLimit(limit: number): number {
 	return Math.min(MAX_LIMIT, Math.max(MIN_LIMIT, limit));
 }
 
-/** Parses `--limit N` and `--json`; a non-integer limit is returned as an error. */
+interface ParsedModelsArgs {
+	/** The previous raw `/v1/models` catalog view. */
+	catalog: boolean;
+	json: boolean;
+	/** Undefined means every row for the price view and 15 for the catalog view. */
+	limit: number | undefined;
+	query: string;
+	includePublic: boolean;
+}
+
+/**
+ * Parses `--limit N`, `--json`, `--catalog`, `--public` and the optional query words.
+ * Under `--catalog` unknown tokens are ignored, as the previous parser did, so its output is unchanged.
+ */
 function parseModelsArgs(
 	args: string,
-): { limit: number; json: boolean } | { error: { flag: string; value: string } } {
-	const tokens = args.split(/\s+/).filter((token) => token.length > 0);
-	let limit = DEFAULT_LIMIT;
+): ParsedModelsArgs | { error: { flag: string; value: string } } {
+	const rawTokens = args.split(/\s+/).filter((token) => token.length > 0);
+	const catalog = rawTokens.includes(CATALOG_FLAG);
+	const tokens = rawTokens.filter((token) => token !== CATALOG_FLAG);
+	let limit: number | undefined;
 	let json = false;
+	let includePublic = false;
+	const queryWords: string[] = [];
 
 	for (let index = 0; index < tokens.length; index += 1) {
 		const flag = tokens[index];
+		if (flag === undefined) continue;
 		if (flag === JSON_FLAG) {
 			json = true;
 			continue;
 		}
-		if (flag !== LIMIT_FLAG) continue;
-		const value = tokens[index + 1];
-		if (value === undefined) continue;
-		const parsed = Number(value);
-		if (!Number.isInteger(parsed)) return { error: { flag: LIMIT_FLAG, value } };
-		limit = clampLimit(parsed);
-		index += 1;
+		if (flag === PUBLIC_FLAG) {
+			includePublic = true;
+			continue;
+		}
+		if (flag === LIMIT_FLAG) {
+			const value = tokens[index + 1];
+			if (value === undefined) continue;
+			const parsed = Number(value);
+			if (!Number.isInteger(parsed)) return { error: { flag: LIMIT_FLAG, value } };
+			limit = clampLimit(parsed);
+			index += 1;
+			continue;
+		}
+		if (!catalog) queryWords.push(flag);
 	}
 
-	return { limit, json };
+	return {
+		catalog,
+		json,
+		limit,
+		query: queryWords.join(" "),
+		includePublic,
+	};
 }
 
 function parseServingArgs(args: string): { json: boolean } {
@@ -228,10 +269,30 @@ export async function qdiv0ModelsResult(
 	if ("error" in parsed) {
 		return { text: `Invalid value for ${parsed.error.flag}: ${parsed.error.value}`, level: "warning" };
 	}
+	if (parsed.catalog && parsed.includePublic) {
+		return {
+			text: "--public cannot be combined with --catalog: the raw catalog has no prices",
+			level: "warning",
+		};
+	}
 
+	if (!parsed.catalog) {
+		return qdiv0ChatPricesResult(
+			{
+				json: parsed.json,
+				limit: parsed.limit,
+				query: parsed.query,
+				includePublic: parsed.includePublic,
+			},
+			ctx,
+			options,
+		);
+	}
+
+	const catalogLimit = parsed.limit ?? DEFAULT_LIMIT;
 	return runModelsRequest("models", async () => {
 		const models = modelsList(await requestModelsPayload(ctx, MODELS_PATH, "models", options));
-		const shown = models.slice(0, parsed.limit);
+		const shown = models.slice(0, catalogLimit);
 		if (parsed.json) {
 			return { text: jsonOutput({ total: models.length, models: shown }), level: "info" };
 		}
@@ -296,6 +357,11 @@ export async function qdiv0ServingResult(
 /** Converts the tool parameters into the command's argument string, so both share one parser. */
 function modelsArgs(params: Qdiv0ModelsToolParams): string {
 	const args: string[] = [];
+	if (typeof params.query === "string" && params.query.trim().length > 0) {
+		args.push(params.query.trim());
+	}
+	if (params.public === true) args.push(PUBLIC_FLAG);
+	if (params.catalog === true) args.push(CATALOG_FLAG);
 	if (params.limit !== undefined && params.limit !== null) {
 		args.push(`${LIMIT_FLAG} ${String(params.limit)}`);
 	}
@@ -323,7 +389,8 @@ export function registerModelsCommands(
 	options: RegisterModelsCommandsOptions = {},
 ): void {
 	pi.registerCommand("qdiv0:models", {
-		description: "List the qdiv0 model catalog (use --limit N, --json)",
+		description:
+			"Show qdiv0 chat model prices in AI credits per 1M tokens, cheapest first (query, --limit N, --json, --public, --catalog)",
 		handler: async (args, ctx) => {
 			const result = await qdiv0ModelsResult(args, ctx, options);
 			ctx.ui.notify(result.text, result.level);
@@ -369,12 +436,27 @@ export function registerModelsTools(
 		name: "qdiv0_models",
 		label: "qdiv0 Models",
 		description:
-			"List the qdiv0 model catalog (read-only): model id, pipeline tag or capabilities, downloads and GGUF availability. Use limit (1-50, default 15) or json: true for the raw data.",
+			"Show qdiv0 chat model prices and costs (read-only): display name, full id, billing lane, input, cached input and output price per million tokens in AI credits, cheapest first. Covers the chat models usable in Pi (unlimited: are free/included; subscription: cost AI credits) and marks models hidden in /model. Pass query to filter rows by name or id, for example \"deepseek 1214\", public: true for euro-balance public models in their own EUR section, or catalog: true for the raw /v1/models catalog. Uses the account tk_ key and falls back to the saved catalog offline; it is not GPU deployment prices.",
 		parameters: {
 			type: "object",
 			properties: {
-				limit: { type: "integer", description: "How many models to show, 1 to 50 (default 15)." },
-				json: { type: "boolean", description: "Return the models as JSON instead of text lines." },
+				query: {
+					type: "string",
+					description: 'Filter rows by model name or id, for example "deepseek 1214" or "glm".',
+				},
+				limit: {
+					type: "integer",
+					description: "Show at most this many rows, 1 to 50 (default: all).",
+				},
+				public: {
+					type: "boolean",
+					description: "Add the public euro-balance pay-per-use models in their own EUR section.",
+				},
+				catalog: {
+					type: "boolean",
+					description: "Show the previous raw /v1/models catalog instead of prices.",
+				},
+				json: { type: "boolean", description: "Return the price rows as JSON." },
 			},
 			additionalProperties: false,
 		},

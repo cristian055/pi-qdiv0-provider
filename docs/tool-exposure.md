@@ -18,7 +18,7 @@ The other 31 tools stay registered with the same names, parameters, results and 
 - Deployments and serving: `qdiv0_deployments`, `qdiv0_gpus`, `qdiv0_deployment`, `qdiv0_usage`, `qdiv0_create`, `qdiv0_start`, `qdiv0_stop`, `qdiv0_delete`, `qdiv0_update`, `qdiv0_preview`, `qdiv0_scale`, `qdiv0_wait`, `qdiv0_serving`, `qdiv0_serving_create`.
 - Media: `qdiv0_video`, `qdiv0_image`, `qdiv0_image_edit`, `qdiv0_speech`, `qdiv0_transcribe`.
 
-A deferred tool is not declared to the model until it is loaded, so its schema and prompt guidelines cost nothing while it is unused.
+A deferred tool is not declared to the model until it is loaded, so its schema and prompt guidelines cost nothing while it is unused. The `qdiv0_models` description names prices, costs, AI credits, per million tokens and chat models, and its `query` parameter gives `"deepseek 1214"` as an example, so `tool_search` with `deepseek price` or `model cost` loads it. The `qdiv0_pricing` description states that it shows GPU deployment prices in €/hour, not chat prices, and points to `qdiv0_models`.
 
 ## How the other tools are discovered
 

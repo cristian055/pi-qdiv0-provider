@@ -31,7 +31,7 @@ If no key is configured it tells you to run `/login qdiv0` or set `QDIV0_API_KEY
 
 Both `/billing/subscriptions` and its banked-reset redeem endpoint are not in qdiv0's public API reference and could change without notice.
 
-`/qdiv0:pricing [gpus|models] [query] [--json]` (tool `qdiv0_pricing` with `kind` `"gpus"` or `"models"`, optional `query` for models and `json: true`) shows public prices from QDivZero's public endpoints. No key is read or sent. It shows at most 15 rows and accepts only `gpus` (default) or `models`; any other first word shows the usage line. `--json` payloads are capped at 8000 characters with a truncation suffix.
+`/qdiv0:pricing [gpus|models] [query] [--json]` (tool `qdiv0_pricing` with `kind` `"gpus"` or `"models"`, optional `query` for models and `json: true`) shows public GPU deployment prices in €/hour from QDivZero's public endpoints; these are not chat prices. For chat model prices in AI credits per 1M tokens use `/qdiv0:models` or the `qdiv0_models` tool (see [models.md](models.md#chat-model-prices-in-qdiv0models-and-qdiv0_models)). No key is read or sent. It shows at most 15 rows and accepts only `gpus` (default) or `models`; any other first word shows the usage line, which says the prices are GPU deployment prices in €/hour and not chat prices. `--json` payloads are capped at 8000 characters with a truncation suffix.
 
 ## Spend and soft budget
 
