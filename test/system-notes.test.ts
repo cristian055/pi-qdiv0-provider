@@ -128,10 +128,12 @@ describe("mid-session system notes", () => {
 		assert.equal(seen.at(-1), plain);
 	});
 
-	it("no longer declares supportsMidConvoSystemMessages on emitted models", async () => {
+	it("no longer declares supportsMidConvoSystemMessages on emitted models and asks pi-ai for max_tokens", async () => {
 		const provider = await createQdiv0Provider({ resolveApi: async () => ({ stream: () => undefined, streamSimple: () => undefined }) });
 		for (const model of provider.getModels()) {
-			assert.equal((model as { compat?: unknown }).compat, undefined, model.id);
+			const compat = (model as { compat?: Record<string, unknown> }).compat;
+			assert.deepEqual(compat, { maxTokensField: "max_tokens" }, model.id);
+			assert.equal(Object.hasOwn(compat ?? {}, "supportsMidConvoSystemMessages"), false, model.id);
 		}
 	});
 });

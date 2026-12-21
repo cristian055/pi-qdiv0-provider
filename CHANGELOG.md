@@ -4,6 +4,16 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.34.0] - 2026-12-21
+
+### Fixed
+
+- Output caps now reach the gateway: every qdiv0 chat request sends its cap as `max_tokens` instead of `max_completion_tokens`, which the gateway ignores. Mapped models declare `compat.maxTokensField: "max_tokens"` and the request sanitizer rewrites any stray `max_completion_tokens` to `max_tokens` (keeping `max_tokens` when both appear), so the plugin's declared caps actually apply. `subscription:openai/*` models now declare `maxTokens` 8192, the measured effective gateway default on `gpt-6.3-astra`, so no user gets a larger effective cap than before; Qwen 4 models keep 65536 and every other model keeps 16384. `models.json` `modelOverrides[...].maxTokens` and per-request `maxTokens` overrides are respected. See [docs/models.md](docs/models.md).
+
+### Changed
+
+- `package.json` and `package-lock.json` are bumped to 0.34.0.
+
 ## [0.32.0] - 2026-12-20
 
 ### Added

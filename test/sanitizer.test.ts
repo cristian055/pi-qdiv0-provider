@@ -292,6 +292,33 @@ describe("sanitizeQdiv0Payload", () => {
 		});
 	});
 
+	describe("output cap field", () => {
+		const messages = [{ role: "user", content: "hi" }];
+
+		it("renames max_completion_tokens to max_tokens because the gateway ignores the former", () => {
+			const out = sanitizeQdiv0Payload({ model: "m", messages, max_completion_tokens: 256 }) as Record<string, unknown>;
+			assert.equal(out.max_tokens, 256);
+			assert.equal(Object.hasOwn(out, "max_completion_tokens"), false);
+		});
+
+		it("keeps max_tokens and drops max_completion_tokens when both are present", () => {
+			const out = sanitizeQdiv0Payload({
+				model: "m",
+				messages,
+				max_tokens: 32,
+				max_completion_tokens: 64,
+			}) as Record<string, unknown>;
+			assert.equal(out.max_tokens, 32);
+			assert.equal(Object.hasOwn(out, "max_completion_tokens"), false);
+		});
+
+		it("leaves a payload with only max_tokens unchanged", () => {
+			const out = sanitizeQdiv0Payload({ model: "m", messages, max_tokens: 100 }) as Record<string, unknown>;
+			assert.equal(out.max_tokens, 100);
+			assert.equal(Object.hasOwn(out, "max_completion_tokens"), false);
+		});
+	});
+
 	describe("canonical tool order", () => {
 		function tool(name: string, description = `${name} tool`): Record<string, unknown> {
 			return { type: "function", function: { name, description, parameters: { type: "object" } } };

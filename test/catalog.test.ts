@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
 	DEFAULT_CONTEXT_WINDOW,
 	DEFAULT_MAX_TOKENS,
+	OPENAI_SUBSCRIPTION_MAX_TOKENS,
 	QDIV0_BASE_URL,
 	QDIV0_PROMPT_CACHE_SECONDS,
 	QDIV0_PROVIDER_ID,
@@ -71,6 +72,7 @@ describe("qdiv0 catalog", () => {
 		});
 		assert.equal(missingCtx.contextWindow, DEFAULT_CONTEXT_WINDOW);
 		assert.equal(missingCtx.maxTokens, DEFAULT_MAX_TOKENS);
+		assert.deepEqual(missingCtx.compat, { maxTokensField: "max_tokens" });
 		assert.equal(missingCtx.reasoning, true);
 		assert.equal(missingCtx.api, "openai-completions");
 		assert.equal(missingCtx.provider, QDIV0_PROVIDER_ID);
@@ -291,16 +293,29 @@ describe("qdiv0 catalog", () => {
 		}
 	});
 
-	it("sets maxTokens 65536 for the Qwen 4 family and keeps 16384 for every other model", () => {
+	it("sets maxTokens 65536 for the Qwen 4 family, 8192 for subscription OpenAI models and 16384 for every other model", () => {
 		for (const id of ["unlimited:qwen/qwen4-35b", "unlimited:qwen/qwen4-35b-pi"]) {
 			const model = mapToPiModel({ id, capabilities: ["completion", "tools", "vision"] });
 			assert.equal(model.maxTokens, 65536, `${id} maxTokens`);
+			assert.deepEqual(model.compat, { maxTokensField: "max_tokens" }, `${id} compat`);
+		}
+
+		assert.equal(OPENAI_SUBSCRIPTION_MAX_TOKENS, 8192);
+		for (const id of [
+			"subscription:openai/gpt-6.3-astra",
+			"subscription:openai/gpt-6.2-astra",
+			"subscription:openai/gpt-6-luna",
+		]) {
+			const model = mapToPiModel({ id, capabilities: ["completion", "tools", "vision"] });
+			assert.equal(model.maxTokens, 8192, `${id} maxTokens`);
+			assert.deepEqual(model.compat, { maxTokensField: "max_tokens" }, `${id} compat`);
 		}
 
 		for (const id of ["unlimited:qwen/qwen3.6-35b", "subscription:z.ai/glm-5.3-flash"]) {
 			const model = mapToPiModel({ id, capabilities: ["completion", "tools", "vision"] });
 			assert.equal(model.maxTokens, DEFAULT_MAX_TOKENS, `${id} maxTokens`);
 			assert.equal(model.maxTokens, 16384, `${id} maxTokens default`);
+			assert.deepEqual(model.compat, { maxTokensField: "max_tokens" }, `${id} compat`);
 		}
 	});
 

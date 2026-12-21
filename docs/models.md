@@ -5,7 +5,19 @@
 - **Included:** `unlimited:` and `subscription:` chat models (models with the `completion` capability).
 - **Excluded:** `public:` models and non-chat models (for example embeddings, audio transcription and decision models).
 
-`unlimited:` models accept `reasoning_effort` values `none`, `low`, `medium`, `high` and `xhigh`; `minimal` and `max` remain rejected. The plugin maps Pi thinking levels to accepted values: `off` to `none`, `minimal` to `low`, `low` to `low`, `medium` to `high`, `high` to `high`, `xhigh` to `xhigh`. Qwen 4 family models (`unlimited:qwen/qwen4-35b` and every `unlimited:qwen/qwen4-35b-*` variant) have an output cap (`maxTokens`) of 65536; every other model keeps 16384.
+`unlimited:` models accept `reasoning_effort` values `none`, `low`, `medium`, `high` and `xhigh`; `minimal` and `max` remain rejected. The plugin maps Pi thinking levels to accepted values: `off` to `none`, `minimal` to `low`, `low` to `low`, `medium` to `high`, `high` to `high`, `xhigh` to `xhigh`.
+
+## Output token cap
+
+Every qdiv0 chat request sends its output cap as `max_tokens`. The gateway honors `max_tokens` and ignores `max_completion_tokens` (measured on every tested model, stream and non-stream; when both are sent, `max_tokens` wins), so mapped models set pi-ai's `compat.maxTokensField` to `"max_tokens"` and the request sanitizer also rewrites any stray `max_completion_tokens` to `max_tokens`. A request never carries both fields.
+
+Declared output caps (`maxTokens`):
+
+- Qwen 4 family models (`unlimited:qwen/qwen4-35b` and every `unlimited:qwen/qwen4-35b-*` variant): 65536.
+- `subscription:openai/*` models: 8192, the measured effective gateway default on `gpt-6.3-astra`, so declaring it explicitly never raises a user's effective cap (an aborted stream on Astra is billed against the effective cap).
+- Every other model keeps 16384.
+
+User overrides are respected: a `models.json` `providers.qdiv0.modelOverrides["<model id>"].maxTokens` entry replaces the declared cap for that model, and a per-request `maxTokens` from Pi replaces it for that request.
 
 ## Model labels and ranking (Pi 1.10.0+)
 
