@@ -130,7 +130,7 @@ describe("qdiv0 models", () => {
 	it("shows 15 models by default and reports the total", async () => {
 		const { fetchImpl, calls } = fakeFetch(() => jsonResponse(modelsPayload(20)));
 
-		const result = await qdiv0ModelsResult("", fakeCtx(), {
+		const result = await qdiv0ModelsResult("--catalog", fakeCtx(), {
 			fetchImpl,
 			readStoredCredential: noStoredCredential,
 		});
@@ -152,14 +152,14 @@ describe("qdiv0 models", () => {
 
 	it("clamps --limit to the 1 to 50 range", async () => {
 		const low = fakeFetch(() => jsonResponse(modelsPayload(60)));
-		const lowResult = await qdiv0ModelsResult("--limit 0", fakeCtx(), {
+		const lowResult = await qdiv0ModelsResult("--catalog --limit 0", fakeCtx(), {
 			fetchImpl: low.fetchImpl,
 			readStoredCredential: noStoredCredential,
 		});
 		assert.equal(lowResult.text.split("\n")[0], "qdiv0 models: showing 1 of 60");
 
 		const high = fakeFetch(() => jsonResponse(modelsPayload(60)));
-		const highResult = await qdiv0ModelsResult("--limit 100", fakeCtx(), {
+		const highResult = await qdiv0ModelsResult("--catalog --limit 100", fakeCtx(), {
 			fetchImpl: high.fetchImpl,
 			readStoredCredential: noStoredCredential,
 		});
@@ -170,7 +170,7 @@ describe("qdiv0 models", () => {
 	it("warns on a non-integer --limit without calling the API", async () => {
 		const { fetchImpl, calls } = fakeFetch(() => jsonResponse(modelsPayload(3)));
 
-		const result = await qdiv0ModelsResult("--limit abc", fakeCtx(), {
+		const result = await qdiv0ModelsResult("--catalog --limit abc", fakeCtx(), {
 			fetchImpl,
 			readStoredCredential: noStoredCredential,
 		});
@@ -184,7 +184,7 @@ describe("qdiv0 models", () => {
 			jsonResponse({ models: [{ repo_id: "org/bare" }] }),
 		);
 
-		const result = await qdiv0ModelsResult("", fakeCtx(), {
+		const result = await qdiv0ModelsResult("--catalog", fakeCtx(), {
 			fetchImpl,
 			readStoredCredential: noStoredCredential,
 		});
@@ -195,7 +195,7 @@ describe("qdiv0 models", () => {
 	it("renders an empty catalog as a zero header", async () => {
 		const { fetchImpl } = fakeFetch(() => jsonResponse({ models: [] }));
 
-		const result = await qdiv0ModelsResult("", fakeCtx(), {
+		const result = await qdiv0ModelsResult("--catalog", fakeCtx(), {
 			fetchImpl,
 			readStoredCredential: noStoredCredential,
 		});
@@ -206,7 +206,7 @@ describe("qdiv0 models", () => {
 	it("explains that a personal key is needed on 401", async () => {
 		const { fetchImpl } = fakeFetch(() => jsonResponse({ error: "unauthorized" }, 401));
 
-		const result = await qdiv0ModelsResult("", fakeCtx(), {
+		const result = await qdiv0ModelsResult("--catalog", fakeCtx(), {
 			fetchImpl,
 			readStoredCredential: noStoredCredential,
 		});
@@ -218,7 +218,7 @@ describe("qdiv0 models", () => {
 		delete process.env[QDIV0_USER_API_KEY_ENV];
 		const { fetchImpl, calls } = fakeFetch(() => jsonResponse(modelsPayload(1)));
 
-		const result = await qdiv0ModelsResult("", fakeCtx(), {
+		const result = await qdiv0ModelsResult("--catalog", fakeCtx(), {
 			fetchImpl,
 			readStoredCredential: noStoredCredential,
 		});
@@ -230,7 +230,7 @@ describe("qdiv0 models", () => {
 	it("prints valid JSON with --json and never echoes the key", async () => {
 		const { fetchImpl } = fakeFetch(() => jsonResponse(modelsPayload(2)));
 
-		const result = await qdiv0ModelsResult("--json", fakeCtx(), {
+		const result = await qdiv0ModelsResult("--catalog --json", fakeCtx(), {
 			fetchImpl,
 			readStoredCredential: noStoredCredential,
 		});
@@ -250,7 +250,7 @@ describe("qdiv0 models", () => {
 		);
 		const { fetchImpl } = fakeFetch(() => jsonResponse({ models: bulky }));
 
-		const result = await qdiv0ModelsResult("--json --limit 50", fakeCtx(), {
+		const result = await qdiv0ModelsResult("--catalog --json --limit 50", fakeCtx(), {
 			fetchImpl,
 			readStoredCredential: noStoredCredential,
 		});
@@ -262,7 +262,7 @@ describe("qdiv0 models", () => {
 	it("reports a payload without a models array as a fetch error", async () => {
 		const { fetchImpl } = fakeFetch(() => jsonResponse({ items: [] }));
 
-		const result = await qdiv0ModelsResult("", fakeCtx(), {
+		const result = await qdiv0ModelsResult("--catalog", fakeCtx(), {
 			fetchImpl,
 			readStoredCredential: noStoredCredential,
 		});
@@ -519,7 +519,7 @@ describe("models registration", () => {
 			...fakeCtx(),
 			ui: { notify: (message: string, type?: string) => notifications.push({ message, type }) },
 		};
-		await commands.get("qdiv0:models")?.handler("--limit 1", ctx);
+		await commands.get("qdiv0:models")?.handler("--catalog --limit 1", ctx);
 		await commands.get("qdiv0:serving")?.handler("", ctx);
 
 		assert.equal(notifications.length, 2);
@@ -556,7 +556,13 @@ describe("models registration", () => {
 		assert.doesNotMatch(description, /raw data/);
 
 		const ctx = fakeCtx();
-		const modelsOutput = await models?.execute("call-1", { limit: 2 }, undefined, undefined, ctx);
+		const modelsOutput = await models?.execute(
+			"call-1",
+			{ limit: 2, catalog: true },
+			undefined,
+			undefined,
+			ctx,
+		);
 		assert.equal(modelsOutput.content[0].text.split("\n")[0], "qdiv0 models: showing 2 of 5");
 
 		const servingOutput = await serving?.execute("call-2", { json: true }, undefined, undefined, ctx);
@@ -583,7 +589,13 @@ describe("models registration", () => {
 			{ fetchImpl, readStoredCredential: noStoredCredential, accountId: () => "acc_active" },
 		);
 
-		const out = await tools.get("qdiv0_models")?.execute("call-3", { limit: 5 }, undefined, undefined, fakeCtx());
+		const out = await tools.get("qdiv0_models")?.execute(
+			"call-3",
+			{ limit: 5, catalog: true },
+			undefined,
+			undefined,
+			fakeCtx(),
+		);
 		const text = out.content[0].text as string;
 		assert.match(text, /^qdiv0 models: showing 2 of 2/);
 		assert.match(text, /unlimited:qwen\/qwen4-35b/);

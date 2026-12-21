@@ -13,12 +13,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - Output caps now reach the gateway: every qdiv0 chat request sends its cap as `max_tokens` instead of `max_completion_tokens`, which the gateway ignores. Mapped models declare `compat.maxTokensField: "max_tokens"` and the request sanitizer rewrites any stray `max_completion_tokens` to `max_tokens` (keeping `max_tokens` when both appear), so the plugin's declared caps actually apply. `subscription:openai/*` models now declare `maxTokens` 8192, the measured effective gateway default on `gpt-6.3-astra`, so no user gets a larger effective cap than before; Qwen 4 models keep 65536 and every other model keeps 16384. `models.json` `modelOverrides[...].maxTokens` and per-request `maxTokens` overrides are respected. See [docs/models.md](docs/models.md).
-
 - Oversized requests now trigger Pi compaction instead of a retried transient error: when the gateway answers a request estimated at 90% or more of the model's declared context window with the HTTP 503 HTML capacity page (`503 · Service unavailable | Valendra`), the provider rewrites it to the existing `context length exceeded` message Pi's `isContextOverflow` recognises and does not retry it (diagnostics record `termination context_overflow` and `recovery overflow_classified_no_retry`). The threshold comes from measured probes: on a 1,048,576-token window a 300,026-token request succeeded while 1.06M and 1.25M-token bodies received the 503 page. A 503 HTML page on a normal-size request keeps the bounded transient retry. See [docs/failure-recovery.md](docs/failure-recovery.md).
 
 ### Changed
 
 - `package.json` and `package-lock.json` are bumped to 0.34.0.
+
+## [0.33.0] - 2026-12-21
+
+### Added
+
+- `/qdiv0:models` with no arguments now shows chat model prices instead of the raw catalog: only the chat models usable in Pi (`unlimited:` included/free and `subscription:` AI credits), cheapest first, each with display name (or the id when the API reports no name), full id, input, cached input and output price per 1M tokens, and the unit in the header. All rows are shown by default and `--limit` still works. Models hidden by the `/qdiv0:model-filter` file stay listed with a `hidden in /model` marker. A missing price shows as `unknown`, never `0`.
+- `--public` (tool `public: true`) adds the `public:` euro-balance pay-per-use models in their own section with their own unit (`EUR per 1M tokens`), never mixed into the AI-credits column, with prices only when the serving catalog reports them.
+- `--json` on the default view returns structured price rows (`id`, `name`, `lane`, `unit`, `input`, `cachedInput`, `output`, `hiddenInModelPicker`) plus data freshness (`source`, `fetchedAt`, `total`); optional query words filter rows by name or id (for example `/qdiv0:models deepseek 1214`).
+- The default price view uses the chat account `tk_` key (the same source chat uses) and falls back to the last persisted Pi catalog (`models-store.json`) when the network fails, stating when it was fetched. The `--catalog` view is unchanged behind an explicit option.
+- The `qdiv0_models` tool returns the same price rows, accepts `query` (for example `"deepseek 1214"`), `public`, `catalog`, `limit` and `json`, and its description names prices, costs, AI credits, per million tokens and chat models so Pi's `tool_search` finds it for `deepseek price` or `model cost`.
+- `docs/models.md` documents the price view, lanes, unknown prices, hidden marker, JSON shape, offline fallback and key sources; README and `docs/tool-exposure.md` are updated.
+
+### Changed
+
+- **Behavior change:** `/qdiv0:models` and `qdiv0_models` used to print the raw `GET /v1/models` catalog (first 15 rows). That view is now available only with `--catalog` (tool `catalog: true`) and its text and `--json` output are unchanged. Scripts and users that want the raw catalog must pass `--catalog` / `catalog: true`.
+- The `qdiv0_pricing` description, `/qdiv0:pricing` command description and its usage line state clearly that they show GPU deployment prices in €/hour, not chat prices, and point to `qdiv0_models` / `/qdiv0:models` for chat prices.
+- `package.json` is bumped to 0.33.0.
 
 ## [0.32.0] - 2026-12-20
 

@@ -42,7 +42,7 @@ The filter lives in `qdiv0.json` inside Pi's agent directory: `~/.pi/agent/qdiv0
 - **Precedence:** `hiddenModels` always wins. When `visibleModels` is not empty, only models that match one of its entries, and no hidden entry, are listed. Both lists empty lists everything.
 - **No filter:** a missing file, an unreadable file or invalid JSON applies no filter, so every model is listed as before.
 - **When it applies:** the file is read again each time the model list is built, so a change applies the next time the model picker opens or after `/reload`.
-- **Writing:** the command never overwrites a file that is not valid JSON; fix or delete it first. `/qdiv0:models` still shows the raw catalog from the API, unfiltered.
+- **Writing:** the command never overwrites a file that is not valid JSON; fix or delete it first. `/qdiv0:models` lists every chat model, including the ones the filter hides, with a `hidden in /model` marker (see [Chat model prices](#chat-model-prices-in-qdiv0models-and-qdiv0_models)); `/qdiv0:models --catalog` still shows the raw API catalog, unfiltered.
 
 ### The `/qdiv0:model-filter` menu
 
@@ -64,12 +64,25 @@ Pi shows it with cost `0`, but that only covers Fusion itself: specialists that 
 
 qdiv0 still lists `unlimited:qwen/qwen-3.8-27b` in `/v1/models` and routes every request for it to Qwen 4 35B-A3B. The plugin keeps the id registered so a saved default model or an old session keeps working, and labels it `Qwen 3.8 27B (alias of Qwen4 35B-A3B)` in the model list. Model filter patterns still match the unchanged id.
 
+## Chat model prices in `/qdiv0:models` and `qdiv0_models`
+
+With no arguments, `/qdiv0:models` (and the `qdiv0_models` tool) lists the chat models usable in Pi with their price, cheapest first, instead of the raw `/v1/models` catalog. Every row has the display name (or the full id when the API or saved catalog reports no name, never an invented one), the full id, and the input, cached input and output prices per 1M tokens. The header states the unit.
+
+- **Lanes are never mixed.** `unlimited:` models are free/included (`free (included)`, lane `unlimited`). `subscription:` models bill AI credits per 1M tokens (lane `subscription`, unit `AI credits per 1M tokens`). `public:` models (euro balance, pay per use) never appear in the default view: they stay behind `--public` (tool `public: true`), in their own section with their own unit (`EUR per 1M tokens`), with prices only when the API reports them.
+- **Missing prices are unknown.** A missing price field shows as `unknown` in text and `null` in JSON, never as `0`. In the saved catalog, Pi writes `0` for a subscription rate that was not published, so the offline fallback also treats `0` as unknown for `subscription:` rows.
+- **All rows by default.** The chat list is shown in full (`--limit N` keeps working, clamped to 1–50). The previous raw `/v1/models` catalog view is unchanged behind `--catalog` (or tool `catalog: true`), including its default 15 rows and `--json` shape.
+- **Hidden models stay listed.** Models hidden by `/qdiv0:model-filter` (`hiddenModels`, or left out by a non-empty `visibleModels`) are still listed and end with `hidden in /model`; JSON rows carry `hiddenInModelPicker: true`. This helps discover cheap models the filter hides from `/model`.
+- **Query.** Optional words filter rows by name or id, case-insensitive and all words required, for example `/qdiv0:models deepseek 1214` or `qdiv0_models` with `query: "deepseek 1214"`.
+- **JSON.** `--json` (tool `json: true`) returns `{ unit, source, fetchedAt, total, models }`; each row has `id`, `name`, `lane`, `unit`, `input`, `cachedInput`, `output` and `hiddenInModelPicker`. With `--public`, a nested `public` section carries the same shape with the EUR unit and its own freshness.
+- **Price source.** The default view calls `GET /v1/models` and `GET /v1/billing/subscriptions/credits` with the chat key that Pi uses: the stored account `tk_` key or `QDIV0_API_KEY` (the personal `uk_` key is only a fallback when no chat key is configured, and the `--public` serving lookup prefers it as `/qdiv0:serving` does). When the models or credits request fails, the view falls back to the last catalog Pi persisted in `models-store.json` (`qdiv0.checkedAt`) and states when it was fetched (`source: saved catalog fetched <ISO time>`, JSON `source: "saved"` and `fetchedAt`). With no readable saved catalog it reports the fetch error. The `--catalog` view keeps using the personal `uk_` key and `X-Account-Id`.
+- **Not GPU deployment prices.** `/qdiv0:pricing` (and `qdiv0_pricing`) shows GPU and model deployment prices in €/hour from the public catalog; it is not a chat price. Its help says so and points to `/qdiv0:models` and `qdiv0_models`.
+
 ## Costs (AI Credits)
 
 Pi's UI displays model costs with a `$` prefix, but for `qdiv0` these numbers represent **AI credits** per million tokens (from `GET /v1/billing/subscriptions/credits`), not US dollars.
 
 - `unlimited:` models have cost `0`.
-- `subscription:` models map `input_per_million`, `output_per_million` and `cached_input_per_million` (defaulting to `0` when absent).
+- `subscription:` models map `input_per_million`, `output_per_million` and `cached_input_per_million` (defaulting to `0` when absent). `/qdiv0:models` shows a missing field as unknown instead of `0`.
 
 ## Bundled offline snapshot
 
