@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [0.34.0] - 2026-12-21
 
+### Added
+
+- Bundled offline snapshot completes the live chat catalog: adds `subscription:openai/gpt-6.3-astra` (1,050,000 context; 7,360 / 368 / 36,800 per million), `subscription:z.ai/glm-5.4`, `subscription:deepseek/deepseek-v4.1-flash-1214`, `subscription:qwen/qwen4-35-max-context` and `unlimited:qwen/qwen4-35b-cyber` with the live catalog values, adds the missing `context_length` 1,048,576 for `subscription:deepseek/deepseek-v4.1-flash` (no longer falls back to 131,072 offline) and aligns `deepseek-v4.1-flash-1017` to 1,048,576. See [docs/models.md](docs/models.md).
+
 ### Fixed
 
 - Output caps now reach the gateway: every qdiv0 chat request sends its cap as `max_tokens` instead of `max_completion_tokens`, which the gateway ignores. Mapped models declare `compat.maxTokensField: "max_tokens"` and the request sanitizer rewrites any stray `max_completion_tokens` to `max_tokens` (keeping `max_tokens` when both appear), so the plugin's declared caps actually apply. `subscription:openai/*` models now declare `maxTokens` 8192, the measured effective gateway default on `gpt-6.3-astra`, so no user gets a larger effective cap than before; Qwen 4 models keep 65536 and every other model keeps 16384. `models.json` `modelOverrides[...].maxTokens` and per-request `maxTokens` overrides are respected. See [docs/models.md](docs/models.md).

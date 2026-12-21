@@ -66,6 +66,14 @@ export const SNAPSHOT_MODELS: readonly Qdiv0ModelEntry[] = [
 		capabilities: ["completion", "tools", "vision"],
 	},
 	{
+		id: "unlimited:qwen/qwen4-35b-cyber",
+		object: "model",
+		created: 0,
+		owned_by: "valendra",
+		context_length: 262144,
+		capabilities: ["completion", "tools", "vision"],
+	},
+	{
 		id: "unlimited:fusion",
 		object: "model",
 		created: 0,
@@ -86,6 +94,7 @@ export const SNAPSHOT_MODELS: readonly Qdiv0ModelEntry[] = [
 		object: "model",
 		created: 0,
 		owned_by: "valendra",
+		context_length: 1048576,
 		capabilities: ["completion", "tools"],
 	},
 	{
@@ -105,11 +114,27 @@ export const SNAPSHOT_MODELS: readonly Qdiv0ModelEntry[] = [
 		capabilities: ["completion", "tools"],
 	},
 	{
+		id: "subscription:z.ai/glm-5.4",
+		object: "model",
+		created: 0,
+		owned_by: "valendra",
+		context_length: 1048576,
+		capabilities: ["completion", "tools", "vision"],
+	},
+	{
 		id: "subscription:deepseek/deepseek-v4.1-flash-1017",
 		object: "model",
 		created: 0,
 		owned_by: "valendra",
-		context_length: 1000000,
+		context_length: 1048576,
+		capabilities: ["completion", "tools", "vision"],
+	},
+	{
+		id: "subscription:deepseek/deepseek-v4.1-flash-1214",
+		object: "model",
+		created: 0,
+		owned_by: "valendra",
+		context_length: 1048576,
 		capabilities: ["completion", "tools", "vision"],
 	},
 	{
@@ -177,6 +202,14 @@ export const SNAPSHOT_MODELS: readonly Qdiv0ModelEntry[] = [
 		capabilities: ["completion", "tools", "vision"],
 	},
 	{
+		id: "subscription:openai/gpt-6.3-astra",
+		object: "model",
+		created: 0,
+		owned_by: "valendra",
+		context_length: 1050000,
+		capabilities: ["completion", "tools", "vision"],
+	},
+	{
 		id: "subscription:thinkingmachines/inkling-2-small",
 		object: "model",
 		created: 0,
@@ -191,6 +224,14 @@ export const SNAPSHOT_MODELS: readonly Qdiv0ModelEntry[] = [
 		owned_by: "valendra",
 		context_length: 1000000,
 		capabilities: ["completion", "tools"],
+	},
+	{
+		id: "subscription:qwen/qwen4-35-max-context",
+		object: "model",
+		created: 0,
+		owned_by: "valendra",
+		context_length: 1048576,
+		capabilities: ["completion", "tools", "vision"],
 	},
 ];
 
@@ -267,6 +308,16 @@ export const SNAPSHOT_CREDITS: ReadonlyMap<string, Qdiv0CreditEntry> = new Map<s
 		},
 	],
 	[
+		"subscription:z.ai/glm-5.4",
+		{
+			model: "subscription:z.ai/glm-5.4",
+			name: "GLM 5.4",
+			cached_input_per_million: 239.2,
+			input_per_million: 1288,
+			output_per_million: 4048,
+		},
+	],
+	[
 		"subscription:deepseek/deepseek-v4.1-flash-1017",
 		{
 			model: "subscription:deepseek/deepseek-v4.1-flash-1017",
@@ -275,6 +326,16 @@ export const SNAPSHOT_CREDITS: ReadonlyMap<string, Qdiv0CreditEntry> = new Map<s
 			cached_input_per_million: 5.52,
 			input_per_million: 27.6,
 			output_per_million: 110.4,
+		},
+	],
+	[
+		"subscription:deepseek/deepseek-v4.1-flash-1214",
+		{
+			model: "subscription:deepseek/deepseek-v4.1-flash-1214",
+			name: "DeepSeek V4.1 Flash 1214",
+			cached_input_per_million: 2.76,
+			input_per_million: 55.2,
+			output_per_million: 220.8,
 		},
 	],
 	[
@@ -360,6 +421,16 @@ export const SNAPSHOT_CREDITS: ReadonlyMap<string, Qdiv0CreditEntry> = new Map<s
 		},
 	],
 	[
+		"subscription:openai/gpt-6.3-astra",
+		{
+			model: "subscription:openai/gpt-6.3-astra",
+			name: "GPT-6.3 Astra",
+			cached_input_per_million: 368,
+			input_per_million: 7360,
+			output_per_million: 36800,
+		},
+	],
+	[
 		"subscription:thinkingmachines/inkling-2-small",
 		{
 			model: "subscription:thinkingmachines/inkling-2-small",
@@ -377,6 +448,17 @@ export const SNAPSHOT_CREDITS: ReadonlyMap<string, Qdiv0CreditEntry> = new Map<s
 			cached_input_per_million: 27.6,
 			input_per_million: 920,
 			output_per_million: 2760,
+		},
+	],
+	[
+		"subscription:qwen/qwen4-35-max-context",
+		{
+			model: "subscription:qwen/qwen4-35-max-context",
+			name: "Qwen4 35B Max Context",
+			region: "EU",
+			cached_input_per_million: 1.84,
+			input_per_million: 38.64,
+			output_per_million: 231.84,
 		},
 	],
 ]);

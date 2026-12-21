@@ -358,7 +358,63 @@ describe("qdiv0 catalog", () => {
 			assert.equal(model.maxTokens, 65536, `${id} maxTokens`);
 			assert.equal(model.thinkingLevelMap?.xhigh, "xhigh", `${id} xhigh`);
 		}
-		assert.equal(SNAPSHOT_MODELS.some((model) => model.id === "unlimited:qwen/qwen4-35b-cyber"), false, "cyber stays live-only");
+		const cyberEntry = SNAPSHOT_MODELS.find((model) => model.id === "unlimited:qwen/qwen4-35b-cyber");
+		assert.ok(cyberEntry, "cyber is part of the bundled snapshot");
+		assert.equal(cyberEntry.context_length, 262144, "cyber context_length");
+		assert.deepEqual(cyberEntry.capabilities, ["completion", "tools", "vision"], "cyber capabilities");
+	});
+
+	it("bundles every live chat model with its live context window and rates", async () => {
+		const offline = await loadCatalog({
+			apiKey: "test-key-redacted",
+			fetch: async () => {
+				throw new Error("network down");
+			},
+		});
+		assert.equal(offline.source, "snapshot");
+		assert.equal(offline.models.length, 27, "offline snapshot must list the 27 live chat models");
+		const byId = (id: string) => {
+			const model = offline.models.find((candidate) => candidate.id === id);
+			if (model === undefined) throw new Error(`${id} missing from the offline snapshot`);
+			return model;
+		};
+
+		const astra = byId("subscription:openai/gpt-6.3-astra");
+		assert.equal(astra.name, "GPT-6.3 Astra");
+		assert.equal(astra.contextWindow, 1050000);
+		assert.deepEqual(astra.cost, { input: 7360, output: 36800, cacheRead: 368, cacheWrite: 0 });
+		assert.equal(astra.maxTokens, 8192);
+		assert.deepEqual(astra.input, ["text", "image"]);
+
+		const glm54 = byId("subscription:z.ai/glm-5.4");
+		assert.equal(glm54.name, "GLM 5.4");
+		assert.equal(glm54.contextWindow, 1048576);
+		assert.deepEqual(glm54.cost, { input: 1288, output: 4048, cacheRead: 239.2, cacheWrite: 0 });
+		assert.equal(glm54.maxTokens, 16384);
+		assert.deepEqual(glm54.input, ["text", "image"]);
+
+		const deepseek1214 = byId("subscription:deepseek/deepseek-v4.1-flash-1214");
+		assert.equal(deepseek1214.name, "DeepSeek V4.1 Flash 1214");
+		assert.equal(deepseek1214.contextWindow, 1048576);
+		assert.deepEqual(deepseek1214.cost, { input: 55.2, output: 220.8, cacheRead: 2.76, cacheWrite: 0 });
+		assert.deepEqual(deepseek1214.input, ["text", "image"]);
+
+		const qwenMax = byId("subscription:qwen/qwen4-35-max-context");
+		assert.equal(qwenMax.name, "Qwen4 35B Max Context");
+		assert.equal(qwenMax.contextWindow, 1048576);
+		assert.deepEqual(qwenMax.cost, { input: 38.64, output: 231.84, cacheRead: 1.84, cacheWrite: 0 });
+		assert.deepEqual(qwenMax.input, ["text", "image"]);
+
+		const cyber = byId("unlimited:qwen/qwen4-35b-cyber");
+		assert.equal(cyber.contextWindow, 262144);
+		assert.deepEqual(cyber.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+		assert.equal(cyber.maxTokens, 65536);
+		assert.deepEqual(cyber.input, ["text", "image"]);
+
+		const deepseek = byId("subscription:deepseek/deepseek-v4.1-flash");
+		assert.equal(deepseek.contextWindow, 1048576, "deepseek-v4.1-flash keeps the live context window offline");
+		const deepseek1017 = byId("subscription:deepseek/deepseek-v4.1-flash-1017");
+		assert.equal(deepseek1017.contextWindow, 1048576, "deepseek-v4.1-flash-1017 is aligned with the live catalog");
 	});
 
 	it("sets tier label and rank: unlimited: models rank 0 ahead of subscription: rank 1", () => {
