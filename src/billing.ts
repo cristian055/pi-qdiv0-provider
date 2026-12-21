@@ -27,7 +27,8 @@ const JSON_FLAG = "--json";
 const MAX_JSON_CHARS = 8000;
 const TRUNCATED_SUFFIX = "…(truncated)";
 const MAX_ROWS = 15;
-const PRICING_USAGE = "Usage: /qdiv0:pricing [gpus|models] [--json]";
+const PRICING_USAGE =
+	"Usage: /qdiv0:pricing [gpus|models] [--json] · GPU deployment prices in €/hour, not chat prices; for chat model prices use /qdiv0:models";
 const PRICING_KINDS = ["gpus", "models"] as const;
 const REDACTED = "[redacted]";
 
@@ -311,7 +312,8 @@ export function registerBillingCommands(
 	});
 
 	pi.registerCommand("qdiv0:pricing", {
-		description: "Show public qdiv0 GPU and model prices",
+		description:
+			"Show public qdiv0 GPU deployment prices in €/hour (not chat prices; for chat model prices use /qdiv0:models)",
 		handler: async (args, ctx) => {
 			const result = await qdiv0PricingResult(args, ctx, options);
 			ctx.ui.notify(result.text, result.level);
@@ -347,7 +349,7 @@ const PRICING_PARAMETERS = {
 	properties: {
 		kind: {
 			type: "string",
-			description: 'Which catalog to show: "gpus" (default) or "models".',
+			description: 'Which catalog to show: "gpus" (default) or "models"; both are GPU deployment prices in €/hour.',
 			enum: PRICING_KINDS,
 		},
 		query: {
@@ -405,7 +407,7 @@ export function registerBillingTools(
 		name: "qdiv0_pricing",
 		label: "qdiv0 Pricing",
 		description:
-			"Read the public qdiv0 GPU or model price catalog (read-only). No key needed. Shows at most 15 rows.",
+			"Read the public qdiv0 GPU deployment price catalog in €/hour (read-only; not chat prices). No key needed. Shows at most 15 rows. For chat model prices and costs in AI credits per 1M tokens use qdiv0_models.",
 		parameters: PRICING_PARAMETERS,
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const kind = typeof params.kind === "string" ? params.kind : "gpus";
