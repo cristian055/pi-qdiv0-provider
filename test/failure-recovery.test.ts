@@ -267,6 +267,91 @@ describe("qdiv0 failure recovery and diagnostics", () => {
 		assert.match(diagnostics.text, /status 400/i);
 	});
 
+	it("classifies a 503 HTML capacity page on a request near the model context window as context overflow without retrying", async () => {
+		harness.sleeps.length = 0;
+		const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>503 · Service unavailable | Valendra</title>
+</head>
+<body><main><h1>503 · Service unavailable</h1></main></body>
+</html>`;
+		const fetchImpl = (async () =>
+			new Response(html, {
+				status: 503,
+				headers: { "content-type": "text/html; charset=utf-8" },
+			})) as typeof fetch;
+		const largePrompt = "x".repeat(1_000_000);
+		const { message, requestCount } = await harness.stream(fetchImpl, largePrompt);
+
+		assert.equal(requestCount(), 1, "an oversized 503 HTML capacity page must not be retried");
+		assert.deepEqual(harness.sleeps, []);
+		assert.equal(message.stopReason, "error");
+		assert.match(message.errorMessage ?? "", /context length exceeded/i);
+		assert.match(message.errorMessage ?? "", /\/compact|reduce/i);
+		assert.equal(
+			isContextOverflow({
+				role: "assistant",
+				stopReason: "error",
+				errorMessage: message.errorMessage,
+			} as any),
+			true,
+			"Pi must detect the rewritten overflow to run its bounded compaction",
+		);
+		assert.equal(
+			isRetryableAssistantError({
+				role: "assistant",
+				stopReason: "error",
+				errorMessage: message.errorMessage,
+			} as any),
+			false,
+		);
+
+		const diagnostics = await harness.diagnostics("--json");
+		const entries = JSON.parse(diagnostics.text) as Array<Record<string, unknown>>;
+		const last = entries.at(-1);
+		assert.ok(last, "the attempt must be recorded");
+		assert.equal(last.status, 503);
+		assert.equal(last.termination, "context_overflow");
+		assert.equal(last.category, "context_overflow");
+	});
+
+	it("keeps the bounded transient retry for a 503 HTML page on a normal-size request", async () => {
+		harness.sleeps.length = 0;
+		const fetchImpl = (async () =>
+			new Response("<!doctype html><html><head><title>503 · Service unavailable | Valendra</title></head></html>", {
+				status: 503,
+				headers: { "content-type": "text/html" },
+			})) as typeof fetch;
+		const { message, requestCount } = await harness.stream(fetchImpl, "hello");
+
+		assert.equal(requestCount(), 2, "a small request keeps the one bounded transient retry");
+		assert.deepEqual(harness.sleeps, [500]);
+		assert.equal(message.stopReason, "error");
+		assert.match(message.errorMessage ?? "", /after 2 attempts/i);
+		assert.match(message.errorMessage ?? "", /temporarily busy/i);
+		assert.equal(
+			isContextOverflow({
+				role: "assistant",
+				stopReason: "error",
+				errorMessage: message.errorMessage,
+			} as any),
+			false,
+		);
+	});
+
+	it("keeps the transient retry for a large request whose 503 body is not the HTML capacity page", async () => {
+		harness.sleeps.length = 0;
+		const fetchImpl = (async () =>
+			jsonResponse(503, { error: { message: "upstream busy" } })) as typeof fetch;
+		const { message, requestCount } = await harness.stream(fetchImpl, "x".repeat(1_000_000));
+
+		assert.equal(requestCount(), 2, "a JSON 503 stays transient even on a large request");
+		assert.deepEqual(harness.sleeps, [500]);
+		assert.match(message.errorMessage ?? "", /after 2 attempts/i);
+	});
+
 	it("honors Retry-After on a transient pre-stream status with one bounded retry", async () => {
 		harness.sleeps.length = 0;
 		let calls = 0;

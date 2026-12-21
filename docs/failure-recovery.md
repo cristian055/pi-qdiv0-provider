@@ -18,10 +18,11 @@ OpenAI-completions adapter (`dist/api/openai-completions.js`) and
 | Silent termination: HTTP 200 SSE closes without a `finish_reason` | pi-ai raises `Stream ended without finish_reason` | Replaces it with an actionable terminal error: the stream closed before `finish_reason`, the reply may be incomplete, no automatic retry was attempted to avoid a duplicate billed request, and `/qdiv0:diagnostics` shows the attempt. It does not retry after content started, and the wording avoids Pi's automatic retry patterns. |
 | Truncated response: `finish_reason: "length"` | pi-ai maps it to `stopReason: "length"`. Pi's agent-session can compact once and retry when the output stayed below the model's declared output cap | When the output is below `model.maxTokens`, the `length` stop is left untouched so Pi's bounded compaction still runs. When the output reached or exceeded `model.maxTokens` (or the model cap is unknown), the provider returns a terminal error that names the output token limit and suggests a smaller step or `/compact`. |
 | Context-length overflow: HTTP 400/413 body matching a known overflow pattern (`maximum context length`, `context length exceeded`, `prompt is too long`, `request_too_large`, and similar) | pi-ai returns an error message; Pi's `isContextOverflow` can trigger its one-shot compaction | Rewrites the message to include "context length exceeded" plus `Run /compact or reduce the context`, preserving the original body and keeping the phrase Pi's `isContextOverflow` detects so ordinary compaction still works. No retry. |
+| Oversized request answered with the HTTP 503 HTML capacity page (`503 · Service unavailable \| Valendra`) | pi-ai returns an opaque 503 error that neither the plugin nor Pi's `isContextOverflow` treats as a context overflow, so Pi never compacts | When the request is estimated at 90% or more of the model's declared context window (serialized body characters / 4, the same heuristic pi-ai uses), rewrites the failure to the same `context length exceeded` guidance above, does not retry it, and records the attempt with `termination context_overflow` and `recovery overflow_classified_no_retry`. The threshold comes from the measured probes: on a 1,048,576-token window a 300,026-token request succeeded, while 1.06M and 1.25M-token bodies (6.36 MB and 7.5 MB) received the 503 HTML page. |
 | User cancellation: abort before or after the first token | pi-ai emits `stopReason: "aborted"` (the `errorMessage` may be absent) | Preserved unchanged as `aborted` with aborted diagnostics; never converted into an empty or reasoning-only model failure. |
 | Reasoning-only response: `finish_reason: "stop"` with only reasoning/thinking and no answer text or tool call | pi-ai finishes with `stopReason: "stop"`, which is an empty success | Converts it to a terminal error: the model returned only reasoning and no final answer; retry with a lower thinking level or another model, and check `/qdiv0:diagnostics`. No retry. |
 | Empty successful response: `finish_reason: "stop"` with no content at all | pi-ai finishes with `stopReason: "stop"`, which is an empty success | Converts it to a terminal error: the model produced an empty response; retry once or switch models, and check `/qdiv0:diagnostics`. No retry. |
-| Transient pre-stream HTTP status: 408, 500, 502, 503, 504 or 529 | pi-ai returns an error status message; Pi may retry retryable wording with its own settings | Makes at most **one** retry (two HTTP attempts total) before any response stream starts. The retry honors `retry-after-ms` or `retry-after` (seconds or HTTP-date), capped at 30 seconds; without a header it waits a bounded 500 ms backoff. If the server asks for more than 30 seconds, the provider does not wait or retry. After the bounded retry or cap skip, it returns a terminal error with manual-retry guidance; the wording avoids Pi's retry patterns so the attempts are not multiplied. |
+| Transient pre-stream HTTP status: 408, 500, 502, 503, 504 or 529 (except the oversized 503 HTML capacity page above) | pi-ai returns an error status message; Pi may retry retryable wording with its own settings | Makes at most **one** retry (two HTTP attempts total) before any response stream starts. The retry honors `retry-after-ms` or `retry-after` (seconds or HTTP-date), capped at 30 seconds; without a header it waits a bounded 500 ms backoff. If the server asks for more than 30 seconds, the provider does not wait or retry. After the bounded retry or cap skip, it returns a terminal error with manual-retry guidance; the wording avoids Pi's retry patterns so the attempts are not multiplied. |
 
 Existing behavior stays in place:
 
@@ -76,7 +77,7 @@ Fields per attempt:
   `transient_http`, `concurrency_limit`, `insufficient_credits`, or generic
   `http_error`/`network_error`/`error`)
 - recovery action (`retried_pre_stream`, `retry_skipped_cap`,
-  `retry_skipped_body`)
+  `retry_skipped_body`, `overflow_classified_no_retry`)
 
 Unknown metadata is shown as `unavailable` in the text report and stored as
 `null` in `--json`; the plugin never guesses a missing value.
@@ -103,10 +104,19 @@ sanitized recent attempts (newest retained entries) or the same entries as JSON.
 
 ## Limitations and unverified points
 
-- The exact qdiv0 gateway error body and request-id header name are not
-  verified with a live request. Detection mirrors Pi's known overflow patterns,
-  and request ids are read only from the allow-listed headers; otherwise the
-  field is `unavailable`.
+- Measured gateway error bodies (2026-12-21): a context overflow on the qwen
+  routes arrived as HTTP 400 JSON with code `context_length_exceeded`, and an
+  oversized prompt on a paid 1M route (deepseek-v4.1-flash at 1.06M and 1.25M
+  tokens) returned the HTTP 503 HTML page titled
+  `503 · Service unavailable | Valendra`; the older `GPU selection or capacity
+  is unavailable.` body did not reproduce. The 503 HTML classification applies
+  only when the estimated request is at least 90% of the model's declared
+  context window, so a normal-size 503 HTML response keeps the transient retry.
+- The oversized-request threshold (90%) and the body character-to-token
+  estimate (4 characters per token) are fixed constants in
+  `src/failure-recovery.ts` and are not user-configurable. A provider whose
+  real limit is well below its declared context window can still return the 503
+  page for a request under the threshold; that case keeps the transient retry.
 - Retry-After support covers `retry-after-ms`, numeric `retry-after` seconds
   and HTTP-date `retry-after`. Retry counts, backoff and the 30-second cap are
   fixed constants (`src/failure-recovery.ts`) and are not user-configurable.

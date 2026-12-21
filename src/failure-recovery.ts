@@ -14,6 +14,18 @@ export const PRE_STREAM_MAX_RETRIES = 1 as const;
 export const PRE_STREAM_RETRY_DELAY_CAP_MS = 30_000 as const;
 export const PRE_STREAM_BASE_BACKOFF_MS = 500 as const;
 
+/**
+ * A 503 HTML capacity page is treated as context overflow only when the request
+ * is large relative to the model's declared context window. The request size is
+ * estimated from the serialized body (characters / 4, the same heuristic pi-ai
+ * uses). Evidence (2026-12-21): on a 1,048,576-token window, a 300,026-token
+ * request succeeded while 1.06M and 1.25M-token bodies (6.36 MB / 7.5 MB) got
+ * the 503 HTML page. The 90% threshold sits well above the accepted 300k probe
+ * and marks requests that clearly fill the declared window.
+ */
+const LARGE_REQUEST_CONTEXT_RATIO = 0.9;
+const REQUEST_CHARS_PER_TOKEN = 4;
+
 export type DiagnosticStreamPhase = "pre_stream" | "streaming" | "completed" | "failed" | "aborted";
 
 export interface Qdiv0DiagnosticAttempt {
@@ -44,6 +56,7 @@ export interface ResponseShape {
 export interface StreamDiagnosticsState {
 	modelId: string | null;
 	modelMaxTokens: number | null;
+	modelContextWindow: number | null;
 	attempts: number;
 	current: Qdiv0DiagnosticAttempt | null;
 	shape: ResponseShape;
@@ -77,10 +90,12 @@ function emptyShape(): ResponseShape {
 export function createStreamDiagnosticsState(
 	modelId: string | null,
 	modelMaxTokens: number | null,
+	modelContextWindow: number | null = null,
 ): StreamDiagnosticsState {
 	return {
 		modelId: modelId ? sanitizeDiagnosticValue(modelId, 200) : null,
 		modelMaxTokens,
+		modelContextWindow,
 		attempts: 0,
 		current: null,
 		shape: emptyShape(),
@@ -322,6 +337,52 @@ function withoutClientRetry(response: Response): Response {
 	});
 }
 
+function estimateRequestTokens(body: unknown): number | null {
+	if (typeof body !== "string" || body.length === 0) return null;
+	return Math.ceil(body.length / REQUEST_CHARS_PER_TOKEN);
+}
+
+function isLargeRequestForContextWindow(body: unknown, contextWindow: number | null): boolean {
+	if (contextWindow === null || !Number.isFinite(contextWindow) || contextWindow <= 0) return false;
+	const tokens = estimateRequestTokens(body);
+	if (tokens === null) return false;
+	return tokens >= contextWindow * LARGE_REQUEST_CONTEXT_RATIO;
+}
+
+/** The measured oversized-request response: HTTP 503 HTML page served by Valendra. */
+function isValendraCapacityHtml(response: Response, bodyText: string): boolean {
+	const contentType = readHeader(response.headers, "content-type")?.toLowerCase() ?? "";
+	const looksHtml = contentType.includes("text/html") || /<!doctype html|<html[\s>]/i.test(bodyText);
+	if (!looksHtml) return false;
+	return /Valendra/i.test(bodyText) && /Service unavailable/i.test(bodyText);
+}
+
+/**
+ * Builds the context-overflow error the plugin already emits for
+ * `context_length_exceeded`, without retrying and without letting pi-ai retry.
+ */
+function oversizedRequestOverflowResponse(response: Response, state: StreamDiagnosticsState, body: unknown): Response {
+	const estimated = estimateRequestTokens(body) ?? 0;
+	const window = state.modelContextWindow ?? 0;
+	const detail =
+		`qdiv0 rejected a request of about ${estimated} tokens for a ${window}-token context window ` +
+		"(HTML capacity page from Valendra)";
+	return new Response(
+		JSON.stringify({
+			error: {
+				message: `context_length_exceeded: ${detail}`,
+				type: "invalid_request_error",
+				code: "context_length_exceeded",
+			},
+		}),
+		{
+			status: 400,
+			statusText: "Bad Request",
+			headers: { "content-type": "application/json", "x-should-retry": "false" },
+		},
+	);
+}
+
 /** Wraps fetch with one bounded retry for pre-stream transient HTTP responses. */
 export function createRecoveryFetch(
 	baseFetch: typeof fetch,
@@ -356,6 +417,28 @@ export function createRecoveryFetch(
 		record.retryAfter = retryAfter.raw;
 		record.retryAfterMs = retryAfter.ms;
 		if (!response.ok) record.category = statusCategory(response.status);
+
+		if (response.status === 503 && isLargeRequestForContextWindow(init?.body, state.modelContextWindow)) {
+			let bodyText = "";
+			try {
+				bodyText = await response.clone().text();
+			} catch {
+				bodyText = "";
+			}
+			if (isValendraCapacityHtml(response, bodyText)) {
+				try {
+					await response.body?.cancel();
+				} catch {
+					// Cancelling the discarded HTML body is best effort.
+				}
+				record.streamPhase = "failed";
+				record.termination = "context_overflow";
+				record.category = "context_overflow";
+				record.stopReason = "error";
+				record.recovery = "overflow_classified_no_retry";
+				return oversizedRequestOverflowResponse(response, state, init?.body);
+			}
+		}
 
 		const transient = !response.ok && isTransientPreStreamStatus(response.status);
 		const canRetry = transient && state.recoveryRetriesUsed < PRE_STREAM_MAX_RETRIES;

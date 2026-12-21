@@ -799,23 +799,35 @@ function watchQdiv0Stream(
 	});
 }
 
-function streamModelInfo(model: unknown): { modelId: string | null; modelMaxTokens: number | null } {
-	const candidate = model as { id?: unknown; maxTokens?: unknown } | null;
+function streamModelInfo(model: unknown): {
+	modelId: string | null;
+	modelMaxTokens: number | null;
+	modelContextWindow: number | null;
+} {
+	const candidate = model as { id?: unknown; maxTokens?: unknown; contextWindow?: unknown } | null;
 	const modelId = candidate && typeof candidate.id === "string" && candidate.id.length > 0 ? candidate.id : null;
 	const modelMaxTokens =
 		candidate && typeof candidate.maxTokens === "number" && Number.isFinite(candidate.maxTokens)
 			? candidate.maxTokens
 			: null;
-	return { modelId, modelMaxTokens };
+	const modelContextWindow =
+		candidate && typeof candidate.contextWindow === "number" && Number.isFinite(candidate.contextWindow)
+			? candidate.contextWindow
+			: null;
+	return { modelId, modelMaxTokens, modelContextWindow };
 }
 
 function runQdiv0Stream(
 	invoke: (state: StreamDiagnosticsState) => unknown,
 	hooks: ProviderErrorHooks,
-	modelInfo: { modelId: string | null; modelMaxTokens: number | null },
+	modelInfo: { modelId: string | null; modelMaxTokens: number | null; modelContextWindow: number | null },
 ): object {
 	beginQdiv0Request();
-	const state = createStreamDiagnosticsState(modelInfo.modelId, modelInfo.modelMaxTokens);
+	const state = createStreamDiagnosticsState(
+		modelInfo.modelId,
+		modelInfo.modelMaxTokens,
+		modelInfo.modelContextWindow,
+	);
 	try {
 		return watchQdiv0Stream(invoke(state), hooks, state);
 	} catch (error) {

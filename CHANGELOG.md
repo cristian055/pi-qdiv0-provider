@@ -14,6 +14,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Output caps now reach the gateway: every qdiv0 chat request sends its cap as `max_tokens` instead of `max_completion_tokens`, which the gateway ignores. Mapped models declare `compat.maxTokensField: "max_tokens"` and the request sanitizer rewrites any stray `max_completion_tokens` to `max_tokens` (keeping `max_tokens` when both appear), so the plugin's declared caps actually apply. `subscription:openai/*` models now declare `maxTokens` 8192, the measured effective gateway default on `gpt-6.3-astra`, so no user gets a larger effective cap than before; Qwen 4 models keep 65536 and every other model keeps 16384. `models.json` `modelOverrides[...].maxTokens` and per-request `maxTokens` overrides are respected. See [docs/models.md](docs/models.md).
 
+- Oversized requests now trigger Pi compaction instead of a retried transient error: when the gateway answers a request estimated at 90% or more of the model's declared context window with the HTTP 503 HTML capacity page (`503 · Service unavailable | Valendra`), the provider rewrites it to the existing `context length exceeded` message Pi's `isContextOverflow` recognises and does not retry it (diagnostics record `termination context_overflow` and `recovery overflow_classified_no_retry`). The threshold comes from measured probes: on a 1,048,576-token window a 300,026-token request succeeded while 1.06M and 1.25M-token bodies received the 503 page. A 503 HTML page on a normal-size request keeps the bounded transient retry. See [docs/failure-recovery.md](docs/failure-recovery.md).
+
 ### Changed
 
 - `package.json` and `package-lock.json` are bumped to 0.34.0.
