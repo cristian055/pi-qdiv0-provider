@@ -1,4 +1,4 @@
-import { QDIV0_PROVIDER_ID } from "./catalog.ts";
+import { QDIV0_PROVIDER_ID, isOpenAiSubscriptionModel } from "./catalog.ts";
 import { qdiv0RequestsInFlight } from "./in-flight.ts";
 
 /**
@@ -49,11 +49,18 @@ export interface CacheWarmingHost {
  * `stop` for them (economics unavailable), and cheap paid models rarely pass the
  * threshold, so the next turn after a break of about 10 minutes misses the cache.
  *
- * Cost tradeoff: a refresh replays the last request with `maxTokens` 1, so it costs one
- * cache read of the prompt plus one output token. On free `unlimited:` models that is 0
- * credits. On paid models it is the cached-input price of the prompt, usually 10-20% of
- * the input price, paid up to 3 times per idle break; a miss would bill the whole prompt
- * at the full input price.
+ * Cost tradeoff: on every other qdiv0 model, a refresh replays the last request with
+ * `maxTokens` 1, so it costs one cache read of the prompt plus one output token. On free
+ * `unlimited:` models that is 0 credits. On paid models it is the cached-input price of
+ * the prompt, usually 10-20% of the input price, paid up to 3 times per idle break; a
+ * miss would bill the whole prompt at the full input price.
+ *
+ * `subscription:openai/*` models are never warmed: the gateway bills a hidden charge
+ * when a response hits `max_tokens` (`input x (input rate + output rate) +
+ * (max_tokens + 267) x output rate`), so the replay's `maxTokens` 1 would hit the cap
+ * and bill silently on Astra. Before the explicit `max_tokens` fix that field was
+ * ignored, so the replay never hit a cap. The handler answers `stop` for those models
+ * to keep warming from touching them; normal requests are unaffected.
  *
  * Only qdiv0 models are touched. For every other provider, or without a model in the
  * context, the handler returns nothing, so Pi's (or a later extension's) decision stands.
@@ -66,6 +73,8 @@ export const qdiv0CacheWarmingDecision: CacheWarmingHandler = (_event, ctx) => {
 	if (ctx.model?.provider !== QDIV0_PROVIDER_ID) return undefined;
 	// A warm replay must never take a request slot that a real request still needs.
 	if (qdiv0RequestsInFlight() > 0) return { action: "stop" };
+	// A 1-token replay on a model that bills a hidden cap hit would cost silently.
+	if (isOpenAiSubscriptionModel(ctx.model.id)) return { action: "stop" };
 	return { action: "warm" };
 };
 

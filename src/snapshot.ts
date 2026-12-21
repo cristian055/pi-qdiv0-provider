@@ -95,7 +95,7 @@ export const SNAPSHOT_MODELS: readonly Qdiv0ModelEntry[] = [
 		created: 0,
 		owned_by: "valendra",
 		context_length: 1048576,
-		capabilities: ["completion", "tools"],
+		capabilities: ["completion", "tools", "vision"],
 	},
 	{
 		id: "subscription:deepseek/deepseek-v4-flash-0731",
@@ -405,9 +405,9 @@ export const SNAPSHOT_CREDITS: ReadonlyMap<string, Qdiv0CreditEntry> = new Map<s
 		{
 			model: "subscription:openai/gpt-6.2-sol",
 			name: "GPT-6.2 Sol",
-			cached_input_per_million: 92,
-			input_per_million: 1840,
-			output_per_million: 9200,
+			cached_input_per_million: 46,
+			input_per_million: 920,
+			output_per_million: 4600,
 		},
 	],
 	[
@@ -415,9 +415,9 @@ export const SNAPSHOT_CREDITS: ReadonlyMap<string, Qdiv0CreditEntry> = new Map<s
 		{
 			model: "subscription:openai/gpt-6.2-astra",
 			name: "GPT-6.2 Astra",
-			cached_input_per_million: 368,
-			input_per_million: 7360,
-			output_per_million: 36800,
+			cached_input_per_million: 184,
+			input_per_million: 3680,
+			output_per_million: 18400,
 		},
 	],
 	[

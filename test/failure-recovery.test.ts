@@ -98,7 +98,7 @@ class Harness {
 
 	async stream(
 		fetchImpl: typeof fetch,
-		prompt = "hello",
+		prompt: unknown = "hello",
 		streamOptions: Record<string, unknown> = {},
 	): Promise<{ message: StreamMessage; events: StreamEvent[]; requestCount: () => number }> {
 		let requests = 0;
@@ -315,6 +315,26 @@ describe("qdiv0 failure recovery and diagnostics", () => {
 		assert.equal(last.status, 503);
 		assert.equal(last.termination, "context_overflow");
 		assert.equal(last.category, "context_overflow");
+	});
+
+	it("does not classify an image-heavy 503 HTML request as context overflow from base64 size", async () => {
+		harness.sleeps.length = 0;
+		const fetchImpl = (async () =>
+			new Response("<!doctype html><html><head><title>503 · Service unavailable | Valendra</title></head></html>", {
+				status: 503,
+				headers: { "content-type": "text/html" },
+			})) as typeof fetch;
+		const content = [
+			{ type: "text", text: "Describe this image." },
+			{ type: "image", data: "A".repeat(1_000_000), mimeType: "image/png" },
+		];
+		const { message, requestCount } = await harness.stream(fetchImpl, content);
+
+		assert.equal(requestCount(), 2, "a 1 MB base64 image is not a large token request and keeps the bounded retry");
+		assert.deepEqual(harness.sleeps, [500]);
+		assert.equal(message.stopReason, "error");
+		assert.match(message.errorMessage ?? "", /after 2 attempts/i);
+		assert.doesNotMatch(message.errorMessage ?? "", /context length exceeded/i);
 	});
 
 	it("keeps the bounded transient retry for a 503 HTML page on a normal-size request", async () => {

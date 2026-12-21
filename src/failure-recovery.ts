@@ -16,15 +16,18 @@ export const PRE_STREAM_BASE_BACKOFF_MS = 500 as const;
 
 /**
  * A 503 HTML capacity page is treated as context overflow only when the request
- * is large relative to the model's declared context window. The request size is
- * estimated from the serialized body (characters / 4, the same heuristic pi-ai
- * uses). Evidence (2026-12-21): on a 1,048,576-token window, a 300,026-token
- * request succeeded while 1.06M and 1.25M-token bodies (6.36 MB / 7.5 MB) got
- * the 503 HTML page. The 90% threshold sits well above the accepted 300k probe
- * and marks requests that clearly fill the declared window.
+ * is large relative to the model's declared context window. The size estimate
+ * mirrors pi-ai's `estimateContextTokens` heuristic (dist/utils/estimate.js):
+ * 3.5 characters per token for text and 4,800 chars per image/binary content
+ * part, counting message content instead of the serialized body so base64
+ * images and files do not inflate it. Evidence (2026-12-21): on a 1,048,576-token
+ * window, a 300,026-token request succeeded while 1.06M and 1.25M-token bodies
+ * (6.36 MB / 7.5 MB) got the 503 HTML page. The 90% threshold sits well above
+ * the accepted 300k probe and marks requests that clearly fill the window.
  */
 const LARGE_REQUEST_CONTEXT_RATIO = 0.9;
-const REQUEST_CHARS_PER_TOKEN = 4;
+const ESTIMATE_CHARS_PER_TOKEN = 3.5;
+const ESTIMATE_IMAGE_CHARS = 4800;
 
 export type DiagnosticStreamPhase = "pre_stream" | "streaming" | "completed" | "failed" | "aborted";
 
@@ -337,9 +340,50 @@ function withoutClientRetry(response: Response): Response {
 	});
 }
 
+function contentEstimateChars(content: unknown): number {
+	if (typeof content === "string") return content.length;
+	if (!Array.isArray(content)) return 0;
+	let chars = 0;
+	for (const part of content) {
+		if (typeof part === "string") {
+			chars += part.length;
+			continue;
+		}
+		if (!isPlainObject(part)) continue;
+		if (part.type === "text" && typeof part.text === "string") chars += part.text.length;
+		// Images, files and any other non-text part count like pi-ai's image heuristic,
+		// never by their base64 payload size.
+		else chars += ESTIMATE_IMAGE_CHARS;
+	}
+	return chars;
+}
+
 function estimateRequestTokens(body: unknown): number | null {
 	if (typeof body !== "string" || body.length === 0) return null;
-	return Math.ceil(body.length / REQUEST_CHARS_PER_TOKEN);
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(body);
+	} catch {
+		return Math.ceil(body.length / ESTIMATE_CHARS_PER_TOKEN);
+	}
+	if (!isPlainObject(parsed) || !Array.isArray(parsed.messages)) {
+		return Math.ceil(body.length / ESTIMATE_CHARS_PER_TOKEN);
+	}
+	let chars = 0;
+	for (const message of parsed.messages) {
+		if (!isPlainObject(message)) continue;
+		chars += contentEstimateChars(message.content);
+		if (Array.isArray(message.tool_calls)) {
+			for (const call of message.tool_calls) {
+				if (!isPlainObject(call) || !isPlainObject(call.function)) continue;
+				const fn = call.function;
+				if (typeof fn.name === "string") chars += fn.name.length;
+				if (typeof fn.arguments === "string") chars += fn.arguments.length;
+				else chars += JSON.stringify(fn.arguments ?? "").length;
+			}
+		}
+	}
+	return Math.ceil(chars / ESTIMATE_CHARS_PER_TOKEN);
 }
 
 function isLargeRequestForContextWindow(body: unknown, contextWindow: number | null): boolean {

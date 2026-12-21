@@ -121,9 +121,13 @@ function isQwen4Family(id: string): boolean {
 	return id === "unlimited:qwen/qwen4-35b" || id.startsWith("unlimited:qwen/qwen4-35b-");
 }
 
-function maxTokensForModel(id: string): number {
+export function isOpenAiSubscriptionModel(id: string): boolean {
+	return id.startsWith("subscription:openai/");
+}
+
+export function maxTokensForModel(id: string): number {
 	if (isQwen4Family(id)) return QWEN4_MAX_TOKENS;
-	if (id.startsWith("subscription:openai/")) return OPENAI_SUBSCRIPTION_MAX_TOKENS;
+	if (isOpenAiSubscriptionModel(id)) return OPENAI_SUBSCRIPTION_MAX_TOKENS;
 	return DEFAULT_MAX_TOKENS;
 }
 

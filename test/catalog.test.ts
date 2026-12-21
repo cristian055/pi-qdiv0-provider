@@ -413,6 +413,7 @@ describe("qdiv0 catalog", () => {
 
 		const deepseek = byId("subscription:deepseek/deepseek-v4.1-flash");
 		assert.equal(deepseek.contextWindow, 1048576, "deepseek-v4.1-flash keeps the live context window offline");
+		assert.deepEqual(deepseek.input, ["text", "image"], "deepseek-v4.1-flash keeps the live vision capability offline");
 		const deepseek1017 = byId("subscription:deepseek/deepseek-v4.1-flash-1017");
 		assert.equal(deepseek1017.contextWindow, 1048576, "deepseek-v4.1-flash-1017 is aligned with the live catalog");
 	});
@@ -450,7 +451,7 @@ describe("qdiv0 catalog", () => {
 		);
 		assert.equal(sol.name, "GPT-6.2 Sol");
 		assert.equal(sol.contextWindow, 1050000);
-		assert.deepEqual(sol.cost, { input: 1840, output: 9200, cacheRead: 92, cacheWrite: 0 });
+		assert.deepEqual(sol.cost, { input: 920, output: 4600, cacheRead: 46, cacheWrite: 0 });
 
 		const astra = mapToPiModel(
 			{ id: "subscription:openai/gpt-6.2-astra", context_length: 1050000, capabilities: ["completion", "tools", "vision"] },
@@ -458,7 +459,7 @@ describe("qdiv0 catalog", () => {
 		);
 		assert.equal(astra.name, "GPT-6.2 Astra");
 		assert.equal(astra.contextWindow, 1050000);
-		assert.deepEqual(astra.cost, { input: 7360, output: 36800, cacheRead: 368, cacheWrite: 0 });
+		assert.deepEqual(astra.cost, { input: 3680, output: 18400, cacheRead: 184, cacheWrite: 0 });
 
 		const inkling = mapToPiModel(
 			{ id: "subscription:thinkingmachines/inkling-2-small", context_length: 1048576, capabilities: ["completion", "tools", "vision"] },

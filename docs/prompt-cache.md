@@ -40,14 +40,20 @@ Every qdiv0 model, paid `subscription:` and free `unlimited:` alike, declares a 
 How the plugin keeps the cache warm:
 
 - Pi replays the last request with a 1-token answer at `min(0.9 × lifetime, lifetime − 10 s)`, so about 8 minutes after the last request, then again every 8 minutes. Pi stops 30 minutes after the last real request while idle (at most 3 replays per break) and 60 minutes into an active run. A new real request restarts the schedule.
-- On its own, Pi sends a replay only when it expects to save at least `0.05` in the model's cost units, assuming a 15% chance that you continue while idle. Free `unlimited:` models cost 0, so Pi would never warm them, and cheap paid models rarely pass the threshold. The plugin therefore registers Pi's `cache_warming_decision` hook and answers `warm` for qdiv0 models only. Other providers keep Pi's own decision.
-- The hook answers `stop` while another qdiv0 request from this process is in flight (a chat turn, a subagent, a document read or a web-search model call), so a warm replay never takes a request slot a real request needs. The in-flight count covers the whole stream and is released only when the request really ends: closing a stream early closes the underlying request, and an aborted or abandoned stream never lets a warm replay take its slot. If acquiring the underlying stream fails, the slot is released at once.
+- On its own, Pi sends a replay only when it expects to save at least `0.05` in the model's cost units, assuming a 15% chance that you continue while idle. Free `unlimited:` models cost 0, so Pi would never warm them, and cheap paid models rarely pass the threshold. The plugin therefore registers Pi's `cache_warming_decision` hook and answers `warm` for qdiv0 models only, except `subscription:openai/*` models, which always answer `stop`. Other providers keep Pi's own decision.
+- The hook answers `stop` while another qdiv0 request from this process is in flight (a chat turn, a subagent, a document read or a web-search model call), so a warm replay never takes a request slot a real request needs. The in-flight count covers the whole stream and is released only when the request really ends: closing a stream early closes the underlying request, and an aborted or abandoned stream never lets a warm replay take its slot. If acquiring the underlying stream fails, the slot is released at once. It also answers `stop` for `subscription:openai/*` models (see the cost section below).
 - To turn warming off, set Pi's `cacheWarming` setting to `off` (or `streaming` to warm only during active runs). Pi then never asks the plugin.
 - Leave `PI_CACHE_RETENTION` unset (or `short`) for qdiv0 models. With `long`, Pi looks for the 1-hour lifetime, which these models do not declare, so it never warms them, and pi-ai adds `prompt_cache_key` and `prompt_cache_retention: "24h"` to the request, which the qdiv0 gateway is not confirmed to support.
 
 ## Cost of a warm replay
 
-A replay costs one cache read of the prompt plus one output token. On free `unlimited:` models that is 0 credits. On paid models it is the cached-input price (usually 10–20% of the input price) of the prompt, up to 3 times per idle break, against a miss that bills the whole prompt at the full input price.
+On every other qdiv0 model, a replay costs one cache read of the prompt plus one output token. On free `unlimited:` models that is 0 credits. On paid models it is the cached-input price (usually 10–20% of the input price) of the prompt, up to 3 times per idle break, against a miss that bills the whole prompt at the full input price.
+
+`subscription:openai/*` models are not warmed. When a stream on those models hits `max_tokens`, the gateway returns an SSE error with usage 0 and bills a hidden charge, measured as:
+
+`input × (input rate + output rate) + (max_tokens + 267) × output rate`
+
+The whole replayed prompt is billed at the output rate again: a 90k-token Astra replay would cost about 3,980 credits per idle refresh. Before the plugin sent the cap as `max_tokens`, Pi's 1-token replay was ignored by the gateway and completed normally; now it would hit the cap. The hook therefore answers `stop` for these models, so no warm replay is sent and normal requests are unaffected; real turns still populate and read the prompt cache.
 
 ## Bounding large new tool results
 

@@ -701,6 +701,36 @@ describe("qdiv0 provider", () => {
 		assert.ok(persist.models.some((model) => model.id === visibleLiveId));
 	});
 
+	it("normalizes stored catalog rows from older versions on restore, even offline", async () => {
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => ({}) as never,
+				streamSimple: () => ({}) as never,
+			}),
+		});
+		const legacyOpenAi = { ...storedModel("subscription:openai/gpt-6.3-astra"), maxTokens: 16384 } as Record<string, unknown>;
+		delete legacyOpenAi.compat;
+		const legacyOther = { ...storedModel("subscription:z.ai/glm-5.3-flash"), maxTokens: 16384 } as Record<string, unknown>;
+		delete legacyOther.compat;
+		await provider.refreshModels!({
+			allowNetwork: false,
+			signal: new AbortController().signal,
+			stored: { models: [legacyOpenAi, legacyOther] },
+			publish: async (pub) => {
+				pub.update?.();
+				return true;
+			},
+		});
+		const restored = provider.getCatalogModels?.() ?? [];
+		const openai = restored.find((model) => model.id === "subscription:openai/gpt-6.3-astra");
+		const other = restored.find((model) => model.id === "subscription:z.ai/glm-5.3-flash");
+		if (!openai || !other) throw new Error("restored models missing");
+		assert.equal(openai.maxTokens, 8192, "legacy OpenAI rows are normalized to the 8192 cap offline");
+		assert.deepEqual(openai.compat, { maxTokensField: "max_tokens" });
+		assert.equal(other.maxTokens, 16384);
+		assert.deepEqual(other.compat, { maxTokensField: "max_tokens" });
+	});
+
 	it("falls back to the snapshot for missing, empty, or malformed stored models", async () => {
 		const snapshotIds = getSnapshotModels().map((model) => model.id);
 		const provider = await createQdiv0Provider({

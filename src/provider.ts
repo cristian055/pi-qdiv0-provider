@@ -7,6 +7,7 @@ import {
 	isChatModel,
 	loadCatalog,
 	mapToPiModel,
+	maxTokensForModel,
 	type Qdiv0PiModel,
 } from "./catalog.ts";
 import { rewriteConcurrencyErrorMessage } from "./concurrency.ts";
@@ -196,10 +197,23 @@ function isStoredQdiv0Model(value: unknown): value is Qdiv0PiModel {
 	);
 }
 
+/**
+ * Stored catalogs persist whole mapped model rows; normalize the cap and the
+ * max_tokens compat field on restore so rows saved by older versions (no compat,
+ * old 16384 cap for OpenAI) behave like a fresh snapshot or live refresh offline.
+ */
+function normalizeStoredModel(model: Qdiv0PiModel): Qdiv0PiModel {
+	return {
+		...model,
+		maxTokens: maxTokensForModel(model.id),
+		compat: { ...(model.compat ?? {}), maxTokensField: "max_tokens" },
+	};
+}
+
 function storedCatalogModels(stored: Readonly<ModelsStoreEntry> | undefined): Qdiv0PiModel[] {
 	const models = stored?.models;
 	if (!Array.isArray(models)) return [];
-	return models.filter(isStoredQdiv0Model);
+	return models.filter(isStoredQdiv0Model).map(normalizeStoredModel);
 }
 
 /** The snapshot's chat model ids before the user's model filter is applied. */
