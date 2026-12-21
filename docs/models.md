@@ -14,7 +14,7 @@ Every qdiv0 chat request sends its output cap as `max_tokens`. The gateway honor
 Declared output caps (`maxTokens`):
 
 - Qwen 4 family models (`unlimited:qwen/qwen4-35b` and every `unlimited:qwen/qwen4-35b-*` variant): 65536.
-- `subscription:openai/*` models: 8192, the measured effective gateway default on `gpt-6.3-astra`, so declaring it explicitly never raises a user's effective cap (an aborted stream on Astra is billed against the effective cap).
+- `subscription:openai/*` models: 8192, the effective gateway default measured on `gpt-6.3-astra` before QDivZero's 2026-12-21 fix, so declaring it explicitly never raises a user's effective cap compared with the old default. After the fix, cut streams bill 0 and cap hits end with `finish_reason: length` and normal billing.
 - Every other model keeps 16384.
 
 User overrides are respected: a `models.json` `providers.qdiv0.modelOverrides["<model id>"].maxTokens` entry replaces the declared cap for that model, and a per-request `maxTokens` from Pi replaces it for that request.

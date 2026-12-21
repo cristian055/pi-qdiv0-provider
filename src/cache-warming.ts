@@ -55,12 +55,13 @@ export interface CacheWarmingHost {
  * the prompt, usually 10-20% of the input price, paid up to 3 times per idle break; a
  * miss would bill the whole prompt at the full input price.
  *
- * `subscription:openai/*` models are never warmed: the gateway bills a hidden charge
- * when a response hits `max_tokens` (`input x (input rate + output rate) +
- * (max_tokens + 267) x output rate`), so the replay's `maxTokens` 1 would hit the cap
- * and bill silently on Astra. Before the explicit `max_tokens` fix that field was
- * ignored, so the replay never hit a cap. The handler answers `stop` for those models
- * to keep warming from touching them; normal requests are unaffected.
+ * `subscription:openai/*` models are never warmed. After QDivZero's 2026-12-21
+ * billing fix, a replay with `maxTokens` 1 returns HTTP 503 "Service unavailable"
+ * on `gpt-6.3-astra` (3 of 3, billed 0), so it would fail and never refresh the
+ * cache. Measured before QDivZero's 2026-12-21 fix, hitting `max_tokens` also
+ * billed a hidden charge (`input x (input rate + output rate) +
+ * (max_tokens + 267) x output rate`). The handler answers `stop` for those models
+ * to keep warming from sending those failing replays; normal requests are unaffected.
  *
  * Only qdiv0 models are touched. For every other provider, or without a model in the
  * context, the handler returns nothing, so Pi's (or a later extension's) decision stands.
@@ -73,7 +74,7 @@ export const qdiv0CacheWarmingDecision: CacheWarmingHandler = (_event, ctx) => {
 	if (ctx.model?.provider !== QDIV0_PROVIDER_ID) return undefined;
 	// A warm replay must never take a request slot that a real request still needs.
 	if (qdiv0RequestsInFlight() > 0) return { action: "stop" };
-	// A 1-token replay on a model that bills a hidden cap hit would cost silently.
+	// A 1-token replay returns HTTP 503 on these models, so it cannot warm the cache.
 	if (isOpenAiSubscriptionModel(ctx.model.id)) return { action: "stop" };
 	return { action: "warm" };
 };

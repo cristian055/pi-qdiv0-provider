@@ -14,10 +14,10 @@ export const DEFAULT_CONTEXT_WINDOW = 131072;
 export const DEFAULT_MAX_TOKENS = 16384;
 export const QWEN4_MAX_TOKENS = 65536;
 /**
- * Measured effective output default of `subscription:openai/*` models: the gateway
- * applies 8192 output tokens when `max_tokens` is not sent (derived from the
- * 2026-12-21 abort-billing formula on gpt-6.3-astra). Declaring the same value
- * keeps the new explicit `max_tokens` cap from raising any user's worst-case cost.
+ * Effective output default of `subscription:openai/*` models: the gateway applied
+ * 8192 output tokens when `max_tokens` was not sent (measured on gpt-6.3-astra
+ * before QDivZero's 2026-12-21 fix). Declaring the same value keeps the new
+ * explicit `max_tokens` cap from raising any user's effective cap.
  */
 export const OPENAI_SUBSCRIPTION_MAX_TOKENS = 8192;
 

@@ -49,11 +49,9 @@ How the plugin keeps the cache warm:
 
 On every other qdiv0 model, a replay costs one cache read of the prompt plus one output token. On free `unlimited:` models that is 0 credits. On paid models it is the cached-input price (usually 10–20% of the input price) of the prompt, up to 3 times per idle break, against a miss that bills the whole prompt at the full input price.
 
-`subscription:openai/*` models are not warmed. When a stream on those models hits `max_tokens`, the gateway returns an SSE error with usage 0 and bills a hidden charge, measured as:
+`subscription:openai/*` models are still not warmed. After QDivZero's 2026-12-21 billing fix, a request on those models with `max_tokens: 1` (the warm replay's cap) returns HTTP 503 `Service unavailable` (verified on `gpt-6.3-astra`, 3 of 3 attempts, billed 0), so the replay would fail and never refresh the cache. The same fix made cap hits end with `finish_reason: length`, real usage and normal billing, and cut streams bill 0.
 
-`input × (input rate + output rate) + (max_tokens + 267) × output rate`
-
-The whole replayed prompt is billed at the output rate again: a 90k-token Astra replay would cost about 3,980 credits per idle refresh. Before the plugin sent the cap as `max_tokens`, Pi's 1-token replay was ignored by the gateway and completed normally; now it would hit the cap. The hook therefore answers `stop` for these models, so no warm replay is sent and normal requests are unaffected; real turns still populate and read the prompt cache.
+History: measured before QDivZero's 2026-12-21 fix, hitting `max_tokens` on those models returned an SSE error with usage 0 and billed a hidden charge of `input × (input rate + output rate) + (max_tokens + 267) × output rate` (the whole replayed prompt was billed at the output rate again: about 3,980 credits per idle refresh for a 90k-token Astra replay). The hook therefore answers `stop` for these models, so no warm replay is sent and normal requests are unaffected; real turns still populate and read the prompt cache.
 
 ## Bounding large new tool results
 
