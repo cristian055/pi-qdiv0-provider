@@ -48,6 +48,12 @@
  *     The model still reads the exact working directory; only its position
  *     in the request changes. Other system-prompt differences (model name,
  *     config, injected notes, MCP connection state) are left untouched.
+ * 10. The output cap is normalized to `max_tokens`. The qdiv0 gateway honors
+ *     `max_tokens` and ignores `max_completion_tokens` (measured on every
+ *     tested model, stream and non-stream; when both are sent, `max_tokens`
+ *     wins). A payload with only `max_completion_tokens` is rewritten to
+ *     `max_tokens`; when both are present `max_tokens` is kept and the ignored
+ *     field is dropped, so the two fields can never disagree.
  *
  * The sanitizer is a pure function over a plain payload object, exported for
  * direct testing. The provider applies it to every payload it sends through
@@ -403,6 +409,11 @@ export function sanitizeQdiv0Payload(payload: unknown): Record<string, unknown> 
 	// 8. Same tool set, same order, whatever order Pi registered the tools in.
 	if (Array.isArray(out.tools)) {
 		out.tools = sortTools(out.tools);
+	}
+	// 10. Send the output cap as `max_tokens`, the only field the gateway honors.
+	if (out.max_completion_tokens !== undefined) {
+		if (out.max_tokens === undefined) out.max_tokens = out.max_completion_tokens;
+		delete out.max_completion_tokens;
 	}
 	// 6. `stream_options` stays so the gateway reports streamed usage for the
 	// cache-read accounting (flip KEEP_STREAM_OPTIONS to strip it again).

@@ -701,6 +701,36 @@ describe("qdiv0 provider", () => {
 		assert.ok(persist.models.some((model) => model.id === visibleLiveId));
 	});
 
+	it("normalizes stored catalog rows from older versions on restore, even offline", async () => {
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: () => ({}) as never,
+				streamSimple: () => ({}) as never,
+			}),
+		});
+		const legacyOpenAi = { ...storedModel("subscription:openai/gpt-6.3-astra"), maxTokens: 16384 } as Record<string, unknown>;
+		delete legacyOpenAi.compat;
+		const legacyOther = { ...storedModel("subscription:z.ai/glm-5.3-flash"), maxTokens: 16384 } as Record<string, unknown>;
+		delete legacyOther.compat;
+		await provider.refreshModels!({
+			allowNetwork: false,
+			signal: new AbortController().signal,
+			stored: { models: [legacyOpenAi, legacyOther] },
+			publish: async (pub) => {
+				pub.update?.();
+				return true;
+			},
+		});
+		const restored = provider.getCatalogModels?.() ?? [];
+		const openai = restored.find((model) => model.id === "subscription:openai/gpt-6.3-astra");
+		const other = restored.find((model) => model.id === "subscription:z.ai/glm-5.3-flash");
+		if (!openai || !other) throw new Error("restored models missing");
+		assert.equal(openai.maxTokens, 8192, "legacy OpenAI rows are normalized to the 8192 cap offline");
+		assert.deepEqual(openai.compat, { maxTokensField: "max_tokens" });
+		assert.equal(other.maxTokens, 16384);
+		assert.deepEqual(other.compat, { maxTokensField: "max_tokens" });
+	});
+
 	it("falls back to the snapshot for missing, empty, or malformed stored models", async () => {
 		const snapshotIds = getSnapshotModels().map((model) => model.id);
 		const provider = await createQdiv0Provider({
@@ -1528,7 +1558,7 @@ describe("qdiv0 provider", () => {
 		assert.equal(message.usage.output, 5);
 	});
 
-	it("forwards maxTokens 65536 and reasoning_effort xhigh for Qwen 4 models through the real pi-ai request path and keeps other models at 16384", async () => {
+	it("forwards the output cap as max_tokens and reasoning_effort xhigh for Qwen 4 models through the real pi-ai request path", async () => {
 		const requestBodies: Array<Record<string, unknown>> = [];
 		const chunks = [
 			{
@@ -1579,7 +1609,9 @@ describe("qdiv0 provider", () => {
 			const body = requestBodies.at(-1);
 			if (body === undefined) throw new Error(`${id}: no request body captured`);
 			assert.equal(body.model, id);
-			return { body, maxTokens: body.max_tokens ?? body.max_completion_tokens };
+			assert.equal(body.max_completion_tokens, undefined, `${id}: max_completion_tokens must not be sent`);
+			assert.equal(typeof body.max_tokens, "number", `${id}: max_tokens must be sent`);
+			return { body, maxTokens: body.max_tokens };
 		};
 
 		for (const id of ["unlimited:qwen/qwen4-35b", "unlimited:qwen/qwen4-35b-pi"]) {
@@ -1597,8 +1629,72 @@ describe("qdiv0 provider", () => {
 		assert.equal(qwen36Xhigh.body.reasoning_effort, "xhigh", "all unlimited models expose the new xhigh mapping");
 
 		const subscription = await send("subscription:z.ai/glm-5.3-flash", "xhigh");
-		assert.equal(subscription.maxTokens, 16384, "subscription models keep maxTokens 16384");
+		assert.equal(subscription.maxTokens, 16384, "non-OpenAI subscription models keep maxTokens 16384");
 		assert.equal(subscription.body.reasoning_effort, "high", "a model without xhigh mapped keeps the previous clamped high effort");
+
+		const astra = await send("subscription:openai/gpt-6.2-astra", "high");
+		assert.equal(astra.maxTokens, 8192, "subscription OpenAI models send the measured effective default cap 8192");
+	});
+
+	it("respects per-request maxTokens and modelOverride maxTokens and still sends max_tokens for a model without compat", async () => {
+		const requestBodies: Array<Record<string, unknown>> = [];
+		const chunks = [
+			{
+				id: "chatcmpl-cap-overrides",
+				object: "chat.completion.chunk",
+				created: 1,
+				model: "subscription:openai/gpt-6.2-astra",
+				choices: [{ index: 0, delta: { role: "assistant", content: "hi" }, finish_reason: null }],
+			},
+			{
+				id: "chatcmpl-cap-overrides",
+				object: "chat.completion.chunk",
+				created: 1,
+				model: "subscription:openai/gpt-6.2-astra",
+				choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+			},
+		];
+		const sse = `${chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("")}data: [DONE]\n\n`;
+		const fetchImpl = (async (_input: string | URL | Request, init?: RequestInit) => {
+			requestBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+			return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } });
+		}) as typeof fetch;
+
+		const completions = await import("@earendil-works/pi-ai/api/openai-completions");
+		const provider = await createQdiv0Provider({
+			resolveApi: async () => ({
+				stream: completions.stream as (m: unknown, c: unknown, o?: unknown) => unknown,
+				streamSimple: completions.streamSimple as (m: unknown, c: unknown, o?: unknown) => unknown,
+			}),
+		});
+		const catalog = provider.getCatalogModels?.() ?? [];
+		const astra = catalog.find((model) => model.id === "subscription:openai/gpt-6.2-astra");
+		if (astra === undefined) throw new Error("gpt-6.2-astra missing from the provider catalog");
+
+		const send = async (model: unknown, options: Record<string, unknown> = {}) => {
+			const events = provider.streamSimple(
+				model,
+				{ messages: [{ role: "user", content: "hello", timestamp: 1 }] },
+				{ apiKey: "tk_test", fetch: fetchImpl, ...options },
+			) as { result(): Promise<{ stopReason: string; errorMessage?: string }> };
+			const message = await events.result();
+			assert.equal(message.stopReason, "stop", message.errorMessage);
+			return requestBodies.at(-1)!;
+		};
+
+		const perRequest = await send(astra, { maxTokens: 1234 });
+		assert.equal(perRequest.max_tokens, 1234, "per-request maxTokens must win");
+		assert.equal(perRequest.max_completion_tokens, undefined);
+
+		const overridden = await send({ ...astra, maxTokens: 2048 });
+		assert.equal(overridden.max_tokens, 2048, "a models.json maxTokens override must reach the gateway");
+		assert.equal(overridden.max_completion_tokens, undefined);
+
+		const withoutCompat = { ...astra } as Record<string, unknown>;
+		delete withoutCompat.compat;
+		const sanitized = await send(withoutCompat);
+		assert.equal(sanitized.max_tokens, 8192, "a model object without compat still sends max_tokens");
+		assert.equal(sanitized.max_completion_tokens, undefined);
 	});
 });
 

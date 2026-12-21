@@ -5,7 +5,19 @@
 - **Included:** `unlimited:` and `subscription:` chat models (models with the `completion` capability).
 - **Excluded:** `public:` models and non-chat models (for example embeddings, audio transcription and decision models).
 
-`unlimited:` models accept `reasoning_effort` values `none`, `low`, `medium`, `high` and `xhigh`; `minimal` and `max` remain rejected. The plugin maps Pi thinking levels to accepted values: `off` to `none`, `minimal` to `low`, `low` to `low`, `medium` to `high`, `high` to `high`, `xhigh` to `xhigh`. Qwen 4 family models (`unlimited:qwen/qwen4-35b` and every `unlimited:qwen/qwen4-35b-*` variant) have an output cap (`maxTokens`) of 65536; every other model keeps 16384.
+`unlimited:` models accept `reasoning_effort` values `none`, `low`, `medium`, `high` and `xhigh`; `minimal` and `max` remain rejected. The plugin maps Pi thinking levels to accepted values: `off` to `none`, `minimal` to `low`, `low` to `low`, `medium` to `high`, `high` to `high`, `xhigh` to `xhigh`.
+
+## Output token cap
+
+Every qdiv0 chat request sends its output cap as `max_tokens`. The gateway honors `max_tokens` and ignores `max_completion_tokens` (measured on every tested model, stream and non-stream; when both are sent, `max_tokens` wins), so mapped models set pi-ai's `compat.maxTokensField` to `"max_tokens"` and the request sanitizer also rewrites any stray `max_completion_tokens` to `max_tokens`. A request never carries both fields.
+
+Declared output caps (`maxTokens`):
+
+- Qwen 4 family models (`unlimited:qwen/qwen4-35b` and every `unlimited:qwen/qwen4-35b-*` variant): 65536.
+- `subscription:openai/*` models: 8192, the effective gateway default measured on `gpt-6.3-astra` before QDivZero's 2026-12-21 fix, so declaring it explicitly never raises a user's effective cap compared with the old default. After the fix, cut streams bill 0 and cap hits end with `finish_reason: length` and normal billing.
+- Every other model keeps 16384.
+
+User overrides are respected: a `models.json` `providers.qdiv0.modelOverrides["<model id>"].maxTokens` entry replaces the declared cap for that model, and a per-request `maxTokens` from Pi replaces it for that request.
 
 ## Model labels and ranking (Pi 1.10.0+)
 
@@ -83,8 +95,10 @@ The snapshot mirrors the captured live catalog:
 - `unlimited:qwen/qwen-3.8-27b` (`Qwen 3.8 27B (alias of Qwen4 35B-A3B)`)
 - `unlimited:qwen/qwen3.6-35b`
 - `unlimited:qwen/qwen4-35b`
-- the Qwen 4 LoRA harness variants: `unlimited:qwen/qwen4-35b-pi` (`Qwen4 35B-A3B Pi`), `unlimited:qwen/qwen4-35b-hermes` (`Qwen4 35B-A3B Hermes`) and `unlimited:qwen/qwen4-35b-opencode` (`Qwen4 35B-A3B OpenCode`)
+- the Qwen 4 LoRA harness variants: `unlimited:qwen/qwen4-35b-pi` (`Qwen4 35B-A3B Pi`), `unlimited:qwen/qwen4-35b-hermes` (`Qwen4 35B-A3B Hermes`), `unlimited:qwen/qwen4-35b-opencode` (`Qwen4 35B-A3B OpenCode`) and `unlimited:qwen/qwen4-35b-cyber` (no credits entry yet; zero cost as an `unlimited:` model)
 - `unlimited:fusion` (`Fusion (paid specialists cost AI Credits)`)
-- the `subscription:` chat models: `z.ai/glm-5.3-flash`, `z.ai/glm-5.3`, `deepseek/deepseek-v4.1-flash`, `deepseek/deepseek-v4-flash-0731`, `deepseek/deepseek-v4.1-flash-1017`, `moonshotai/kimi-k3`, `moonshotai/kimi-k3.1-pro`, `openai/gpt-6.1-sol`, `openai/gpt-6.1-terra`, `openai/gpt-6-astra`, `openai/gpt-6-luna`, `openai/gpt-6.2-sol`, `openai/gpt-6.2-astra`, `thinkingmachines/inkling-2-small` and `amazon/ergo-1.0`
+- the `subscription:` chat models: `z.ai/glm-5.3-flash`, `z.ai/glm-5.3`, `z.ai/glm-5.4`, `deepseek/deepseek-v4.1-flash`, `deepseek/deepseek-v4-flash-0731`, `deepseek/deepseek-v4.1-flash-1017`, `deepseek/deepseek-v4.1-flash-1214`, `moonshotai/kimi-k3`, `moonshotai/kimi-k3.1-pro`, `openai/gpt-6.1-sol`, `openai/gpt-6.1-terra`, `openai/gpt-6-astra`, `openai/gpt-6-luna`, `openai/gpt-6.2-sol`, `openai/gpt-6.2-astra`, `openai/gpt-6.3-astra`, `thinkingmachines/inkling-2-small`, `amazon/ergo-1.0` and `qwen/qwen4-35-max-context`
 
-All seven `unlimited:` entries report the `vision` capability, matching live `/v1/models`. `qwen-3.8-27b`, `qwen4-35b` and its three named variants, and `fusion` carry `context_length: 262144`, while `qwen3.6-35b` has `context_length: 256000`. The `qwen4-35b-cyber` variant has no entry in the credits list yet, so it stays live-only.
+All eight `unlimited:` entries report the `vision` capability, matching live `/v1/models`. `qwen-3.8-27b`, `qwen4-35b` and its four named variants, and `fusion` carry `context_length: 262144`, while `qwen3.6-35b` has `context_length: 256000`. `deepseek-v4.1-flash`, `deepseek-v4.1-flash-1017`, `deepseek-v4.1-flash-1214`, `glm-5.4`, `gpt-6.3-astra` (1,050,000) and `qwen4-35-max-context` carry the current live context lengths and rates, and `deepseek-v4.1-flash` keeps the live `vision` capability offline. Rates and context windows were checked against the live catalog through the plugin, including the corrected `gpt-6.2-sol` and `gpt-6.2-astra` rows.
+
+A catalog saved by an older version is normalized when restored: every row gets `compat.maxTokensField: "max_tokens"` and the current declared `maxTokens` for its id (`8192` for `subscription:openai/*`), so offline sessions match a fresh snapshot or live refresh.

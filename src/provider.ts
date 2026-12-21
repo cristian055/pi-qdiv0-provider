@@ -7,6 +7,7 @@ import {
 	isChatModel,
 	loadCatalog,
 	mapToPiModel,
+	maxTokensForModel,
 	type Qdiv0PiModel,
 } from "./catalog.ts";
 import { rewriteConcurrencyErrorMessage } from "./concurrency.ts";
@@ -196,10 +197,23 @@ function isStoredQdiv0Model(value: unknown): value is Qdiv0PiModel {
 	);
 }
 
+/**
+ * Stored catalogs persist whole mapped model rows; normalize the cap and the
+ * max_tokens compat field on restore so rows saved by older versions (no compat,
+ * old 16384 cap for OpenAI) behave like a fresh snapshot or live refresh offline.
+ */
+function normalizeStoredModel(model: Qdiv0PiModel): Qdiv0PiModel {
+	return {
+		...model,
+		maxTokens: maxTokensForModel(model.id),
+		compat: { ...(model.compat ?? {}), maxTokensField: "max_tokens" },
+	};
+}
+
 function storedCatalogModels(stored: Readonly<ModelsStoreEntry> | undefined): Qdiv0PiModel[] {
 	const models = stored?.models;
 	if (!Array.isArray(models)) return [];
-	return models.filter(isStoredQdiv0Model);
+	return models.filter(isStoredQdiv0Model).map(normalizeStoredModel);
 }
 
 /** The snapshot's chat model ids before the user's model filter is applied. */
@@ -799,23 +813,35 @@ function watchQdiv0Stream(
 	});
 }
 
-function streamModelInfo(model: unknown): { modelId: string | null; modelMaxTokens: number | null } {
-	const candidate = model as { id?: unknown; maxTokens?: unknown } | null;
+function streamModelInfo(model: unknown): {
+	modelId: string | null;
+	modelMaxTokens: number | null;
+	modelContextWindow: number | null;
+} {
+	const candidate = model as { id?: unknown; maxTokens?: unknown; contextWindow?: unknown } | null;
 	const modelId = candidate && typeof candidate.id === "string" && candidate.id.length > 0 ? candidate.id : null;
 	const modelMaxTokens =
 		candidate && typeof candidate.maxTokens === "number" && Number.isFinite(candidate.maxTokens)
 			? candidate.maxTokens
 			: null;
-	return { modelId, modelMaxTokens };
+	const modelContextWindow =
+		candidate && typeof candidate.contextWindow === "number" && Number.isFinite(candidate.contextWindow)
+			? candidate.contextWindow
+			: null;
+	return { modelId, modelMaxTokens, modelContextWindow };
 }
 
 function runQdiv0Stream(
 	invoke: (state: StreamDiagnosticsState) => unknown,
 	hooks: ProviderErrorHooks,
-	modelInfo: { modelId: string | null; modelMaxTokens: number | null },
+	modelInfo: { modelId: string | null; modelMaxTokens: number | null; modelContextWindow: number | null },
 ): object {
 	beginQdiv0Request();
-	const state = createStreamDiagnosticsState(modelInfo.modelId, modelInfo.modelMaxTokens);
+	const state = createStreamDiagnosticsState(
+		modelInfo.modelId,
+		modelInfo.modelMaxTokens,
+		modelInfo.modelContextWindow,
+	);
 	try {
 		return watchQdiv0Stream(invoke(state), hooks, state);
 	} catch (error) {

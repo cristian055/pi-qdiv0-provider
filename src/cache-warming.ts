@@ -1,4 +1,4 @@
-import { QDIV0_PROVIDER_ID } from "./catalog.ts";
+import { QDIV0_PROVIDER_ID, isOpenAiSubscriptionModel } from "./catalog.ts";
 import { qdiv0RequestsInFlight } from "./in-flight.ts";
 
 /**
@@ -49,11 +49,19 @@ export interface CacheWarmingHost {
  * `stop` for them (economics unavailable), and cheap paid models rarely pass the
  * threshold, so the next turn after a break of about 10 minutes misses the cache.
  *
- * Cost tradeoff: a refresh replays the last request with `maxTokens` 1, so it costs one
- * cache read of the prompt plus one output token. On free `unlimited:` models that is 0
- * credits. On paid models it is the cached-input price of the prompt, usually 10-20% of
- * the input price, paid up to 3 times per idle break; a miss would bill the whole prompt
- * at the full input price.
+ * Cost tradeoff: on every other qdiv0 model, a refresh replays the last request with
+ * `maxTokens` 1, so it costs one cache read of the prompt plus one output token. On free
+ * `unlimited:` models that is 0 credits. On paid models it is the cached-input price of
+ * the prompt, usually 10-20% of the input price, paid up to 3 times per idle break; a
+ * miss would bill the whole prompt at the full input price.
+ *
+ * `subscription:openai/*` models are never warmed. After QDivZero's 2026-12-21
+ * billing fix, a replay with `maxTokens` 1 returns HTTP 503 "Service unavailable"
+ * on `gpt-6.3-astra` (3 of 3, billed 0), so it would fail and never refresh the
+ * cache. Measured before QDivZero's 2026-12-21 fix, hitting `max_tokens` also
+ * billed a hidden charge (`input x (input rate + output rate) +
+ * (max_tokens + 267) x output rate`). The handler answers `stop` for those models
+ * to keep warming from sending those failing replays; normal requests are unaffected.
  *
  * Only qdiv0 models are touched. For every other provider, or without a model in the
  * context, the handler returns nothing, so Pi's (or a later extension's) decision stands.
@@ -66,6 +74,8 @@ export const qdiv0CacheWarmingDecision: CacheWarmingHandler = (_event, ctx) => {
 	if (ctx.model?.provider !== QDIV0_PROVIDER_ID) return undefined;
 	// A warm replay must never take a request slot that a real request still needs.
 	if (qdiv0RequestsInFlight() > 0) return { action: "stop" };
+	// A 1-token replay returns HTTP 503 on these models, so it cannot warm the cache.
+	if (isOpenAiSubscriptionModel(ctx.model.id)) return { action: "stop" };
 	return { action: "warm" };
 };
 

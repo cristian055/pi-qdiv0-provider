@@ -105,7 +105,7 @@ The plugin lists every chat model your key can use, from two tiers:
 
 `public:` models and non-chat models (embeddings, audio transcription, decision models) are not listed. Media models (image, video, speech and transcription) are not chat models, so Pi does not list them in the model picker; the plugin still makes them available through its own commands and agent tools (`/qdiv0:image` and `qdiv0_image`, `/qdiv0:image-edit` and `qdiv0_image_edit`, `/qdiv0:video` and `qdiv0_video`, `/qdiv0:speech` and `qdiv0_speech`, `/qdiv0:transcribe` and `qdiv0_transcribe`). `/qdiv0:serving` (tool `qdiv0_serving`) shows each media endpoint's kind, billing lane and the command and tool that use it, and `/qdiv0:video` documents video generation in [docs/video.md](docs/video.md). `unlimited:` models show their tier first in lists and searches; a fuzzy model match that fits several models picks the `unlimited:` one first.
 
-Unlimited models accept the Pi thinking levels `off`, `minimal`, `low`, `medium`, `high` and `xhigh`; the plugin maps them to the accepted provider values. Qwen 4 family models have an output cap of 65536 tokens; every other model keeps 16384.
+Unlimited models accept the Pi thinking levels `off`, `minimal`, `low`, `medium`, `high` and `xhigh`; the plugin maps them to the accepted provider values. Every chat request sends its output cap as `max_tokens`. Qwen 4 family models have an output cap of 65536 tokens, `subscription:openai/*` models have 8192 tokens (the measured effective gateway default on `gpt-6.3-astra`), and every other model keeps 16384; a `models.json` `modelOverrides[...].maxTokens` entry or a per-request `maxTokens` overrides it.
 
 ### Choosing which models Pi lists
 

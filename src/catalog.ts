@@ -13,6 +13,13 @@ export const QDIV0_BASE_URL = "https://api.qdiv0.com/v1" as const;
 export const DEFAULT_CONTEXT_WINDOW = 131072;
 export const DEFAULT_MAX_TOKENS = 16384;
 export const QWEN4_MAX_TOKENS = 65536;
+/**
+ * Effective output default of `subscription:openai/*` models: the gateway applied
+ * 8192 output tokens when `max_tokens` was not sent (measured on gpt-6.3-astra
+ * before QDivZero's 2026-12-21 fix). Declaring the same value keeps the new
+ * explicit `max_tokens` cap from raising any user's effective cap.
+ */
+export const OPENAI_SUBSCRIPTION_MAX_TOKENS = 8192;
 
 /**
  * Declared lifetime of the qdiv0 prefix cache: 9 minutes. Measured on real sessions
@@ -75,6 +82,11 @@ export interface Qdiv0PiModel {
 	thinkingLevelMap?: Record<"off" | "minimal" | "low" | "medium" | "high" | "xhigh", "none" | "low" | "high" | "xhigh">;
 	contextWindow: number;
 	maxTokens: number;
+	/**
+	 * pi-ai requests `max_completion_tokens` unless this says `max_tokens`. The qdiv0
+	 * gateway honors `max_tokens` and ignores `max_completion_tokens`.
+	 */
+	compat?: { maxTokensField?: "max_tokens" | "max_completion_tokens"; [key: string]: unknown };
 }
 
 export interface FetchOptions {
@@ -107,6 +119,16 @@ export function deriveModelName(id: string): string {
 
 function isQwen4Family(id: string): boolean {
 	return id === "unlimited:qwen/qwen4-35b" || id.startsWith("unlimited:qwen/qwen4-35b-");
+}
+
+export function isOpenAiSubscriptionModel(id: string): boolean {
+	return id.startsWith("subscription:openai/");
+}
+
+export function maxTokensForModel(id: string): number {
+	if (isQwen4Family(id)) return QWEN4_MAX_TOKENS;
+	if (isOpenAiSubscriptionModel(id)) return OPENAI_SUBSCRIPTION_MAX_TOKENS;
+	return DEFAULT_MAX_TOKENS;
 }
 
 export function mapToPiModel(
@@ -161,7 +183,8 @@ export function mapToPiModel(
 				}
 			: {}),
 		contextWindow,
-		maxTokens: isQwen4Family(entry.id) ? QWEN4_MAX_TOKENS : DEFAULT_MAX_TOKENS,
+		maxTokens: maxTokensForModel(entry.id),
+		compat: { maxTokensField: "max_tokens" },
 	};
 }
 

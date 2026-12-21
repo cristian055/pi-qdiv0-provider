@@ -4,6 +4,22 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.34.0] - 2026-12-21
+
+### Added
+
+- Bundled offline snapshot completes the live chat catalog: adds `subscription:openai/gpt-6.3-astra` (1,050,000 context; 7,360 / 368 / 36,800 per million), `subscription:z.ai/glm-5.4`, `subscription:deepseek/deepseek-v4.1-flash-1214`, `subscription:qwen/qwen4-35-max-context` and `unlimited:qwen/qwen4-35b-cyber` with the live catalog values, adds the missing `context_length` 1,048,576 for `subscription:deepseek/deepseek-v4.1-flash` (no longer falls back to 131,072 offline) and aligns `deepseek-v4.1-flash-1017` to 1,048,576. Every snapshot row was re-checked against the live catalog through the plugin: `gpt-6.2-sol` (920 / 46 / 4,600) and `gpt-6.2-astra` (3,680 / 184 / 18,400) rates were corrected and `deepseek-v4.1-flash` gained the live `vision` capability. Stored catalogs from older versions are normalized on restore to the current `maxTokens` and `compat.maxTokensField: "max_tokens"`, so offline sessions behave the same. See [docs/models.md](docs/models.md).
+
+### Fixed
+
+- Output caps now reach the gateway: every qdiv0 chat request sends its cap as `max_tokens` instead of `max_completion_tokens`, which the gateway ignores. Mapped models declare `compat.maxTokensField: "max_tokens"` and the request sanitizer rewrites any stray `max_completion_tokens` to `max_tokens` (keeping `max_tokens` when both appear), so the plugin's declared caps actually apply. `subscription:openai/*` models now declare `maxTokens` 8192, the effective gateway default measured on `gpt-6.3-astra` before QDivZero's 2026-12-21 fix, so no user gets a larger effective cap than before; Qwen 4 models keep 65536 and every other model keeps 16384. `models.json` `modelOverrides[...].maxTokens` and per-request `maxTokens` overrides are respected. See [docs/models.md](docs/models.md).
+- Oversized requests now trigger Pi compaction instead of a retried transient error: when the gateway answers a request estimated at 90% or more of the model's declared context window with the HTTP 503 HTML capacity page (`503 · Service unavailable | Valendra`), the provider rewrites it to the existing `context length exceeded` message Pi's `isContextOverflow` recognises and does not retry it (diagnostics record `termination context_overflow` and `recovery overflow_classified_no_retry`). The estimate mirrors pi-ai's content heuristic (3.5 characters per token for text, 4,800 chars per image or binary content part), so large base64 images and files no longer count as tokens. The threshold comes from measured probes: on a 1,048,576-token window a 300,026-token request succeeded while 1.06M and 1.25M-token bodies received the 503 page. A 503 HTML page on a normal-size request keeps the bounded transient retry. See [docs/failure-recovery.md](docs/failure-recovery.md).
+- Cache warming now skips `subscription:openai/*` models (`stop` from the warming hook), so Pi's 1-token warm replay never sends `max_tokens: 1`: after QDivZero's 2026-12-21 billing fix those requests return HTTP 503 `Service unavailable` (billed 0) and would not warm the cache. Measured before QDivZero's 2026-12-21 fix, hitting `max_tokens` also billed the old hidden cut charge (`input × (input rate + output rate) + (max_tokens + 267) × output rate`). Normal requests and real-turn caching are unchanged. See [docs/prompt-cache.md](docs/prompt-cache.md).
+
+### Changed
+
+- `package.json` and `package-lock.json` are bumped to 0.34.0.
+
 ## [0.33.0] - 2026-12-21
 
 ### Added

@@ -39,9 +39,29 @@ describe("qdiv0 cache warming decision override", () => {
 
 	it("keeps warming a qdiv0 model Pi already decided to warm", () => {
 		const result = qdiv0CacheWarmingDecision(event("warm", 0.01, 1), {
-			model: { provider: "qdiv0", id: "subscription:openai/gpt-6" },
+			model: { provider: "qdiv0", id: "subscription:deepseek/deepseek-v4.1-flash" },
 		});
 		assert.deepEqual(result, { action: "warm" });
+	});
+
+	it("skips warming subscription:openai/* models so no warm replay sends max_tokens 1", () => {
+		for (const id of [
+			"subscription:openai/gpt-6.3-astra",
+			"subscription:openai/gpt-6.2-astra",
+			"subscription:openai/gpt-6.1-sol",
+			"subscription:openai/gpt-6-luna",
+		]) {
+			assert.deepEqual(
+				qdiv0CacheWarmingDecision(event("stop"), { model: { provider: "qdiv0", id } }),
+				{ action: "stop" },
+				`${id} must not warm when Pi would stop`,
+			);
+			assert.deepEqual(
+				qdiv0CacheWarmingDecision(event("warm", 0.01, 1), { model: { provider: "qdiv0", id } }),
+				{ action: "stop" },
+				`${id} must not warm even when Pi would warm`,
+			);
+		}
 	});
 
 	it("returns nothing for other providers, so Pi's own decision stands", () => {

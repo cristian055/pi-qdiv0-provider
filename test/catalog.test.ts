@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
 	DEFAULT_CONTEXT_WINDOW,
 	DEFAULT_MAX_TOKENS,
+	OPENAI_SUBSCRIPTION_MAX_TOKENS,
 	QDIV0_BASE_URL,
 	QDIV0_PROMPT_CACHE_SECONDS,
 	QDIV0_PROVIDER_ID,
@@ -71,6 +72,7 @@ describe("qdiv0 catalog", () => {
 		});
 		assert.equal(missingCtx.contextWindow, DEFAULT_CONTEXT_WINDOW);
 		assert.equal(missingCtx.maxTokens, DEFAULT_MAX_TOKENS);
+		assert.deepEqual(missingCtx.compat, { maxTokensField: "max_tokens" });
 		assert.equal(missingCtx.reasoning, true);
 		assert.equal(missingCtx.api, "openai-completions");
 		assert.equal(missingCtx.provider, QDIV0_PROVIDER_ID);
@@ -291,16 +293,29 @@ describe("qdiv0 catalog", () => {
 		}
 	});
 
-	it("sets maxTokens 65536 for the Qwen 4 family and keeps 16384 for every other model", () => {
+	it("sets maxTokens 65536 for the Qwen 4 family, 8192 for subscription OpenAI models and 16384 for every other model", () => {
 		for (const id of ["unlimited:qwen/qwen4-35b", "unlimited:qwen/qwen4-35b-pi"]) {
 			const model = mapToPiModel({ id, capabilities: ["completion", "tools", "vision"] });
 			assert.equal(model.maxTokens, 65536, `${id} maxTokens`);
+			assert.deepEqual(model.compat, { maxTokensField: "max_tokens" }, `${id} compat`);
+		}
+
+		assert.equal(OPENAI_SUBSCRIPTION_MAX_TOKENS, 8192);
+		for (const id of [
+			"subscription:openai/gpt-6.3-astra",
+			"subscription:openai/gpt-6.2-astra",
+			"subscription:openai/gpt-6-luna",
+		]) {
+			const model = mapToPiModel({ id, capabilities: ["completion", "tools", "vision"] });
+			assert.equal(model.maxTokens, 8192, `${id} maxTokens`);
+			assert.deepEqual(model.compat, { maxTokensField: "max_tokens" }, `${id} compat`);
 		}
 
 		for (const id of ["unlimited:qwen/qwen3.6-35b", "subscription:z.ai/glm-5.3-flash"]) {
 			const model = mapToPiModel({ id, capabilities: ["completion", "tools", "vision"] });
 			assert.equal(model.maxTokens, DEFAULT_MAX_TOKENS, `${id} maxTokens`);
 			assert.equal(model.maxTokens, 16384, `${id} maxTokens default`);
+			assert.deepEqual(model.compat, { maxTokensField: "max_tokens" }, `${id} compat`);
 		}
 	});
 
@@ -343,7 +358,64 @@ describe("qdiv0 catalog", () => {
 			assert.equal(model.maxTokens, 65536, `${id} maxTokens`);
 			assert.equal(model.thinkingLevelMap?.xhigh, "xhigh", `${id} xhigh`);
 		}
-		assert.equal(SNAPSHOT_MODELS.some((model) => model.id === "unlimited:qwen/qwen4-35b-cyber"), false, "cyber stays live-only");
+		const cyberEntry = SNAPSHOT_MODELS.find((model) => model.id === "unlimited:qwen/qwen4-35b-cyber");
+		assert.ok(cyberEntry, "cyber is part of the bundled snapshot");
+		assert.equal(cyberEntry.context_length, 262144, "cyber context_length");
+		assert.deepEqual(cyberEntry.capabilities, ["completion", "tools", "vision"], "cyber capabilities");
+	});
+
+	it("bundles every live chat model with its live context window and rates", async () => {
+		const offline = await loadCatalog({
+			apiKey: "test-key-redacted",
+			fetch: async () => {
+				throw new Error("network down");
+			},
+		});
+		assert.equal(offline.source, "snapshot");
+		assert.equal(offline.models.length, 27, "offline snapshot must list the 27 live chat models");
+		const byId = (id: string) => {
+			const model = offline.models.find((candidate) => candidate.id === id);
+			if (model === undefined) throw new Error(`${id} missing from the offline snapshot`);
+			return model;
+		};
+
+		const astra = byId("subscription:openai/gpt-6.3-astra");
+		assert.equal(astra.name, "GPT-6.3 Astra");
+		assert.equal(astra.contextWindow, 1050000);
+		assert.deepEqual(astra.cost, { input: 7360, output: 36800, cacheRead: 368, cacheWrite: 0 });
+		assert.equal(astra.maxTokens, 8192);
+		assert.deepEqual(astra.input, ["text", "image"]);
+
+		const glm54 = byId("subscription:z.ai/glm-5.4");
+		assert.equal(glm54.name, "GLM 5.4");
+		assert.equal(glm54.contextWindow, 1048576);
+		assert.deepEqual(glm54.cost, { input: 1288, output: 4048, cacheRead: 239.2, cacheWrite: 0 });
+		assert.equal(glm54.maxTokens, 16384);
+		assert.deepEqual(glm54.input, ["text", "image"]);
+
+		const deepseek1214 = byId("subscription:deepseek/deepseek-v4.1-flash-1214");
+		assert.equal(deepseek1214.name, "DeepSeek V4.1 Flash 1214");
+		assert.equal(deepseek1214.contextWindow, 1048576);
+		assert.deepEqual(deepseek1214.cost, { input: 55.2, output: 220.8, cacheRead: 2.76, cacheWrite: 0 });
+		assert.deepEqual(deepseek1214.input, ["text", "image"]);
+
+		const qwenMax = byId("subscription:qwen/qwen4-35-max-context");
+		assert.equal(qwenMax.name, "Qwen4 35B Max Context");
+		assert.equal(qwenMax.contextWindow, 1048576);
+		assert.deepEqual(qwenMax.cost, { input: 38.64, output: 231.84, cacheRead: 1.84, cacheWrite: 0 });
+		assert.deepEqual(qwenMax.input, ["text", "image"]);
+
+		const cyber = byId("unlimited:qwen/qwen4-35b-cyber");
+		assert.equal(cyber.contextWindow, 262144);
+		assert.deepEqual(cyber.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+		assert.equal(cyber.maxTokens, 65536);
+		assert.deepEqual(cyber.input, ["text", "image"]);
+
+		const deepseek = byId("subscription:deepseek/deepseek-v4.1-flash");
+		assert.equal(deepseek.contextWindow, 1048576, "deepseek-v4.1-flash keeps the live context window offline");
+		assert.deepEqual(deepseek.input, ["text", "image"], "deepseek-v4.1-flash keeps the live vision capability offline");
+		const deepseek1017 = byId("subscription:deepseek/deepseek-v4.1-flash-1017");
+		assert.equal(deepseek1017.contextWindow, 1048576, "deepseek-v4.1-flash-1017 is aligned with the live catalog");
 	});
 
 	it("sets tier label and rank: unlimited: models rank 0 ahead of subscription: rank 1", () => {
@@ -379,7 +451,7 @@ describe("qdiv0 catalog", () => {
 		);
 		assert.equal(sol.name, "GPT-6.2 Sol");
 		assert.equal(sol.contextWindow, 1050000);
-		assert.deepEqual(sol.cost, { input: 1840, output: 9200, cacheRead: 92, cacheWrite: 0 });
+		assert.deepEqual(sol.cost, { input: 920, output: 4600, cacheRead: 46, cacheWrite: 0 });
 
 		const astra = mapToPiModel(
 			{ id: "subscription:openai/gpt-6.2-astra", context_length: 1050000, capabilities: ["completion", "tools", "vision"] },
@@ -387,7 +459,7 @@ describe("qdiv0 catalog", () => {
 		);
 		assert.equal(astra.name, "GPT-6.2 Astra");
 		assert.equal(astra.contextWindow, 1050000);
-		assert.deepEqual(astra.cost, { input: 7360, output: 36800, cacheRead: 368, cacheWrite: 0 });
+		assert.deepEqual(astra.cost, { input: 3680, output: 18400, cacheRead: 184, cacheWrite: 0 });
 
 		const inkling = mapToPiModel(
 			{ id: "subscription:thinkingmachines/inkling-2-small", context_length: 1048576, capabilities: ["completion", "tools", "vision"] },
