@@ -1,7 +1,7 @@
 import { readFile, stat } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID, SNAPSHOT_CREDITS } from "./catalog.ts";
-import { concurrencyLimitMessage, isConcurrencyLimitFailure } from "./concurrency.ts";
+import { classifyLimitFailure, isLimitFailure, limitFailureMessage } from "./concurrency.ts";
 import { errorText, type Qdiv0KeyContext } from "./http.ts";
 import { beginQdiv0Request, endQdiv0Request } from "./in-flight.ts";
 import { QDIV0_API_KEY_ENV, selectQdiv0ApiKey } from "./provider.ts";
@@ -495,8 +495,13 @@ function formatContextExceededError(status: number, detail: string): string {
 
 function formatHttpError(status: number, { detail, contextExceeded }: HttpErrorDetail): string {
 	if (contextExceeded) return formatContextExceededError(status, detail);
-	if (isConcurrencyLimitFailure({ status, message: detail })) {
-		return `${concurrencyLimitMessage({ status, detail })} Retry qdiv0_read_document when the other request finishes. ${TOOL_FIRST_RULE}`;
+	if (isLimitFailure({ status, message: detail })) {
+		const message = limitFailureMessage({ status, detail });
+		const retry =
+			classifyLimitFailure({ status, message: detail }) === "concurrency"
+				? " Retry qdiv0_read_document when the other request finishes."
+				: " Retry qdiv0_read_document later.";
+		return `${message}${retry} ${TOOL_FIRST_RULE}`;
 	}
 	if (status === 400) {
 		return `qdiv0 document request could not be processed (HTTP 400)${detail}. The input may be more than the model can take in: retry qdiv0_read_document with fewer or smaller files (one file at a time) or ask for a shorter answer. ${TOOL_FIRST_RULE}`;

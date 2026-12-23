@@ -1,6 +1,6 @@
 import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID, SNAPSHOT_CREDITS } from "./catalog.ts";
 import type { Qdiv0UsageRecord } from "./documents.ts";
-import { concurrencyLimitMessage, isConcurrencyLimitFailure } from "./concurrency.ts";
+import { isLimitFailure, limitFailureMessage } from "./concurrency.ts";
 import { errorText, resolveQdiv0UserKey, type Qdiv0KeyContext } from "./http.ts";
 import { beginQdiv0Request, endQdiv0Request } from "./in-flight.ts";
 import { QDIV0_API_KEY_ENV, type StoredCredentialReader } from "./provider.ts";
@@ -663,7 +663,7 @@ function formatRateLimitError(
 ): InferenceOutcome {
 	const retryPart = retryInfo ? ` Retry after ${retryInfo.label}.` : "";
 	return errorOutcome(
-		`${concurrencyLimitMessage({ status: 429, detail })}${retryPart}`,
+		`${limitFailureMessage({ status: 429, detail })}${retryPart}`,
 		"HTTP 429",
 	);
 }
@@ -862,9 +862,9 @@ async function runInferenceSearch(
 					// Keep the baseline 5xx retry before any concurrency wording is applied.
 					retryable = true;
 					retryDelayMs = 0;
-				} else if (isConcurrencyLimitFailure({ status: response.status, message: detail })) {
+				} else if (isLimitFailure({ status: response.status, message: detail })) {
 					return errorOutcome(
-						concurrencyLimitMessage({ status: response.status, detail }),
+						limitFailureMessage({ status: response.status, detail }),
 						`HTTP ${response.status}`,
 					);
 				} else {

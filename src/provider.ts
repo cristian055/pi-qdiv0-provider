@@ -10,7 +10,7 @@ import {
 	maxTokensForModel,
 	type Qdiv0PiModel,
 } from "./catalog.ts";
-import { rewriteConcurrencyErrorMessage } from "./concurrency.ts";
+import { classifyLimitFailure, rewriteLimitErrorMessage } from "./concurrency.ts";
 import {
 	abortableRetrySleep,
 	createRecoveryFetch,
@@ -503,14 +503,15 @@ async function rewriteProviderErrorMessage(
 	cache: ErrorRewriteCache,
 	state: StreamDiagnosticsState,
 ): Promise<string> {
-	const concurrency = rewriteConcurrencyErrorMessage(message);
-	if (concurrency !== message) {
+	const limit = rewriteLimitErrorMessage(message);
+	if (limit !== message) {
+		const kind = classifyLimitFailure({ message });
 		markDiagnosticError(state, {
-			category: "concurrency_limit",
+			category: kind === "capacity" ? "capacity_limit" : kind === "concurrency" ? "concurrency_limit" : "rate_limit",
 			termination: "http_error",
 			stopReason: "error",
 		});
-		return concurrency;
+		return limit;
 	}
 	if (isInsufficientCreditsFailure({ message })) {
 		markDiagnosticError(state, {

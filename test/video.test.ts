@@ -684,6 +684,25 @@ describe("qdiv0_video honest reporting", () => {
 		assert.match(text, /Hint:.*task/);
 	});
 
+	it("reports a 429 capacity exhaustion without suggesting request field checks", async () => {
+		const { fetchImpl } = makeFetch(() => jsonResponse({ message: "video generation capacity exhausted" }, 429));
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		const out = await tool.execute(
+			"err_429_capacity",
+			{ model: "h3-release-video", prompt: "a cat" },
+			undefined,
+			undefined,
+			toolCtx as never,
+		);
+		const text = out.content[0]?.text ?? "";
+		assert.match(text, /HTTP 429/);
+		assert.match(text, /no capacity/i);
+		assert.match(text, /video generation capacity exhausted/);
+		assert.match(text, /not .*plan/i);
+		assert.doesNotMatch(text, /Hint:/);
+		assert.doesNotMatch(text, /Check the fields/i);
+	});
+
 	it("explains the personal key requirement on 401 without leaking the key", async () => {
 		const { fetchImpl } = makeFetch(() => jsonResponse({ message: "unauthorized" }, 401));
 		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });

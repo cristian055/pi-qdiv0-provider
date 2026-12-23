@@ -14,6 +14,7 @@ import {
 	resolveQdiv0UserKey,
 	type Qdiv0KeyContext,
 } from "./http.ts";
+import { isLimitFailure, limitFailureMessage } from "./concurrency.ts";
 import { resolveMediaModelAlias } from "./model-alias.ts";
 import { readQdiv0StoredCredential, type StoredCredentialReader } from "./provider.ts";
 import type { Qdiv0ToolResult } from "./tools.ts";
@@ -1151,6 +1152,15 @@ async function submitVideoJob(
 				return { ok: false, result: fail(personalKeyMessage(NOUN, response.status)) };
 			}
 			const message = await gatewayMessageOf(response);
+			if (isLimitFailure({ status: response.status, message })) {
+				const detail = message ? `: ${message}` : "";
+				return {
+					ok: false,
+					result: fail(
+						`Video job was not created. ${limitFailureMessage({ status: response.status, detail })}`,
+					),
+				};
+			}
 			const detail = message ? `: ${message}` : "";
 			const billing = billingHint(prepared.model, message);
 			return {

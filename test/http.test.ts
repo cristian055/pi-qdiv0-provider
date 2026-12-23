@@ -11,9 +11,10 @@ import {
 	resolveQdiv0UserKey,
 } from "../src/http.ts";
 import {
-	concurrencyLimitMessage,
-	isConcurrencyLimitFailure,
-	rewriteConcurrencyErrorMessage,
+	classifyLimitFailure,
+	isLimitFailure,
+	limitFailureMessage,
+	rewriteLimitErrorMessage,
 } from "../src/concurrency.ts";
 import { QDIV0_API_KEY_ENV, QDIV0_USER_API_KEY_ENV } from "../src/provider.ts";
 
@@ -347,46 +348,100 @@ describe("resolveQdiv0UserKey", () => {
 	});
 });
 
-describe("concurrency limit handling", () => {
-	it("recognizes HTTP 429 and concurrency-style messages only", () => {
-		assert.equal(isConcurrencyLimitFailure({ status: 429 }), true);
-		assert.equal(isConcurrencyLimitFailure({ message: "429: limit reached" }), true);
-		assert.equal(isConcurrencyLimitFailure({ message: "Too many concurrent requests" }), true);
-		assert.equal(isConcurrencyLimitFailure({ message: "2 requests already in flight" }), true);
-		assert.equal(isConcurrencyLimitFailure({ status: 409, message: "409: concurrency limit exceeded" }), true);
-		assert.equal(isConcurrencyLimitFailure({ message: "concurrency limit exceeded" }), true);
-		assert.equal(isConcurrencyLimitFailure({ message: "rate limits exceeded" }), true);
-		assert.equal(isConcurrencyLimitFailure({ message: "rate-limited by the gateway" }), true);
-		assert.equal(isConcurrencyLimitFailure({ message: "rate limiting is active" }), true);
-		assert.equal(isConcurrencyLimitFailure({ message: "too many requests" }), true);
-		assert.equal(isConcurrencyLimitFailure({ message: "simultaneous request limit reached" }), true);
-		assert.equal(isConcurrencyLimitFailure({ status: 400, message: "400: bad request" }), false);
-		assert.equal(isConcurrencyLimitFailure({ status: 409, message: "409: conflict: version mismatch" }), false);
-		assert.equal(isConcurrencyLimitFailure({ message: "422: validation failed for field email" }), false);
-		assert.equal(isConcurrencyLimitFailure({ message: "500: internal error" }), false);
+describe("limit failure handling", () => {
+	it("recognizes HTTP 429 and limit-style messages only", () => {
+		assert.equal(isLimitFailure({ status: 429 }), true);
+		assert.equal(isLimitFailure({ message: "429: limit reached" }), true);
+		assert.equal(isLimitFailure({ message: "Too many concurrent requests" }), true);
+		assert.equal(isLimitFailure({ message: "2 requests already in flight" }), true);
+		assert.equal(isLimitFailure({ status: 409, message: "409: concurrency limit exceeded" }), true);
+		assert.equal(isLimitFailure({ message: "concurrency limit exceeded" }), true);
+		assert.equal(isLimitFailure({ message: "rate limits exceeded" }), true);
+		assert.equal(isLimitFailure({ message: "rate-limited by the gateway" }), true);
+		assert.equal(isLimitFailure({ message: "rate limiting is active" }), true);
+		assert.equal(isLimitFailure({ message: "too many requests" }), true);
+		assert.equal(isLimitFailure({ message: "simultaneous request limit reached" }), true);
+		assert.equal(isLimitFailure({ status: 400, message: "400: bad request" }), false);
+		assert.equal(isLimitFailure({ status: 409, message: "409: conflict: version mismatch" }), false);
+		assert.equal(isLimitFailure({ message: "422: validation failed for field email" }), false);
+		assert.equal(isLimitFailure({ message: "500: internal error" }), false);
 	});
 
-	it("explains the Lite limit, the slot holder and what to do", () => {
-		const message = concurrencyLimitMessage({ status: 429, detail: ": slow down" });
+	it("separates provider capacity from the plan concurrency limit", () => {
+		const chat = '429: {"message":"GPU selection or capacity is unavailable."}';
+		const video = "429: video generation capacity exhausted";
+		assert.equal(classifyLimitFailure({ status: 429, message: chat }), "capacity");
+		assert.equal(classifyLimitFailure({ status: 429, message: video }), "capacity");
+		assert.equal(classifyLimitFailure({ status: 429, message: "Too many concurrent requests; limit is 2" }), "concurrency");
+		assert.equal(classifyLimitFailure({ status: 409, message: "409: concurrency limit exceeded" }), "concurrency");
+		assert.equal(classifyLimitFailure({ status: 429, message: "429: \"message\":\"too many requests\"" }), "other");
+	});
+
+	it("describes a capacity 429 honestly and keeps the provider reason", () => {
+		const message = limitFailureMessage({
+			status: 429,
+			detail: ': {"message":"GPU selection or capacity is unavailable."}',
+		});
 		assert.match(message, /HTTP 429/);
-		assert.match(message, /slow down/);
-		assert.match(message, /limited number of simultaneous requests/);
-		assert.match(message, /Unlimited Lite: 2/);
+		assert.match(message, /GPU selection or capacity is unavailable\./);
+		assert.match(message, /no capacity/i);
+		assert.match(message, /not .*plan/i);
+		assert.match(message, /retry later/i);
+		assert.match(message, /another model/i);
+		assert.doesNotMatch(message, /Unlimited Lite/);
+		assert.doesNotMatch(message, /another request from Pi/i);
+	});
+
+	it("explains the plan concurrency limit without assuming the plan", () => {
+		const message = limitFailureMessage({ status: 429, detail: ": too many concurrent requests" });
+		assert.match(message, /HTTP 429/);
+		assert.match(message, /too many concurrent requests/);
+		assert.match(message, /simultaneous requests/);
+		assert.match(message, /per account/i);
+		assert.match(message, /Lite[^.]*2/);
+		assert.match(message, /Basic[^.]*Pro[^.]*5/);
 		assert.match(message, /subagent/);
 		assert.match(message, /background task/);
 		assert.match(message, /Wait for it to finish or retry/);
+		assert.doesNotMatch(message, /Unlimited Lite: 2/);
 	});
 
-	it("rewrites concurrency errors and leaves other messages unchanged", () => {
-		assert.match(rewriteConcurrencyErrorMessage("429: too many concurrent\nrequests"), /simultaneous requests/);
-		assert.match(rewriteConcurrencyErrorMessage("too many concurrent requests"), /Unlimited Lite: 2/);
-		assert.match(rewriteConcurrencyErrorMessage("409: concurrency limit exceeded"), /simultaneous requests/);
-		assert.match(rewriteConcurrencyErrorMessage("rate limits exceeded"), /simultaneous requests/);
-		assert.equal(rewriteConcurrencyErrorMessage("400: {\"message\":\"bad request\"}"), "400: {\"message\":\"bad request\"}");
-		assert.equal(rewriteConcurrencyErrorMessage("422: validation failed"), "422: validation failed");
+	it("keeps any other 429 neutral with the provider reason", () => {
+		const message = limitFailureMessage({ status: 429, detail: ": slow down" });
+		assert.match(message, /HTTP 429/);
+		assert.match(message, /slow down/);
+		assert.doesNotMatch(message, /simultaneous/);
+		assert.doesNotMatch(message, /Lite/);
+		assert.doesNotMatch(message, /capacity/i);
 	});
 
-	it("maps a qdiv0Request HTTP 429 to the concurrency message", async () => {
+	it("rewrites limit errors with the right wording and leaves other messages unchanged", () => {
+		const chatCapacity = rewriteLimitErrorMessage('429: {"message":"GPU selection or capacity is unavailable."}');
+		assert.match(chatCapacity, /429/);
+		assert.match(chatCapacity, /no capacity/i);
+		assert.match(chatCapacity, /GPU selection or capacity is unavailable\./);
+		assert.equal(rewriteLimitErrorMessage(chatCapacity), chatCapacity, "rewriting is idempotent");
+
+		const videoCapacity = rewriteLimitErrorMessage("video generation capacity exhausted");
+		assert.match(videoCapacity, /capacity/i);
+		assert.match(videoCapacity, /video generation capacity exhausted/);
+
+		const concurrent = rewriteLimitErrorMessage("Too many concurrent requests");
+		assert.match(concurrent, /simultaneous requests/);
+		assert.match(concurrent, /Basic[^.]*Pro[^.]*5/);
+		assert.doesNotMatch(concurrent, /Unlimited Lite: 2/);
+		assert.equal(rewriteLimitErrorMessage(concurrent), concurrent, "rewriting is idempotent");
+
+		assert.match(rewriteLimitErrorMessage("429: too many concurrent\nrequests"), /simultaneous requests/);
+		assert.match(rewriteLimitErrorMessage("409: concurrency limit exceeded"), /simultaneous requests/);
+		const other = rewriteLimitErrorMessage("rate limits exceeded");
+		assert.match(other, /rate limits exceeded/);
+		assert.doesNotMatch(other, /simultaneous/);
+		assert.equal(rewriteLimitErrorMessage('400: {"message":"bad request"}'), '400: {"message":"bad request"}');
+		assert.equal(rewriteLimitErrorMessage("422: validation failed"), "422: validation failed");
+	});
+
+	it("maps a qdiv0Request HTTP 429 to the right message for its reason", async () => {
 		await assert.rejects(
 			qdiv0Request({
 				apiKey: fakeKey,
@@ -399,8 +454,24 @@ describe("concurrency limit handling", () => {
 				assert.ok(error instanceof Qdiv0HttpError);
 				assert.equal(error.status, 429);
 				assert.match(error.message, /simultaneous requests/);
-				assert.match(error.message, /Unlimited Lite: 2/);
 				assert.match(error.message, /concurrent request limit/);
+				assert.doesNotMatch(error.message, /Unlimited Lite: 2/);
+				return true;
+			},
+		);
+		await assert.rejects(
+			qdiv0Request({
+				apiKey: fakeKey,
+				method: "POST",
+				path: "/responses",
+				noun: "model",
+				fetch: fakeFetch(() => json(429, { message: "GPU selection or capacity is unavailable." })),
+			}),
+			(error: unknown) => {
+				assert.ok(error instanceof Qdiv0HttpError);
+				assert.equal(error.status, 429);
+				assert.match(error.message, /no capacity/i);
+				assert.match(error.message, /GPU selection or capacity is unavailable\./);
 				return true;
 			},
 		);

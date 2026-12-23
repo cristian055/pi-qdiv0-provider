@@ -50,9 +50,15 @@ In an interactive Pi session, `/qdiv0:model-filter` with no arguments opens a me
 
 After `/qdiv0:model-filter` the status text lists the subcommands: `hide <pattern>...`, `show <pattern>...`, `only <pattern>...`, `all`, `clear`.
 
-## Unlimited Lite concurrency limit
+## HTTP 429, provider capacity and the plan's simultaneous-request limit
 
-Unlimited Lite allows only a limited number of simultaneous requests (Lite: 2). Pi can have several qdiv0 requests in flight at once (the main chat, a subagent, a background task, a document read or a web-search model call). When a request fails because of that limit or an HTTP 429, the plugin says in plain words that the plan allows only a limited number of simultaneous requests (Unlimited Lite: 2), that another request (a subagent or a background task) may be using the slot, and to wait for it or retry. The exact gateway response shape for the limit is unverified; the plugin recognises HTTP 429 and concurrency or rate-limit messages, including close variants such as `concurrency limit exceeded` (for example on a `409`) and plural `rate limits`. Every other error keeps its normal message. Cache warming also stops while another qdiv0 request from this process is in flight, so a warm replay never takes a slot a real request needs; the in-flight count is held until the request really ends, so an aborted or abandoned stream keeps its slot until the underlying request closes.
+The plan limits simultaneous requests per account: Lite allows 2 requests in progress, Basic and Pro allow 5. Pi can have several qdiv0 requests in flight at once (the main chat, a subagent, a background task, a document read or a web-search model call). The plugin never assumes the account's plan, and it reads the cause from the provider's own reason:
+
+- **Provider capacity** (for example `429: {"message":"GPU selection or capacity is unavailable."}` or `video generation capacity exhausted`): the plugin says QDivZero has no capacity for this model right now, that this is not the plan's simultaneous-request limit, and to retry later or use another model. The provider's reason is kept.
+- **Concurrency or simultaneous requests** (for example `Too many concurrent requests; limit is 2` or `409: concurrency limit exceeded`): the plugin explains the per-account figures (Lite 2, Basic and Pro 5) without assuming the plan, that another request from Pi (a subagent or a background task) may be using a slot, and to wait for it or retry.
+- **Any other 429**: neutral text with the provider's reason and no guess about the cause.
+
+Chat errors keep `429` in the text, so Pi's automatic retry still applies as before. Diagnostics record `capacity_limit`, `concurrency_limit` or `rate_limit` for the cause. The exact gateway response shape for the plan limit is still unverified. Cache warming also stops while another qdiv0 request from this process is in flight, so a warm replay never takes a slot a real request needs; the in-flight count is held until the request really ends, so an aborted or abandoned stream keeps its slot until the underlying request closes.
 
 ## Fusion
 

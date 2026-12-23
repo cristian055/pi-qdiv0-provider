@@ -730,7 +730,8 @@ describe("qdiv0_read_document HTTP, payload, network, and abort handling", () =>
 		const cases: Array<[number, unknown, RegExp]> = [
 			[401, { error: { message: "unauthorized" } }, /rejected.*HTTP 401.*unauthorized/i],
 			[413, { message: "payload too large" }, /too large.*HTTP 413.*payload too large/i],
-			[429, { error: { message: "slow down" } }, /concurrency limit.*HTTP 429.*slow down.*simultaneous requests/i],
+			[429, { error: { message: "slow down" } }, /rate limit.*HTTP 429.*slow down/i],
+			[429, { error: { message: "GPU selection or capacity is unavailable." } }, /no capacity.*HTTP 429|HTTP 429.*GPU selection or capacity is unavailable/i],
 			[500, { message: "internal failure" }, /service error.*HTTP 500.*internal failure/i],
 		];
 
@@ -2075,8 +2076,19 @@ describe("qdiv0_read_document boundaries — response", () => {
 			{
 				status: 429,
 				body: jsonResponse({ message: "too many requests" }, 429),
+				expected: "qdiv0 rate limit (HTTP 429): too many requests. Retry later. Retry qdiv0_read_document later. " + TOOL_FIRST_RULE,
+			},
+			{
+				status: 429,
+				body: jsonResponse({ message: "GPU selection or capacity is unavailable." }, 429),
 				expected:
-					"qdiv0 concurrency limit (HTTP 429): too many requests. The plan allows only a limited number of simultaneous requests (Unlimited Lite: 2). Another request from Pi (a subagent or a background task) may be using the slot. Wait for it to finish or retry. Retry qdiv0_read_document when the other request finishes. " + TOOL_FIRST_RULE,
+					"qdiv0 capacity limit (HTTP 429): GPU selection or capacity is unavailable. QDivZero has no capacity for this model right now; this is not your plan's simultaneous-request limit. Retry later or use another model. Retry qdiv0_read_document later. " + TOOL_FIRST_RULE,
+			},
+			{
+				status: 429,
+				body: jsonResponse({ message: "Too many concurrent requests" }, 429),
+				expected:
+					"qdiv0 concurrency limit (HTTP 429): Too many concurrent requests. The plan's limit on simultaneous requests counts per account: Lite 2, Basic and Pro 5. Another request from Pi (a subagent or a background task) may be using a slot. Wait for it to finish or retry. Retry qdiv0_read_document when the other request finishes. " + TOOL_FIRST_RULE,
 			},
 			{
 				status: 500,

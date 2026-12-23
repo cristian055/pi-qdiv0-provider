@@ -583,8 +583,9 @@ describe("qdiv0WebSearchResult errors, abort & secret safety", () => {
 			assert.equal(result.level, "error");
 			assert.match(result.text, /429/);
 			assert.match(result.text, /120s/);
-			assert.match(result.text, /simultaneous requests/);
-			assert.match(result.text, /Unlimited Lite: 2/);
+			assert.match(result.text, /too many requests/);
+			assert.doesNotMatch(result.text, /simultaneous requests/);
+			assert.doesNotMatch(result.text, /Unlimited Lite: 2/);
 			assert.equal(calls.length, 1, "Retry-After above 30 s must not retry");
 		}
 
@@ -1135,8 +1136,9 @@ describe("qdiv0_web_search inference reliability (S3)", () => {
 			);
 			assert.equal(result.level, "error");
 			assert.equal(calls.length, 2, "one retry and then stop");
-			assert.match(result.text, /simultaneous requests/);
+			assert.match(result.text, /too many requests/);
 			assert.match(result.text, /HTTP 503/);
+			assert.doesNotMatch(result.text, /simultaneous requests/);
 		}
 		{
 			const { fetchImpl, calls } = makeFetch(() =>
@@ -1149,8 +1151,9 @@ describe("qdiv0_web_search inference reliability (S3)", () => {
 			);
 			assert.equal(result.level, "error");
 			assert.equal(calls.length, 1, "a 429 with a long Retry-After is not retried");
-			assert.match(result.text, /simultaneous requests/);
+			assert.match(result.text, /rate limit exceeded/);
 			assert.match(result.text, /HTTP 429/);
+			assert.doesNotMatch(result.text, /simultaneous requests/);
 		}
 	});
 

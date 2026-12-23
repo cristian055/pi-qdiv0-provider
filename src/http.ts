@@ -1,5 +1,5 @@
 import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID } from "./catalog.ts";
-import { concurrencyLimitMessage, isConcurrencyLimitFailure } from "./concurrency.ts";
+import { isLimitFailure, limitFailureMessage } from "./concurrency.ts";
 import type { CreditsContext } from "./credits.ts";
 import {
 	QDIV0_API_KEY_ENV,
@@ -113,10 +113,10 @@ export async function qdiv0Request(o: Qdiv0RequestOptions): Promise<unknown> {
 		const response = await fetchFn(buildUrl(o), init);
 		if (!response.ok) {
 			const detail = await errorDetail(response);
-			if (isConcurrencyLimitFailure({ status: response.status, message: detail })) {
+			if (isLimitFailure({ status: response.status, message: detail })) {
 				throw new Qdiv0HttpError(
 					response.status,
-					concurrencyLimitMessage({ status: response.status, detail }),
+					limitFailureMessage({ status: response.status, detail }),
 				);
 			}
 			throw new Qdiv0HttpError(
