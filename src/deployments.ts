@@ -154,22 +154,38 @@ export interface StructuredGpuOffer {
 	tier?: string;
 }
 
+function structuredString(value: unknown): string | undefined {
+	return typeof value === "string" ? value : undefined;
+}
+
+function structuredNumber(value: unknown): number | undefined {
+	return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
 function gpusStructured(
 	gpus: readonly Qdiv0GpuOffer[],
 	options: GpusSummaryOptions = {},
-): { offers: StructuredGpuOffer[] } {
-	const { shown } = selectGpuOffers(gpus, options);
+): { offers: StructuredGpuOffer[]; total: number; truncated: boolean } {
+	const { shown, total } = selectGpuOffers(gpus, options);
 	return {
 		offers: shown.map((gpu) => {
 			const offer: StructuredGpuOffer = {};
-			if (gpu.public_gpu_id !== undefined) offer.id = gpu.public_gpu_id;
-			if (gpu.display_name !== undefined) offer.name = gpu.display_name;
-			if (gpu.gpu_count !== undefined) offer.gpuCount = gpu.gpu_count;
-			if (gpu.vram_gb !== undefined) offer.vramGb = gpu.vram_gb;
-			if (gpu.price_per_hour_eur !== undefined) offer.hourlyEur = gpu.price_per_hour_eur;
-			if (gpu.capacity_tier !== undefined) offer.tier = gpu.capacity_tier;
+			const id = structuredString(gpu.public_gpu_id);
+			if (id !== undefined) offer.id = id;
+			const name = structuredString(gpu.display_name);
+			if (name !== undefined) offer.name = name;
+			const gpuCount = structuredNumber(gpu.gpu_count);
+			if (gpuCount !== undefined) offer.gpuCount = gpuCount;
+			const vramGb = structuredNumber(gpu.vram_gb);
+			if (vramGb !== undefined) offer.vramGb = vramGb;
+			const hourlyEur = structuredNumber(gpu.price_per_hour_eur);
+			if (hourlyEur !== undefined) offer.hourlyEur = hourlyEur;
+			const tier = structuredString(gpu.capacity_tier);
+			if (tier !== undefined) offer.tier = tier;
 			return offer;
 		}),
+		total,
+		truncated: shown.length < total,
 	};
 }
 
@@ -189,13 +205,20 @@ function deploymentsStructured(
 	return {
 		deployments: instances.map((instance) => {
 			const item: StructuredDeployment = {};
-			if (instance.name !== undefined) item.name = instance.name;
-			if (instance.serving_name !== undefined) item.servingName = instance.serving_name;
-			if (instance.state !== undefined) item.state = instance.state;
-			if (instance.public_gpu_id !== undefined) item.gpuId = instance.public_gpu_id;
-			if (instance.gpu_count !== undefined) item.gpuCount = instance.gpu_count;
-			if (instance.public_price_per_hour_eur !== undefined) item.pricePerHourEur = instance.public_price_per_hour_eur;
-			if (instance.failure_reason !== undefined) item.failureReason = instance.failure_reason;
+			const name = structuredString(instance.name);
+			if (name !== undefined) item.name = name;
+			const servingName = structuredString(instance.serving_name);
+			if (servingName !== undefined) item.servingName = servingName;
+			const state = structuredString(instance.state);
+			if (state !== undefined) item.state = state;
+			const gpuId = structuredString(instance.public_gpu_id);
+			if (gpuId !== undefined) item.gpuId = gpuId;
+			const gpuCount = structuredNumber(instance.gpu_count);
+			if (gpuCount !== undefined) item.gpuCount = gpuCount;
+			const pricePerHourEur = structuredNumber(instance.public_price_per_hour_eur);
+			if (pricePerHourEur !== undefined) item.pricePerHourEur = pricePerHourEur;
+			const failureReason = structuredString(instance.failure_reason);
+			if (failureReason !== undefined) item.failureReason = failureReason;
 			return item;
 		}),
 	};

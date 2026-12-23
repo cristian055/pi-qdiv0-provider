@@ -296,6 +296,8 @@ export async function qdiv0ModelsResult(
 		const shown = models.slice(0, catalogLimit);
 		const structured = {
 			source: "catalog",
+			total: models.length,
+			truncated: shown.length < models.length,
 			models: shown.map((model) => ({ id: modelLabel(model), name: modelLabel(model) })),
 		};
 		if (parsed.json) {
@@ -471,29 +473,42 @@ function textResult(value: string, isError = false, structuredContent?: Record<s
 	return result;
 }
 
-const MODELS_OUTPUT_SCHEMA = {
+const MODEL_ROW_SCHEMA = {
 	type: "object",
-	required: ["models"],
+	required: ["id", "name"],
+	properties: {
+		id: { type: "string" },
+		name: { type: "string" },
+		lane: { type: "string" },
+		input: { type: ["number", "null"] },
+		cachedInput: { type: ["number", "null"] },
+		output: { type: ["number", "null"] },
+		hidden: { type: "boolean" },
+	},
+};
+
+const MODEL_SECTION_SCHEMA = {
+	type: "object",
+	required: ["source", "total", "truncated", "models"],
 	properties: {
 		source: { type: "string" },
 		unit: { type: "string" },
-		models: {
-			type: "array",
-			items: {
-				type: "object",
-				required: ["id", "name"],
-				properties: {
-					id: { type: "string" },
-					name: { type: "string" },
-					lane: { type: "string" },
-					input: { type: ["number", "null"] },
-					cachedInput: { type: ["number", "null"] },
-					output: { type: ["number", "null"] },
-					hidden: { type: "boolean" },
-				},
-			},
-		},
-		public: { type: "object" },
+		total: { type: "number" },
+		truncated: { type: "boolean" },
+		models: { type: "array", items: MODEL_ROW_SCHEMA },
+	},
+};
+
+const MODELS_OUTPUT_SCHEMA = {
+	type: "object",
+	required: ["source", "total", "truncated", "models"],
+	properties: {
+		source: { type: "string" },
+		unit: { type: "string" },
+		total: { type: "number" },
+		truncated: { type: "boolean" },
+		models: { type: "array", items: MODEL_ROW_SCHEMA },
+		public: MODEL_SECTION_SCHEMA,
 	},
 };
 

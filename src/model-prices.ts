@@ -598,12 +598,16 @@ export async function qdiv0ChatPricesResult(
 	const structured: Record<string, unknown> = {
 		source: data.source,
 		unit: CHAT_PRICE_UNIT,
+		total: matched.length,
+		truncated: shown.length < matched.length,
 		models: structuredRows(shown),
 	};
 	if (data.publicSection && publicShown) {
 		structured.public = {
 			source: data.publicSection.source,
 			unit: PUBLIC_PRICE_UNIT,
+			total: publicMatched?.length ?? publicShown.length,
+			truncated: publicShown.length < (publicMatched?.length ?? publicShown.length),
 			models: structuredRows(publicShown),
 		};
 	}

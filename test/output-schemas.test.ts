@@ -6,6 +6,8 @@ import { join } from "node:path";
 import qdiv0Extension from "../src/index.ts";
 import type { Qdiv0Provider } from "../src/provider.ts";
 import { QDIV0_API_KEY_ENV, QDIV0_USER_API_KEY_ENV } from "../src/provider.ts";
+import { registerStatsTools } from "../src/stats-cli.ts";
+import { createSpendTracker, registerSpendTools } from "../src/spend.ts";
 
 const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
 const originalUser = process.env[QDIV0_USER_API_KEY_ENV];
@@ -31,59 +33,77 @@ function json(body: unknown, status = 200): Response {
 
 const rawOutput = "Search results (cursor 0):\n1. [tavily] Node.js notes\n   URL: https://example.com/a\n   Snippet A";
 
+const modelsPayload = {
+	data: Array.from({ length: 20 }, (_, index) => {
+		const id =
+			index === 0
+				? "unlimited:qwen/qwen4-35b"
+				: index < 6
+					? `subscription:vendor/model-${index}`
+					: `subscription:vendor/extra-${index}`;
+		return { id, capabilities: ["completion"] };
+	}),
+};
+
+const creditsPayload = {
+	allowance: 5000,
+	unit: "ai_credits",
+	models: [
+		{ model: "unlimited:qwen/qwen4-35b", name: "Qwen4 35B", input_per_million: 0, output_per_million: 0 },
+		{ model: "subscription:vendor/model-1", name: "Model 1", input_per_million: 110, output_per_million: 440, cached_input_per_million: 22 },
+		{ model: "subscription:vendor/model-2", name: "Model 2", input_per_million: 55.2, output_per_million: 220.8, cached_input_per_million: 2.76 },
+	],
+};
+
+const gpusFixture = Array.from({ length: 20 }, (_, index) => ({
+	display_name: `GPU ${index}`,
+	vram_gb: index === 0 ? null : 48 + index,
+	gpu_count: index === 1 ? undefined : 1,
+	price_per_hour_eur: index === 2 ? null : 1 + index * 0.1,
+	provider_codename: "provider",
+	capacity_tier: "secure",
+	market_type: "on_demand",
+	public_gpu_id: index === 3 ? null : `gpu_${index}`,
+}));
+
+const deploymentsFixture = {
+	instances: [
+		{
+			id: "inst_1",
+			name: "qwen-prod",
+			serving_name: null,
+			state: "running",
+			public_gpu_id: null,
+			gpu_count: null,
+			public_price_per_hour_eur: null,
+			failure_reason: null,
+		},
+		{ id: "inst_2", state: "failed", failure_reason: null },
+	],
+};
+
+const servingFixture = {
+	endpoints: Array.from({ length: 18 }, (_, index) => ({
+		id: `ep_${index}`,
+		name: index === 0 ? "qwen-chat" : `endpoint-${index}`,
+		state: index === 0 ? "running" : null,
+		enabled: index === 0 ? true : undefined,
+		endpoint_type: index === 0 ? "chat" : undefined,
+		public_input_per_million_eur: index === 0 ? 0.1 : null,
+		public_output_per_million_eur: index === 0 ? 0.25 : null,
+	})),
+};
+
 function defaultFetch(url: string): Response {
-	if (url.includes("/instance-config/gpus")) {
-		return json({
-			gpus: [
-				{
-					display_name: "RTX PRO 6000",
-					vram_gb: 96,
-					gpu_count: 1,
-					price_per_hour_eur: 2.73,
-					provider_codename: "rt6000",
-					capacity_tier: "secure",
-					market_type: "on_demand",
-					public_gpu_id: "gpu_rtx",
-					country: "eu",
-				},
-			],
-		});
-	}
-	if (url.endsWith("/instances")) {
-		return json({
-			instances: [
-				{
-					id: "inst_1",
-					name: "qwen-prod",
-					serving_name: "qwen3.8",
-					state: "running",
-					public_gpu_id: "RTX-PRO-6000",
-					gpu_count: 2,
-					public_price_per_hour_eur: 2.484,
-				},
-			],
-		});
-	}
-	if (url.endsWith("/models")) {
-		return json({ data: [{ id: "unlimited:qwen/qwen4-35b", capabilities: ["completion"] }] });
-	}
+	if (url.includes("/instance-config/gpus")) return json({ gpus: gpusFixture });
+	if (url.endsWith("/instances")) return json(deploymentsFixture);
+	if (url.endsWith("/models")) return json(modelsPayload);
+	if (url.includes("/billing/subscriptions/credits")) return json(creditsPayload);
 	if (url.endsWith("/billing/balance")) return json({ account_id: "acc_1", balance: 12.5 });
-	if (url.includes("/billing/subscriptions")) return json({ subscriptions: [] });
-	if (url.endsWith("/serving-endpoints")) {
-		return json({
-			endpoints: [
-				{
-					id: "ep_1",
-					name: "qwen-chat",
-					state: "running",
-					enabled: true,
-					endpoint_type: "chat",
-					public_input_per_million_eur: 0.1,
-					public_output_per_million_eur: 0.25,
-				},
-			],
-		});
+	if (url.includes("/billing/subscriptions")) {
+		return json({ current: { model_credit: { banked_resets: [], allowance: 0, unit: "ai_credits" } } });
 	}
+	if (url.endsWith("/serving-endpoints")) return json(servingFixture);
 	if (url.includes("web_search")) return json({ output: rawOutput, session_id: "s1" });
 	throw new Error(`unexpected url ${url}`);
 }
@@ -117,12 +137,20 @@ const ctx = {
 	ui: { notify() {} },
 };
 
+/** Validates a structured value against the tool's own outputSchema (object, array, union and primitive types). */
 function assertMatches(schema: any, value: any, path = "structuredContent"): void {
 	const type = schema?.type;
 	if (type === "object") {
 		assert.ok(value !== null && typeof value === "object" && !Array.isArray(value), `${path} is an object`);
-		for (const required of schema.required ?? []) assert.ok(required in value, `${path}.${required} is required`);
-		for (const [key, propSchema] of Object.entries(schema.properties ?? {})) {
+		for (const required of schema.required ?? []) {
+			assert.ok(required in value && value[required] !== undefined, `${path}.${required} is required`);
+		}
+		if (schema.properties === undefined) return;
+		const declared = schema.properties;
+		for (const key of Object.keys(value)) {
+			assert.ok(key in declared, `${path}.${key} is declared in the outputSchema`);
+		}
+		for (const [key, propSchema] of Object.entries(declared)) {
 			if (value[key] === undefined) continue;
 			assertMatches(propSchema, value[key], `${path}.${key}`);
 		}
@@ -134,13 +162,23 @@ function assertMatches(schema: any, value: any, path = "structuredContent"): voi
 		return;
 	}
 	if (Array.isArray(type)) {
-		const ok = type.some((entry: string) => (entry === "null" ? value === null : typeof value === entry));
+		const ok = type.some((entry: string) => {
+			if (entry === "null") return value === null;
+			if (entry === "array") return Array.isArray(value);
+			if (entry === "object") return value !== null && typeof value === "object" && !Array.isArray(value);
+			return typeof value === entry;
+		});
 		assert.ok(ok, `${path} matches ${type.join(" or ")} (got ${JSON.stringify(value)})`);
+		if (Array.isArray(value) && schema.items) {
+			for (const [index, item] of value.entries()) assertMatches(schema.items, item, `${path}[${index}]`);
+		}
 		return;
 	}
 	if (type === "string") assert.equal(typeof value, "string", path);
-	else if (type === "number") assert.equal(typeof value, "number", path);
-	else if (type === "boolean") assert.equal(typeof value, "boolean", path);
+	else if (type === "number") {
+		assert.equal(typeof value, "number", path);
+		assert.ok(Number.isFinite(value), `${path} is finite`);
+	} else if (type === "boolean") assert.equal(typeof value, "boolean", path);
 }
 
 const dataTools = [
@@ -181,26 +219,19 @@ describe("structured output for data tools", () => {
 			const jsonText = JSON.stringify(out.structuredContent);
 			assert.doesNotMatch(jsonText, /uk_dummy_structured|tk_dummy_structured/, `${name} leaks no credential`);
 		}
-		const gpus = await tools.get("qdiv0_gpus").execute("g", {}, undefined, undefined, ctx);
-		assert.deepEqual(gpus.structuredContent.offers[0], {
-			id: "gpu_rtx",
-			name: "RTX PRO 6000",
-			gpuCount: 1,
-			vramGb: 96,
-			hourlyEur: 2.73,
-			tier: "secure",
-		});
+		const gpus = await tools.get("qdiv0_gpus").execute("g", { limit: 5 }, undefined, undefined, ctx);
+		assert.equal(gpus.structuredContent.offers.length, 5);
+		assert.equal(gpus.structuredContent.total, 20);
+		assert.equal(gpus.structuredContent.truncated, true);
 		const deployments = await tools.get("qdiv0_deployments").execute("d", {}, undefined, undefined, ctx);
-		assert.deepEqual(deployments.structuredContent.deployments[0], {
-			name: "qwen-prod",
-			servingName: "qwen3.8",
-			state: "running",
-			gpuId: "RTX-PRO-6000",
-			gpuCount: 2,
-			pricePerHourEur: 2.484,
-		});
-		const models = await tools.get("qdiv0_models").execute("m", { catalog: true }, undefined, undefined, ctx);
-		assert.equal(models.structuredContent.models[0].id, "unlimited:qwen/qwen4-35b");
+		assert.deepEqual(deployments.structuredContent.deployments, [
+			{ name: "qwen-prod", state: "running" },
+			{ state: "failed" },
+		]);
+		const models = await tools.get("qdiv0_models").execute("m", { catalog: true, limit: 5 }, undefined, undefined, ctx);
+		assert.equal(models.structuredContent.models.length, 5);
+		assert.equal(models.structuredContent.total, 20);
+		assert.equal(models.structuredContent.truncated, true);
 		const balance = await tools.get("qdiv0_balance").execute("b", {}, undefined, undefined, ctx);
 		assert.deepEqual(balance.structuredContent, {
 			balance: 12.5,
@@ -209,6 +240,7 @@ describe("structured output for data tools", () => {
 			resetsTotal: 0,
 		});
 		const serving = await tools.get("qdiv0_serving").execute("s", {}, undefined, undefined, ctx);
+		assert.equal(serving.structuredContent.endpoints.length, 18);
 		assert.equal(serving.structuredContent.endpoints[0].name, "qwen-chat");
 		assert.equal(serving.structuredContent.endpoints[0].kind, "chat");
 		const web = await tools.get("qdiv0_web_search").execute(
@@ -259,6 +291,185 @@ describe("structured output for data tools", () => {
 		assert.equal(out.structuredContent.truncated, true);
 		for (const result of out.structuredContent.results) {
 			assert.ok(out.content[0].text.includes(result.url), `${result.url} is in the capped text`);
+		}
+	});
+
+	it("reports unknown resets as null instead of zero when the subscriptions read fails", async () => {
+		const tools = await load((async (input: unknown) => {
+			const url = String(input);
+			if (url.endsWith("/billing/balance")) return json({ account_id: "acc_1", balance: 12.5 });
+			if (url.includes("/billing/subscriptions")) return json({ error: "unavailable" }, 500);
+			return defaultFetch(url);
+		}) as typeof fetch);
+		const tool = tools.get("qdiv0_balance");
+		const out = await tool.execute("b_fail", {}, undefined, undefined, ctx);
+		assert.equal(out.content[0].text, "qdiv0 balance: 12.5 (account acc_1)", "model text is unchanged");
+		assert.deepEqual(out.structuredContent, {
+			balance: 12.5,
+			accountId: "acc_1",
+			resets: null,
+			resetsTotal: null,
+		});
+		assertMatches(tool.outputSchema, out.structuredContent, "qdiv0_balance");
+	});
+
+	it("reports totals and truncation for sliced gpus and models lists", async () => {
+		const tools = await load();
+		const gpusDefault = await tools.get("qdiv0_gpus").execute("g_def", {}, undefined, undefined, ctx);
+		assert.equal(gpusDefault.structuredContent.offers.length, 15);
+		assert.equal(gpusDefault.structuredContent.total, 20);
+		assert.equal(gpusDefault.structuredContent.truncated, true);
+		const gpusLimited = await tools.get("qdiv0_gpus").execute("g_lim", { limit: 5 }, undefined, undefined, ctx);
+		assert.equal(gpusLimited.structuredContent.offers.length, 5);
+		assert.equal(gpusLimited.structuredContent.total, 20);
+		assert.equal(gpusLimited.structuredContent.truncated, true);
+
+		const price = await tools.get("qdiv0_models").execute("m_price", { limit: 2 }, undefined, undefined, ctx);
+		assert.equal(price.structuredContent.models.length, 2);
+		assert.ok(price.structuredContent.total > 2, "price list reports the full matched total");
+		assert.equal(price.structuredContent.truncated, true);
+		const priceAll = await tools.get("qdiv0_models").execute("m_price_all", {}, undefined, undefined, ctx);
+		assert.equal(priceAll.structuredContent.truncated, false);
+		assert.equal(priceAll.structuredContent.total, priceAll.structuredContent.models.length);
+		for (const key of ["lane", "input", "cachedInput", "output", "hidden"]) {
+			assert.ok(key in priceAll.structuredContent.models[0], `price rows return declared field ${key}`);
+		}
+		assert.equal(typeof priceAll.structuredContent.unit, "string");
+		const catalog = await tools.get("qdiv0_models").execute("m_cat", { catalog: true, limit: 5 }, undefined, undefined, ctx);
+		assert.equal(catalog.structuredContent.models.length, 5);
+		assert.equal(catalog.structuredContent.total, 20);
+		assert.equal(catalog.structuredContent.truncated, true);
+	});
+
+	it("validates realistic structured content of all eight tools against their own outputSchema", async () => {
+		const tools = await load();
+		const validated: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [];
+
+		const web = await tools.get("qdiv0_web_search").execute(
+			"r_web",
+			{ query: "Node.js notes example" },
+			undefined,
+			undefined,
+			ctx,
+		);
+		validated.push(["qdiv0_web_search", web.structuredContent, tools.get("qdiv0_web_search").outputSchema]);
+
+		const gpus = await tools.get("qdiv0_gpus").execute("r_gpus", { limit: 5 }, undefined, undefined, ctx);
+		validated.push(["qdiv0_gpus", gpus.structuredContent, tools.get("qdiv0_gpus").outputSchema]);
+
+		const modelsPrice = await tools.get("qdiv0_models").execute("r_models_price", { limit: 2 }, undefined, undefined, ctx);
+		validated.push(["qdiv0_models(price)", modelsPrice.structuredContent, tools.get("qdiv0_models").outputSchema]);
+		const modelsCatalog = await tools.get("qdiv0_models").execute(
+			"r_models_catalog",
+			{ catalog: true, limit: 5 },
+			undefined,
+			undefined,
+			ctx,
+		);
+		validated.push(["qdiv0_models(catalog)", modelsCatalog.structuredContent, tools.get("qdiv0_models").outputSchema]);
+		const modelsPublic = await tools.get("qdiv0_models").execute(
+			"r_models_public",
+			{ limit: 2, public: true },
+			undefined,
+			undefined,
+			ctx,
+		);
+		assert.ok(modelsPublic.structuredContent.public, "includePublic returns the public section");
+		validated.push(["qdiv0_models(public)", modelsPublic.structuredContent, tools.get("qdiv0_models").outputSchema]);
+
+		const balance = await tools.get("qdiv0_balance").execute("r_balance", {}, undefined, undefined, ctx);
+		validated.push(["qdiv0_balance", balance.structuredContent, tools.get("qdiv0_balance").outputSchema]);
+
+		const deployments = await tools.get("qdiv0_deployments").execute("r_deployments", {}, undefined, undefined, ctx);
+		validated.push(["qdiv0_deployments", deployments.structuredContent, tools.get("qdiv0_deployments").outputSchema]);
+
+		const serving = await tools.get("qdiv0_serving").execute("r_serving", {}, undefined, undefined, ctx);
+		validated.push(["qdiv0_serving", serving.structuredContent, tools.get("qdiv0_serving").outputSchema]);
+
+		// Stats with realistic local records across several models.
+		const statsTools = new Map<string, any>();
+		const now = new Date(2026, 2, 15, 14, 30, 0);
+		const records = Array.from({ length: 12 }, (_, index) => ({
+			entryId: `entry_${index}`,
+			timestamp: now.getTime(),
+			projectId: "p_keep",
+			sessionId: "s_keep",
+			source: "assistant" as const,
+			kind: "chat" as const,
+			model: index % 2 === 0 ? "unlimited:qwen/qwen4-35b" : `subscription:vendor/model-${index % 4}`,
+			tokens: { input: 1000, output: 200, cacheRead: 300, cacheWrite: 0, reasoning: 0, totalTokens: 1500 },
+			successful: index !== 11,
+		}));
+		registerStatsTools(
+			{ registerTool: (tool: any) => void statsTools.set(tool.name, tool) },
+			{
+				readUsage: async () => ({
+					records,
+					counts: {
+						filesScanned: 2,
+						filesRead: 2,
+						filesUnreadable: 0,
+						symlinksSkipped: 0,
+						directoriesUnreadable: 0,
+						linesRead: 12,
+						malformedLines: 0,
+						invalidRecords: 0,
+						duplicateRecords: 0,
+					},
+				}),
+				now: () => now,
+				modelsStore: {},
+				livePrice: () => undefined,
+			},
+		);
+		const stats = await statsTools.get("qdiv0_stats").execute("r_stats", { query: "today" }, undefined, undefined, ctx);
+		assert.notEqual(stats.isError, true);
+		assert.equal(stats.structuredContent.overall.requests.total, 12, "stats keeps every record, no slice");
+		assert.equal(stats.structuredContent.models.length, 3, "stats returns every matching model, no slice");
+		validated.push(["qdiv0_stats", stats.structuredContent, statsTools.get("qdiv0_stats").outputSchema]);
+
+		// Spend with realistic tracker entries across two turns.
+		const tracker = createSpendTracker({ budgetAiCredits: 10 });
+		tracker.beginTurn();
+		tracker.recordChatUsage({
+			model: "subscription:z.ai/glm-5.3-flash",
+			timestamp: 1000,
+			stopReason: "stop",
+			usage: {
+				input: 1000,
+				output: 500,
+				cacheRead: 2000,
+				cacheWrite: 0,
+				totalTokens: 3500,
+			},
+		});
+		tracker.beginTurn();
+		tracker.recordChatUsage({
+			model: "unlimited:qwen/qwen4-35b",
+			timestamp: 2000,
+			stopReason: "stop",
+			usage: {
+				input: 500,
+				output: 100,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 600,
+			},
+		});
+		const spendTools = new Map<string, any>();
+		registerSpendTools(
+			{ registerTool: (tool: any) => void spendTools.set(tool.name, tool) },
+			{ tracker },
+		);
+		const spend = await spendTools.get("qdiv0_spend").execute("r_spend", {}, undefined, undefined, {});
+		assert.notEqual(spend.isError, true);
+		assert.equal(spend.structuredContent.turns.length, 2, "spend returns every turn, no slice");
+		validated.push(["qdiv0_spend", spend.structuredContent, spendTools.get("qdiv0_spend").outputSchema]);
+
+		assert.equal(validated.length, 10, "all eight tools, with models price, catalog and public payloads, are validated");
+		for (const [label, value, schema] of validated) {
+			assert.ok(value !== undefined, `${label} returned structuredContent`);
+			assertMatches(schema, value, label);
 		}
 	});
 });

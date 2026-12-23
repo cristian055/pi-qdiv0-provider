@@ -155,14 +155,22 @@ function sanitizeSecret(value: string, apiKey: string): string {
 	return value.split(apiKey).join("[redacted]");
 }
 
-function capWebSearchText(text: string, maxChars: number = MAX_WEB_SEARCH_TEXT_CHARS): string {
-	if (text.length <= maxChars) return text;
+interface TextShape {
+	text: string;
+	truncated: boolean;
+}
+
+function capWebSearchTextDetailed(
+	text: string,
+	maxChars: number = MAX_WEB_SEARCH_TEXT_CHARS,
+): TextShape {
+	if (text.length <= maxChars) return { text, truncated: false };
 	const total = text.length;
 	const noticeFor = (shown: number): string => `\n\n[Truncated: showing ${shown} of ${total} characters.]`;
 	let shown = Math.max(0, maxChars - noticeFor(maxChars).length);
 	// The notice length depends on the digit count of `shown`; one extra pass settles it.
 	shown = Math.max(0, maxChars - noticeFor(shown).length);
-	return `${text.slice(0, shown)}${noticeFor(shown)}`;
+	return { text: `${text.slice(0, shown)}${noticeFor(shown)}`, truncated: true };
 }
 
 function reportsNoSearchResults(text: string): boolean {
@@ -305,9 +313,12 @@ function truncationNote(shown: number, total: number, shortened: number, removed
  * before any URL, and only then trailing results. Output without numbered results falls
  * back to the plain character cap.
  */
-function shapeRawOutput(text: string, maxChars: number = MAX_WEB_SEARCH_TEXT_CHARS): string {
+function shapeRawOutput(
+	text: string,
+	maxChars: number = MAX_WEB_SEARCH_TEXT_CHARS,
+): TextShape {
 	const parsed = parseRawOutput(text);
-	if (!parsed) return capWebSearchText(text, maxChars);
+	if (!parsed) return capWebSearchTextDetailed(text, maxChars);
 
 	const entries: ShapedEntry[] = parsed.entries.map((entry) => {
 		const snippet = entry.snippetLines.join("\n");
@@ -359,9 +370,12 @@ function shapeRawOutput(text: string, maxChars: number = MAX_WEB_SEARCH_TEXT_CHA
 			lines.push(...entry.head, ...(entry.snippetLines ?? []), ...entry.separator);
 		}
 		const body = lines.join("\n").trimEnd().slice(0, maxChars - note.length - 2);
-		return `${body.trimEnd()}\n\n${note}`;
+		return { text: `${body.trimEnd()}\n\n${note}`, truncated: true };
 	}
-	return output;
+	return {
+		text: output,
+		truncated: keptShortened() > 0 || removed > 0 || shown < total,
+	};
 }
 
 function buildWebSearchInput(query: string): string {
@@ -727,13 +741,14 @@ function routeResult(
 ): Qdiv0WebSearchResultText {
 	const header = routeHeader(route, providers, notes);
 	const bodyBudget = Math.max(0, MAX_WEB_SEARCH_TEXT_CHARS - header.length - 1);
-	const body = result.rawOutput
+	const shaped = result.rawOutput
 		? shapeRawOutput(result.text, bodyBudget)
-		: capWebSearchText(result.text, bodyBudget);
+		: capWebSearchTextDetailed(result.text, bodyBudget);
+	const body = shaped.text;
 	const structured: Record<string, unknown> = {
 		route,
 		providers: [...providers],
-		truncated: body.includes("[Truncated:"),
+		truncated: shaped.truncated,
 	};
 	if (route === "raw") structured.results = structuredRawResults(body);
 	else structured.answer = body;

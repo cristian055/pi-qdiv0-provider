@@ -147,7 +147,7 @@ const DEPLOYMENTS_OUTPUT_SCHEMA = {
 
 const GPUS_OUTPUT_SCHEMA = {
 	type: "object",
-	required: ["offers"],
+	required: ["offers", "total", "truncated"],
 	properties: {
 		offers: {
 			type: "array",
@@ -163,6 +163,8 @@ const GPUS_OUTPUT_SCHEMA = {
 				},
 			},
 		},
+		total: { type: "number" },
+		truncated: { type: "boolean" },
 	},
 };
 

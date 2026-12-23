@@ -203,7 +203,7 @@ describe("qdiv0 models", () => {
 		assert.deepEqual(result, {
 			text: "qdiv0 models: showing 0 of 0",
 			level: "info",
-			structured: { source: "catalog", models: [] },
+			structured: { source: "catalog", total: 0, truncated: false, models: [] },
 		});
 	});
 

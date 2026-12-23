@@ -177,12 +177,15 @@ export async function qdiv0BalanceResult(
 		const summary = await subscriptionsFor(apiKey, options);
 		const nowMs = (options.now ?? Date.now)();
 		const record = asRecord(payload);
-		const active = summary ? activeResets(summary, nowMs) : [];
+		// Unknown is not zero: a failed subscriptions read leaves resets and resetsTotal null.
+		const active = summary ? activeResets(summary, nowMs) : undefined;
 		const structured = {
 			balance: typeof record.balance === "number" ? record.balance : null,
 			accountId: typeof record.account_id === "string" ? record.account_id : null,
-			resets: active.map((reset) => ({ remaining: reset.remaining, expiresAt: reset.expiresAt })),
-			resetsTotal: totalRemaining(active),
+			resets: active
+				? active.map((reset) => ({ remaining: reset.remaining, expiresAt: reset.expiresAt }))
+				: null,
+			resetsTotal: active ? totalRemaining(active) : null,
 		};
 		if (parseFlags(args).json) {
 			const merged =
@@ -397,14 +400,14 @@ const BALANCE_OUTPUT_SCHEMA = {
 		balance: { type: ["number", "null"] },
 		accountId: { type: ["string", "null"] },
 		resets: {
-			type: "array",
+			type: ["array", "null"],
 			items: {
 				type: "object",
 				required: ["remaining", "expiresAt"],
 				properties: { remaining: { type: "number" }, expiresAt: { type: "string" } },
 			},
 		},
-		resetsTotal: { type: "number" },
+		resetsTotal: { type: ["number", "null"] },
 	},
 };
 
