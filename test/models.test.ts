@@ -457,7 +457,7 @@ describe("qdiv0 serving endpoints", () => {
 		assert.deepEqual(result, {
 			text: "qdiv0 serving endpoints: 0",
 			level: "info",
-			structured: { endpoints: [] },
+			structured: { total: 0, endpoints: [] },
 		});
 	});
 

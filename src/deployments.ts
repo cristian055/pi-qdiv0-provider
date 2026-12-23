@@ -152,6 +152,8 @@ export interface StructuredGpuOffer {
 	vramGb?: number;
 	hourlyEur?: number;
 	tier?: string;
+	provider?: string;
+	marketType?: string;
 }
 
 function structuredString(value: unknown): string | undefined {
@@ -182,6 +184,10 @@ function gpusStructured(
 			if (hourlyEur !== undefined) offer.hourlyEur = hourlyEur;
 			const tier = structuredString(gpu.capacity_tier);
 			if (tier !== undefined) offer.tier = tier;
+			const provider = structuredString(gpu.provider_codename);
+			if (provider !== undefined) offer.provider = provider;
+			const marketType = structuredString(gpu.market_type);
+			if (marketType !== undefined) offer.marketType = marketType;
 			return offer;
 		}),
 		total,

@@ -708,6 +708,7 @@ interface StructuredSearchResult {
 	title: string;
 	url?: string;
 	snippet?: string;
+	provider?: string;
 }
 
 /** Extracts the results still present in the final capped raw text. */
@@ -723,6 +724,7 @@ function structuredRawResults(body: string): StructuredSearchResult[] {
 		const title = (tagged?.[2] ?? numberedText).trim();
 		if (title.length === 0) continue;
 		const item: StructuredSearchResult = { title };
+		if (entry.provider !== undefined) item.provider = entry.provider;
 		const urlLine = entry.head.find((line) => RAW_URL_LINE.test(line));
 		const urlMatch = urlLine ? /^\s*URL:\s*(\S+)/i.exec(urlLine) : null;
 		if (urlMatch?.[1]) item.url = urlMatch[1];
@@ -748,6 +750,7 @@ function routeResult(
 	const structured: Record<string, unknown> = {
 		route,
 		providers: [...providers],
+		notes: notes.filter((note): note is string => typeof note === "string" && note.length > 0),
 		truncated: shaped.truncated,
 	};
 	if (route === "raw") structured.results = structuredRawResults(body);
@@ -1018,11 +1021,13 @@ const WEB_SEARCH_OUTPUT_SCHEMA = {
 					title: { type: "string" },
 					url: { type: "string" },
 					snippet: { type: "string" },
+					provider: { type: "string" },
 				},
 			},
 		},
 		answer: { type: "string" },
 		truncated: { type: "boolean" },
+		notes: { type: "array", items: { type: "string" } },
 	},
 };
 

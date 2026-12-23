@@ -390,7 +390,18 @@ describe("qdiv0 chat model prices", () => {
 				source: "catalog",
 				total: 1,
 				truncated: false,
-				models: [{ id: "org/model-0", name: "org/model-0" }],
+				models: [
+					{
+						repo_id: "org/model-0",
+						pipeline_tag: "text-generation",
+						downloads: 7,
+						has_gguf: true,
+						id: "org/model-0",
+						name: "org/model-0",
+						kind: "text-generation",
+						hasGguf: true,
+					},
+				],
 			},
 		});
 		assert.equal(calls.length, 1);

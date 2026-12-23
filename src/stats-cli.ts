@@ -394,27 +394,10 @@ export async function qdiv0StatsResult(
 	if (options.modelsStore !== undefined) aggregateOptions.modelsStore = options.modelsStore;
 	if (options.livePrice) aggregateOptions.livePrice = options.livePrice;
 	const stats = aggregateUsage(read.records, aggregateOptions);
-	const structured: Record<string, unknown> = {
-		period: stats.period,
-		filters: publicFilters(parsed.query),
-		overall: {
-			requests: stats.overall.requests,
-			tokens: stats.overall.tokens,
-			estimatedCredits: stats.overall.estimatedCredits,
-			baselineCredits: stats.overall.baselineCredits,
-			savingsCredits: stats.overall.savingsCredits,
-			cacheHitRate: stats.overall.cacheHitRate,
-		},
-		models: stats.models.map((model) => ({
-			model: model.model,
-			requests: model.requests,
-			tokens: model.tokens,
-			estimatedCredits: model.estimatedCredits,
-			cacheHitRate: model.cacheHitRate,
-		})),
-	};
+	// structuredContent is the same payload as --json, so every field reachable there stays reachable.
+	const payload = { ...stats, filters: publicFilters(parsed.query), scan: read.counts };
+	const structured: Record<string, unknown> = payload;
 	if (parsed.query.json) {
-		const payload = { ...stats, filters: publicFilters(parsed.query), scan: read.counts };
 		return { text: JSON.stringify(payload, null, 2), level: "info", structured };
 	}
 	return { text: formatStatsReport(stats, parsed.query, read.counts), level: "info", structured };
@@ -466,46 +449,63 @@ export interface Qdiv0StatsToolDefinition {
 	}>;
 }
 
+const AGGREGATE_STATS_PROPERTIES = {
+	requests: {
+		type: "object",
+		required: ["total", "successful", "failed"],
+		properties: {
+			total: { type: "number" },
+			successful: { type: "number" },
+			failed: { type: "number" },
+		},
+	},
+	tokens: {
+		type: "object",
+		properties: {
+			input: { type: "number" },
+			output: { type: "number" },
+			cacheRead: { type: "number" },
+			cacheWrite: { type: "number" },
+			reasoning: { type: "number" },
+			totalTokens: { type: "number" },
+		},
+	},
+	estimatedCredits: { type: "number" },
+	baselineCredits: { type: "number" },
+	savingsCredits: { type: "number" },
+	savingsPercent: { type: "number" },
+	cacheHitRate: { type: "number" },
+	pricedRequests: { type: "number" },
+	unpricedRequests: { type: "number" },
+	pricing: { type: "object" },
+	diagnostics: { type: "array", items: { type: "string" } },
+};
+
 const STATS_OUTPUT_SCHEMA = {
 	type: "object",
-	required: ["period", "overall", "models"],
+	required: ["period", "range", "overall", "models", "billing", "filters", "scan"],
 	properties: {
 		period: { type: "string" },
-		filters: { type: "object" },
+		range: { type: "object" },
+		previousRange: { type: "object" },
 		overall: {
 			type: "object",
 			required: ["requests", "tokens", "estimatedCredits", "cacheHitRate"],
-			properties: {
-				requests: {
-					type: "object",
-					required: ["total", "successful", "failed"],
-					properties: {
-						total: { type: "number" },
-						successful: { type: "number" },
-						failed: { type: "number" },
-					},
-				},
-				tokens: { type: "object" },
-				estimatedCredits: { type: "number" },
-				baselineCredits: { type: "number" },
-				savingsCredits: { type: "number" },
-				cacheHitRate: { type: "number" },
-			},
+			properties: AGGREGATE_STATS_PROPERTIES,
 		},
 		models: {
 			type: "array",
 			items: {
 				type: "object",
 				required: ["model", "requests", "tokens", "estimatedCredits"],
-				properties: {
-					model: { type: "string" },
-					requests: { type: "object" },
-					tokens: { type: "object" },
-					estimatedCredits: { type: "number" },
-					cacheHitRate: { type: "number" },
-				},
+				properties: { model: { type: "string" }, ...AGGREGATE_STATS_PROPERTIES },
 			},
 		},
+		previous: { type: "object" },
+		comparison: { type: "object" },
+		billing: { type: "object" },
+		filters: { type: "object" },
+		scan: { type: "object" },
 	},
 };
 

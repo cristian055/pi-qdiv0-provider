@@ -177,15 +177,30 @@ export async function qdiv0BalanceResult(
 		const summary = await subscriptionsFor(apiKey, options);
 		const nowMs = (options.now ?? Date.now)();
 		const record = asRecord(payload);
+		const availableCredits =
+			typeof record.ai_credits === "number" && Number.isFinite(record.ai_credits)
+				? record.ai_credits
+				: null;
+		const remainingCredits =
+			typeof record.ai_credits_remaining === "number" &&
+			Number.isFinite(record.ai_credits_remaining)
+				? record.ai_credits_remaining
+				: null;
 		// Unknown is not zero: a failed subscriptions read leaves resets and resetsTotal null.
 		const active = summary ? activeResets(summary, nowMs) : undefined;
 		const structured = {
 			balance: typeof record.balance === "number" ? record.balance : null,
 			accountId: typeof record.account_id === "string" ? record.account_id : null,
+			credits: {
+				available: availableCredits,
+				remaining: remainingCredits,
+				unit: "ai_credits",
+			},
 			resets: active
 				? active.map((reset) => ({ remaining: reset.remaining, expiresAt: reset.expiresAt }))
 				: null,
 			resetsTotal: active ? totalRemaining(active) : null,
+			resetsUnknown: summary === undefined,
 		};
 		if (parseFlags(args).json) {
 			const merged =
@@ -194,10 +209,22 @@ export async function qdiv0BalanceResult(
 					: payload;
 			return { text: jsonText(merged), level: "info", structured };
 		}
-		const lines = [`qdiv0 balance: ${display(record.balance)} (account ${display(record.account_id)})`];
+		const lines = [
+			`qdiv0 balance: ${display(record.balance)} (euro balance) (account ${display(record.account_id)})`,
+		];
+		if (availableCredits !== null || remainingCredits !== null) {
+			const parts: string[] = [];
+			if (availableCredits !== null) parts.push(`${display(availableCredits)} available`);
+			if (remainingCredits !== null) parts.push(`${display(remainingCredits)} remaining`);
+			lines.push(`AI credits (separate from the euro balance): ${parts.join(" · ")}`);
+		}
 		if (summary) {
 			lines.push(...resetsLines(summary, nowMs));
 			if (hasActiveResets(summary, nowMs)) lines.push(REDEEM_HINT);
+		} else {
+			lines.push(
+				"Banked resets: unknown (the subscriptions lookup failed; this does not mean zero)",
+			);
 		}
 		return { text: lines.join("\n"), level: "info", structured };
 	} catch (error) {
@@ -395,19 +422,50 @@ function textResult(text: string, isError = false, structuredContent?: Record<st
 
 const BALANCE_OUTPUT_SCHEMA = {
 	type: "object",
-	required: ["balance", "accountId", "resets", "resetsTotal"],
+	required: ["balance", "accountId", "credits", "resets", "resetsTotal", "resetsUnknown"],
 	properties: {
-		balance: { type: ["number", "null"] },
+		balance: {
+			type: ["number", "null"],
+			description: "Euro balance in EUR (balance in /billing/balance). AI credits are separate and reported in credits.",
+		},
 		accountId: { type: ["string", "null"] },
+		credits: {
+			type: "object",
+			required: ["available", "remaining", "unit"],
+			description:
+				"AI credits, separate from the euro balance. available is spendable now (ai_credits; same meaning as available from /billing/subscriptions/credits). remaining is the period total before reserved credits are deducted (ai_credits_remaining = available + reserved). null means the payload did not report that figure.",
+			properties: {
+				available: {
+					type: ["number", "null"],
+					description: "AI credits available to spend now (ai_credits); null when not reported.",
+				},
+				remaining: {
+					type: ["number", "null"],
+					description: "AI credits remaining this period including reserved credits (ai_credits_remaining); null when not reported.",
+				},
+				unit: { type: "string", description: "Credit unit, normally ai_credits." },
+			},
+		},
 		resets: {
 			type: ["array", "null"],
+			description:
+				"Active banked resets. null means the subscriptions lookup failed or returned no usable data: the count is unknown, NOT zero. Check resetsUnknown.",
 			items: {
 				type: "object",
 				required: ["remaining", "expiresAt"],
 				properties: { remaining: { type: "number" }, expiresAt: { type: "string" } },
 			},
 		},
-		resetsTotal: { type: ["number", "null"] },
+		resetsTotal: {
+			type: ["number", "null"],
+			description:
+				"Total active banked resets. null means unknown because the subscriptions lookup failed, NOT zero.",
+		},
+		resetsUnknown: {
+			type: "boolean",
+			description:
+				"True when the subscriptions lookup failed, so resets and resetsTotal are null (unknown, not zero). False when the count was read.",
+		},
 	},
 };
 

@@ -160,6 +160,8 @@ const GPUS_OUTPUT_SCHEMA = {
 					vramGb: { type: "number" },
 					hourlyEur: { type: "number" },
 					tier: { type: "string" },
+					provider: { type: "string" },
+					marketType: { type: "string" },
 				},
 			},
 		},

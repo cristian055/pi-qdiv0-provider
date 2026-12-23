@@ -298,7 +298,16 @@ export async function qdiv0ModelsResult(
 			source: "catalog",
 			total: models.length,
 			truncated: shown.length < models.length,
-			models: shown.map((model) => ({ id: modelLabel(model), name: modelLabel(model) })),
+			models: shown.map((model) => {
+				const entry: Record<string, unknown> = { ...model };
+				entry.id =
+					typeof model.id === "string" && model.id.length > 0 ? model.id : modelLabel(model);
+				entry.name = modelLabel(model);
+				entry.kind = modelKind(model);
+				if (typeof model.downloads === "number") entry.downloads = model.downloads;
+				if (typeof model.has_gguf === "boolean") entry.hasGguf = model.has_gguf;
+				return entry;
+			}),
 		};
 		if (parsed.json) {
 			return { text: jsonOutput({ total: models.length, models: shown }), level: "info", structured };
@@ -327,32 +336,18 @@ export async function qdiv0ServingResult(
 			endpoint,
 			classification: classifyServingEndpoint(endpoint),
 		}));
-		const structured = {
-			endpoints: classified.map(({ endpoint, classification }) => {
-				const item: Record<string, unknown> = { kind: classification.kind };
-				if (typeof endpoint.name === "string") item.name = endpoint.name;
-				if (typeof endpoint.state === "string") item.state = endpoint.state;
-				if (typeof endpoint.enabled === "boolean") item.enabled = endpoint.enabled;
-				if (typeof endpoint.public_input_per_million_eur === "number") {
-					item.publicInputPerMillionEur = endpoint.public_input_per_million_eur;
-				}
-				if (typeof endpoint.public_output_per_million_eur === "number") {
-					item.publicOutputPerMillionEur = endpoint.public_output_per_million_eur;
-				}
-				if (classification.mediaKind !== undefined) item.mediaKind = classification.mediaKind;
-				if (classification.billingLane !== undefined) item.billingLane = classification.billingLane;
-				return item;
-			}),
-		};
+		// The enriched endpoint objects are the --json view; structuredContent carries the same
+		// fields so every field a script could read from json: true stays reachable.
+		const enriched = classified.map(({ endpoint, classification }) => {
+			const entry: JsonObject = { ...endpoint, kind: classification.kind };
+			if (classification.mediaKind) entry.media_kind = classification.mediaKind;
+			if (classification.billingLane) entry.billing_lane = classification.billingLane;
+			if (classification.command) entry.command = classification.command;
+			if (classification.tool) entry.tool = classification.tool;
+			return entry;
+		});
+		const structured: Record<string, unknown> = { total: endpoints.length, endpoints: enriched };
 		if (parsed.json) {
-			const enriched = classified.map(({ endpoint, classification }) => {
-				const entry: JsonObject = { ...endpoint, kind: classification.kind };
-				if (classification.mediaKind) entry.media_kind = classification.mediaKind;
-				if (classification.billingLane) entry.billing_lane = classification.billingLane;
-				if (classification.command) entry.command = classification.command;
-				if (classification.tool) entry.tool = classification.tool;
-				return entry;
-			});
 			return {
 				text: jsonOutput({ total: endpoints.length, endpoints: enriched }),
 				level: "info",
@@ -479,11 +474,23 @@ const MODEL_ROW_SCHEMA = {
 	properties: {
 		id: { type: "string" },
 		name: { type: "string" },
+		kind: { type: "string" },
 		lane: { type: "string" },
+		unit: { type: "string" },
 		input: { type: ["number", "null"] },
 		cachedInput: { type: ["number", "null"] },
 		output: { type: ["number", "null"] },
-		hidden: { type: "boolean" },
+		hiddenInModelPicker: { type: "boolean" },
+		repo_id: { type: "string" },
+		pipeline_tag: { type: "string" },
+		downloads: { type: "number" },
+		has_gguf: { type: "boolean" },
+		hasGguf: { type: "boolean" },
+		object: { type: "string" },
+		created: { type: "number" },
+		owned_by: { type: "string" },
+		context_length: { type: "number" },
+		capabilities: { type: "array", items: { type: "string" } },
 	},
 };
 
@@ -493,6 +500,7 @@ const MODEL_SECTION_SCHEMA = {
 	properties: {
 		source: { type: "string" },
 		unit: { type: "string" },
+		fetchedAt: { type: ["string", "null"] },
 		total: { type: "number" },
 		truncated: { type: "boolean" },
 		models: { type: "array", items: MODEL_ROW_SCHEMA },
@@ -505,6 +513,8 @@ const MODELS_OUTPUT_SCHEMA = {
 	properties: {
 		source: { type: "string" },
 		unit: { type: "string" },
+		fetchedAt: { type: ["string", "null"] },
+		query: { type: "string" },
 		total: { type: "number" },
 		truncated: { type: "boolean" },
 		models: { type: "array", items: MODEL_ROW_SCHEMA },
@@ -514,22 +524,45 @@ const MODELS_OUTPUT_SCHEMA = {
 
 const SERVING_OUTPUT_SCHEMA = {
 	type: "object",
-	required: ["endpoints"],
+	required: ["total", "endpoints"],
 	properties: {
+		total: { type: "number" },
 		endpoints: {
 			type: "array",
 			items: {
 				type: "object",
 				required: ["kind"],
 				properties: {
+					id: { type: "string" },
 					name: { type: "string" },
-					state: { type: "string" },
+					display_name: { type: "string" },
+					workload_kind: { type: "string" },
+					endpoint_type: { type: "string" },
+					state: { type: ["string", "null"] },
 					enabled: { type: "boolean" },
-					publicInputPerMillionEur: { type: "number" },
-					publicOutputPerMillionEur: { type: "number" },
+					public_cached_input_per_million_eur: { type: ["number", "null"] },
+					public_region: { type: "string" },
+					public_input_per_million_eur: { type: ["number", "null"] },
+					public_output_per_million_eur: { type: ["number", "null"] },
+					providers: { type: "array" },
+					model_ids: { type: "array" },
+					supported_protocols: { type: "array" },
+					supports_thinking: { type: "boolean" },
+					supports_duplex: { type: "boolean" },
+					supports_realtime: { type: "boolean" },
+					supports_server_vad: { type: "boolean" },
+					targets: { type: "array" },
+					reasoning_efforts: { type: "array" },
+					public_image_price_tiers_eur: { type: "array" },
+					public_video_480p_per_second_eur: { type: ["number", "null"] },
+					public_video_768p_per_second_eur: { type: ["number", "null"] },
+					public_audio_per_hour_eur: { type: ["number", "null"] },
+					public_execution_per_second_usd: { type: ["number", "null"] },
 					kind: { type: "string" },
-					mediaKind: { type: "string" },
-					billingLane: { type: "string" },
+					media_kind: { type: "string" },
+					billing_lane: { type: "string" },
+					command: { type: "string" },
+					tool: { type: "string" },
 				},
 			},
 		},

@@ -590,24 +590,29 @@ export async function qdiv0ChatPricesResult(
 			id: row.id,
 			name: row.name,
 			lane: row.lane,
+			unit: row.unit,
 			input: row.input,
 			cachedInput: row.cachedInput,
 			output: row.output,
-			hidden: row.hiddenInModelPicker,
+			hiddenInModelPicker: row.hiddenInModelPicker,
 		}));
 	const structured: Record<string, unknown> = {
 		source: data.source,
 		unit: CHAT_PRICE_UNIT,
+		fetchedAt: data.fetchedAt,
 		total: matched.length,
 		truncated: shown.length < matched.length,
+		...(query.length > 0 ? { query } : {}),
 		models: structuredRows(shown),
 	};
 	if (data.publicSection && publicShown) {
+		const publicTotal = publicMatched?.length ?? publicShown.length;
 		structured.public = {
 			source: data.publicSection.source,
 			unit: PUBLIC_PRICE_UNIT,
-			total: publicMatched?.length ?? publicShown.length,
-			truncated: publicShown.length < (publicMatched?.length ?? publicShown.length),
+			fetchedAt: data.publicSection.fetchedAt,
+			total: publicTotal,
+			truncated: publicShown.length < publicTotal,
 			models: structuredRows(publicShown),
 		};
 	}

@@ -370,6 +370,7 @@ describe("qdiv0_web_search tool registration", () => {
 				providers: [DEFAULT_WEB_SEARCH_MODEL],
 				answer: "Result summary (https://example.com)",
 				truncated: false,
+				notes: [],
 			},
 		});
 	});
@@ -1425,6 +1426,7 @@ describe("qdiv0_web_search inference reliability (S3)", () => {
 				providers: [DEFAULT_WEB_SEARCH_MODEL],
 				answer: "Still works.",
 				truncated: false,
+				notes: [],
 			},
 		});
 	});

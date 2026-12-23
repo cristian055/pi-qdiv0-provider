@@ -157,7 +157,7 @@ describe("qdiv0 balance banked resets", () => {
 
 		assert.equal(result.level, "info");
 		const lines = result.text.split("\n");
-		assert.equal(lines[0], "qdiv0 balance: 12.5 (account acc_1)");
+		assert.equal(lines[0], "qdiv0 balance: 12.5 (euro balance) (account acc_1)");
 		assert.ok(lines.includes("Banked resets: 6"));
 		const expiryLine = lines.find((line) => line.includes("expiring"));
 		assert.ok(expiryLine, "an expiry line is shown");
@@ -213,7 +213,11 @@ describe("qdiv0 balance banked resets", () => {
 		for (const [label, fetchImpl] of failures) {
 			const result = await qdiv0BalanceResult("", fakeCtx(), options(fetchImpl));
 			assert.equal(result.level, "info", label);
-			assert.equal(result.text, "qdiv0 balance: 12.5 (account acc_1)", label);
+			assert.equal(
+				result.text,
+				"qdiv0 balance: 12.5 (euro balance) (account acc_1)\nBanked resets: unknown (the subscriptions lookup failed; this does not mean zero)",
+				label,
+			);
 		}
 	});
 
@@ -236,7 +240,7 @@ describe("qdiv0 balance banked resets", () => {
 			),
 		);
 
-		assert.match(result.text, /^qdiv0 balance: 12\.5 \(account acc_1\)\nBanked resets: 0/);
+		assert.match(result.text, /^qdiv0 balance: 12\.5 \(euro balance\) \(account acc_1\)\nBanked resets: 0/);
 		assert.ok(!result.text.includes("use-reset"));
 	});
 
