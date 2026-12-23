@@ -73,6 +73,19 @@ const creditsPayload = {
 	],
 };
 
+/** The live /billing/subscriptions shape: a model_credit without banked_resets. */
+const liveSubscriptions = {
+	current: {
+		model_credit: {
+			allowance: 5000,
+			available: 1326.972,
+			reserved: 10,
+			unit: "ai_credits",
+			period_end: "2026-12-31T00:00:00Z",
+		},
+	},
+};
+
 const gpusFixture = Array.from({ length: 20 }, (_, index) => ({
 	display_name: `GPU ${index}`,
 	vram_gb: index === 0 ? null : 48 + index,
@@ -347,7 +360,15 @@ describe("structured output for data tools", () => {
 		assert.deepEqual(balance.structuredContent, {
 			balance: 12.5,
 			accountId: "acc_1",
-			credits: { available: 1326.972, remaining: 1433.819, unit: "ai_credits" },
+			credits: {
+				available: 1326.972,
+				remaining: 1433.819,
+				unit: "ai_credits",
+				allowance: 0,
+				reserved: null,
+				consumed: null,
+				periodEnd: null,
+			},
 			resets: [],
 			resetsTotal: 0,
 			resetsUnknown: false,
@@ -434,7 +455,15 @@ describe("structured output for data tools", () => {
 		assert.deepEqual(out.structuredContent, {
 			balance: 12.5,
 			accountId: "acc_1",
-			credits: { available: null, remaining: null, unit: "ai_credits" },
+			credits: {
+				available: null,
+				remaining: null,
+				unit: "ai_credits",
+				allowance: null,
+				reserved: null,
+				consumed: null,
+				periodEnd: null,
+			},
 			resets: null,
 			resetsTotal: null,
 			resetsUnknown: true,
@@ -614,6 +643,10 @@ describe("structured output for data tools", () => {
 			available: 1326.972,
 			remaining: 1433.819,
 			unit: "ai_credits",
+			allowance: 0,
+			reserved: null,
+			consumed: null,
+			periodEnd: null,
 		});
 		const schema = tools.get("qdiv0_balance").outputSchema;
 		assert.match(schema.properties.balance.description ?? "", /euro/i);
@@ -627,7 +660,7 @@ describe("structured output for data tools", () => {
 		const tools = await load((async (input: unknown) => {
 			const url = String(input);
 			if (url.includes("/billing/subscriptions/credits")) return json(creditsPayload);
-			if (url.includes("/billing/subscriptions")) return json({ error: "unavailable" }, 500);
+			if (url.includes("/billing/subscriptions")) return json(liveSubscriptions);
 			return defaultFetch(url);
 		}) as typeof fetch);
 		const aliases: Record<string, Record<string, string>> = {
@@ -635,12 +668,14 @@ describe("structured output for data tools", () => {
 				account_id: "accountId",
 				ai_credits: "credits.available",
 				ai_credits_remaining: "credits.remaining",
+				banked_resets: "resets",
+				allowance: "credits.allowance",
+				available: "credits.available",
+				reserved: "credits.reserved",
+				credits_consumed: "credits.consumed",
+				period_end: "credits.periodEnd",
+				unit: "credits.unit",
 			},
-		};
-		const omitted: Record<string, string[]> = {
-			// Present only if the provider returns banked_resets; the live payload does not
-			// (provider-side gap reported in the PR), so the balance lookup stays unknown.
-			qdiv0_balance: ["banked_resets", "allowance", "available", "reserved", "credits_consumed", "period_end"],
 		};
 		const cases: Array<[string, Record<string, unknown>, Array<Record<string, unknown>>, Record<string, unknown>]> = [
 			["qdiv0_models", { limit: 2, public: true }, [], { limit: 2, json: true, public: true }],
@@ -657,10 +692,20 @@ describe("structured output for data tools", () => {
 			const jsonPaths = collectFieldPaths(parsed);
 			const structured = plain.structuredContent as Record<string, unknown>;
 			for (const path of jsonPaths) {
-				if ((omitted[name] ?? []).some((leaf) => path === leaf || path.endsWith(`.${leaf}`))) continue;
 				assert.ok(hasStructuredPath(structured, path, aliases[name] ?? {}), `${name}: JSON field ${path} must be reachable in structuredContent`);
 			}
 		}
+		const balance = await tools.get("qdiv0_balance").execute("parity_values", {}, undefined, undefined, ctx);
+		assert.deepEqual(balance.structuredContent.credits, {
+			available: 1326.972,
+			remaining: 1433.819,
+			unit: "ai_credits",
+			allowance: 5000,
+			reserved: 10,
+			consumed: 5000 - 1326.972 - 10,
+			periodEnd: "2026-12-31T00:00:00Z",
+		});
+		assert.deepEqual(balance.structuredContent.resets, []);
 		// qdiv0_stats has its own local fixture with readUsage.
 		const statsTools = new Map<string, any>();
 		registerStatsTools(

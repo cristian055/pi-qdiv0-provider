@@ -21,6 +21,7 @@ import {
 	type ResetsOptions,
 	type SubscriptionsSummary,
 } from "./resets.ts";
+import { creditsConsumed } from "./insufficient-credits.ts";
 
 const BALANCE_PATH = "/billing/balance";
 const PUBLIC_PRICING_PATH = "/public/pricing";
@@ -195,6 +196,10 @@ export async function qdiv0BalanceResult(
 				available: availableCredits,
 				remaining: remainingCredits,
 				unit: "ai_credits",
+				allowance: summary?.allowance ?? null,
+				reserved: summary?.reserved ?? null,
+				consumed: (summary ? creditsConsumed(summary) : undefined) ?? null,
+				periodEnd: summary?.periodEnd ?? null,
 			},
 			resets: active
 				? active.map((reset) => ({ remaining: reset.remaining, expiresAt: reset.expiresAt }))
@@ -431,9 +436,9 @@ const BALANCE_OUTPUT_SCHEMA = {
 		accountId: { type: ["string", "null"] },
 		credits: {
 			type: "object",
-			required: ["available", "remaining", "unit"],
+			required: ["available", "remaining", "unit", "allowance", "reserved", "consumed", "periodEnd"],
 			description:
-				"AI credits, separate from the euro balance. available is spendable now (ai_credits; same meaning as available from /billing/subscriptions/credits). remaining is the period total before reserved credits are deducted (ai_credits_remaining = available + reserved). null means the payload did not report that figure.",
+				"AI credits, separate from the euro balance. available is spendable now (ai_credits; same meaning as available from /billing/subscriptions/credits). remaining is the period total before reserved credits are deducted (ai_credits_remaining = available + reserved). allowance, reserved, consumed and periodEnd come from /billing/subscriptions. null means unknown: the payload did not report that figure or the lookup failed.",
 			properties: {
 				available: {
 					type: ["number", "null"],
@@ -444,6 +449,10 @@ const BALANCE_OUTPUT_SCHEMA = {
 					description: "AI credits remaining this period including reserved credits (ai_credits_remaining); null when not reported.",
 				},
 				unit: { type: "string", description: "Credit unit, normally ai_credits." },
+				allowance: { type: ["number", "null"], description: "AI credits granted for this period." },
+				reserved: { type: ["number", "null"], description: "AI credits reserved by requests in flight." },
+				consumed: { type: ["number", "null"], description: "AI credits spent this period (allowance - available - reserved)." },
+				periodEnd: { type: ["string", "null"], description: "When the period ends and AI credits renew." },
 			},
 		},
 		resets: {
