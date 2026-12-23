@@ -80,6 +80,8 @@ export interface Qdiv0ToolDefinition {
 	exposure?: "direct" | "deferred";
 	/** Pi registers a `direct` tool active unless this is false; deferred tools never start active. */
 	defaultActive?: boolean;
+	/** Pi codemode namespace grouping for a deferred tool (docs/extensions.md, "Tool Exposure"). */
+	namespace?: { name: string; aliases?: string[]; description?: string; instructions?: string };
 	parameters: ToolParameters;
 	execute(
 		toolCallId: string,

@@ -68,6 +68,7 @@ interface FakeTool {
 	exposure?: string;
 	defaultActive?: boolean;
 	reachesTools?: unknown;
+	namespace?: { name: string; description?: string; instructions?: string };
 	execute?: (...args: any[]) => Promise<any>;
 }
 
@@ -146,6 +147,15 @@ class FakePi {
 		return this.getAllTools().filter((tool) => tool.name.startsWith("qdiv0_"));
 	}
 
+	activateCodemode() {
+		this.tools.set("codemode", { name: "codemode", description: "codemode", parameters: { type: "object", properties: {} } });
+		if (!this.active.includes("codemode")) this.active = [...this.active, "codemode"];
+	}
+
+	deactivateCodemode() {
+		this.active = this.active.filter((name) => name !== "codemode");
+	}
+
 	activeQdiv0Tools(): string[] {
 		return this.active.filter((name) => name.startsWith("qdiv0_"));
 	}
@@ -190,6 +200,66 @@ describe("qdiv0 tool exposure", () => {
 		for (const name of deferred) {
 			assert.equal(pi.getActiveTools().includes(name), false, `${name} must not be active on registration`);
 		}
+	});
+
+	it("gives the 31 deferred tools the qdiv0 namespace and leaves the two direct tools without one", async () => {
+		const pi = new FakePi();
+		await load(pi);
+		for (const tool of pi.qdiv0Tools()) {
+			if (dailyToolNames.includes(tool.name)) {
+				assert.equal(tool.namespace, undefined, `${tool.name} must have no namespace`);
+			} else {
+				assert.equal(tool.namespace?.name, "qdiv0", `${tool.name} must belong to namespace qdiv0`);
+				assert.ok((tool.namespace?.description ?? "").length > 0, `${tool.name} has a namespace description`);
+			}
+		}
+	});
+
+	it("does not activate tool_search while codemode is active", async () => {
+		const pi = new FakePi();
+		await installBuiltInToolSearch(pi);
+		pi.activateCodemode();
+		await load(pi);
+		const activeBefore = pi.getActiveTools();
+		pi.fire("session_start");
+		pi.fire("before_agent_start");
+		pi.fire("before_agent_start");
+		assert.deepEqual(pi.setActiveCalls, [], "no setActiveTools call while codemode is active");
+		assert.deepEqual(pi.getActiveTools(), activeBefore);
+		assert.equal(pi.getActiveTools().includes("tool_search"), false, "tool_search stays inactive");
+		for (const name of deferredToolNames) {
+			assert.equal(pi.tools.get(name)?.exposure, "deferred", `${name} stays deferred for codemode`);
+			assert.equal(pi.tools.get(name)?.namespace?.name, "qdiv0");
+		}
+	});
+
+	it("turns discovery on when codemode is turned off mid-session", async () => {
+		const pi = new FakePi();
+		await installBuiltInToolSearch(pi);
+		pi.activateCodemode();
+		await load(pi);
+		pi.fire("session_start");
+		assert.deepEqual(pi.setActiveCalls, []);
+		pi.deactivateCodemode();
+		pi.fire("before_agent_start");
+		assert.equal(pi.setActiveCalls.length, 1);
+		assert.equal(pi.getActiveTools().includes("tool_search"), true);
+		pi.fire("before_agent_start");
+		pi.fire("before_agent_start");
+		assert.equal(pi.setActiveCalls.length, 1, "never calls setActiveTools when the state is already right");
+	});
+
+	it("re-checks discovery idempotently on before_agent_start when codemode is off", async () => {
+		const pi = new FakePi();
+		await installBuiltInToolSearch(pi);
+		await load(pi);
+		pi.fire("session_start");
+		assert.equal(pi.setActiveCalls.length, 1);
+		const afterStart = pi.getActiveTools();
+		pi.fire("before_agent_start");
+		pi.fire("before_agent_start");
+		assert.equal(pi.setActiveCalls.length, 1);
+		assert.deepEqual(pi.getActiveTools(), afterStart);
 	});
 
 	it("keeps the active set stable across requests and changes it only once at session_start", async () => {
