@@ -187,6 +187,31 @@ describe("cache-safe new tool result cap", () => {
 		assert.ok(!("structuredContent" in plain));
 	});
 
+	it("leaves the final codemode result uncapped because Pi budgets and saves it", () => {
+		const content = [textBlock("s".repeat(40_000))];
+		assert.equal(capToolResultEvent({ toolName: "codemode", content }, 4096), undefined);
+		const handler = createToolResultCapHandler(() => undefined);
+		const qdiv0Ctx = { model: { provider: "qdiv0", id: "subscription:openai/gpt-6.3-astra" } };
+		assert.equal(handler({ toolName: "codemode", content }, qdiv0Ctx), undefined);
+	});
+
+	it("keeps the cap for every other tool, including calls nested in a script", () => {
+		const content = [textBlock("n".repeat(40_000))];
+		const nestedResult = capToolResultEvent(
+			{ toolName: "qdiv0_read_document", content, parentToolCallId: "call_1" },
+			4096,
+		);
+		assert.ok(nestedResult, "a nested qdiv0 tool keeps the cap");
+		assert.ok(textBytes(nestedResult.content) <= 4096);
+		const nestedCodemode = capToolResultEvent(
+			{ toolName: "codemode", content, parentToolCallId: "call_1" },
+			4096,
+		);
+		assert.ok(nestedCodemode, "a nested codemode call keeps the cap");
+		const topLevel = capToolResultEvent({ toolName: "bash", content }, 4096);
+		assert.ok(topLevel, "other top-level tools keep the cap");
+	});
+
 	it("ignores non-text-only results and non-array content safely", () => {
 		const imageOnly = [{ type: "image", data: "x".repeat(50_000), mimeType: "image/png" }];
 		assert.equal(capToolResultContent(imageOnly, 4096, "head"), undefined);
