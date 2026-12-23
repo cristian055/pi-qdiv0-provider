@@ -298,16 +298,7 @@ export async function qdiv0ModelsResult(
 			source: "catalog",
 			total: models.length,
 			truncated: shown.length < models.length,
-			models: shown.map((model) => {
-				const entry: Record<string, unknown> = { ...model };
-				entry.id =
-					typeof model.id === "string" && model.id.length > 0 ? model.id : modelLabel(model);
-				entry.name = modelLabel(model);
-				entry.kind = modelKind(model);
-				if (typeof model.downloads === "number") entry.downloads = model.downloads;
-				if (typeof model.has_gguf === "boolean") entry.hasGguf = model.has_gguf;
-				return entry;
-			}),
+			models: shown,
 		};
 		if (parsed.json) {
 			return { text: jsonOutput({ total: models.length, models: shown }), level: "info", structured };
@@ -346,21 +337,7 @@ export async function qdiv0ServingResult(
 			if (classification.tool) entry.tool = classification.tool;
 			return entry;
 		});
-		// Keep the earlier camel-case structured aliases alongside the raw --json fields so
-		// existing codemode scripts keep working.
-		const structuredEndpoints = classified.map(({ endpoint, classification }, index) => {
-			const item: JsonObject = { ...enriched[index] };
-			if (classification.mediaKind) item.mediaKind = classification.mediaKind;
-			if (classification.billingLane) item.billingLane = classification.billingLane;
-			if (typeof endpoint.public_input_per_million_eur === "number") {
-				item.publicInputPerMillionEur = endpoint.public_input_per_million_eur;
-			}
-			if (typeof endpoint.public_output_per_million_eur === "number") {
-				item.publicOutputPerMillionEur = endpoint.public_output_per_million_eur;
-			}
-			return item;
-		});
-		const structured: Record<string, unknown> = { total: endpoints.length, endpoints: structuredEndpoints };
+		const structured: Record<string, unknown> = { total: endpoints.length, endpoints: enriched };
 		if (parsed.json) {
 			return {
 				text: jsonOutput({ total: endpoints.length, endpoints: enriched }),
@@ -484,23 +461,19 @@ function textResult(value: string, isError = false, structuredContent?: Record<s
 
 const MODEL_ROW_SCHEMA = {
 	type: "object",
-	required: ["id", "name"],
 	properties: {
 		id: { type: "string" },
 		name: { type: "string" },
-		kind: { type: "string" },
 		lane: { type: "string" },
 		unit: { type: "string" },
 		input: { type: ["number", "null"] },
 		cachedInput: { type: ["number", "null"] },
 		output: { type: ["number", "null"] },
-		hidden: { type: "boolean" },
 		hiddenInModelPicker: { type: "boolean" },
 		repo_id: { type: "string" },
 		pipeline_tag: { type: "string" },
 		downloads: { type: "number" },
 		has_gguf: { type: "boolean" },
-		hasGguf: { type: "boolean" },
 		object: { type: "string" },
 		created: { type: "number" },
 		owned_by: { type: "string" },
@@ -578,10 +551,6 @@ const SERVING_OUTPUT_SCHEMA = {
 					billing_lane: { type: "string" },
 					command: { type: "string" },
 					tool: { type: "string" },
-					mediaKind: { type: "string" },
-					billingLane: { type: "string" },
-					publicInputPerMillionEur: { type: "number" },
-					publicOutputPerMillionEur: { type: "number" },
 				},
 			},
 		},
