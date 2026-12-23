@@ -114,6 +114,13 @@ describe("models included in the plan (live 0 input and 0 output)", () => {
 		assert.deepEqual(costs, [0]);
 	});
 
+	it("treats a subscription id missing from the credits list as its included unlimited twin", async () => {
+		assert.deepEqual((await piCosts(proCredits)).get(glm), zero);
+		assert.equal(spendOnCachedTurn(glm).cost?.total, 0);
+		const text = (await priceList(proCredits, false)).text;
+		assert.match(text, new RegExp(`· ${glm} · included in the plan · subscription$`, "m"));
+	});
+
 	it("keeps Basic prices exactly as published", async () => {
 		const costs = await piCosts(basicCredits);
 		assert.deepEqual(costs.get(flash), { input: 55.2, output: 220.8, cacheRead: 2.76, cacheWrite: 0 });

@@ -211,7 +211,8 @@ export async function fetchModels(options: FetchOptions): Promise<Qdiv0ModelEntr
 
 /**
  * A model the live credits list prices at 0 input and 0 output is included in the plan, so
- * its cached input is 0 too. Everything follows the provider: no plan or model names here.
+ * its cached input is 0 too. An included `unlimited:X` also covers a `subscription:X` the
+ * list does not mention. Everything follows the provider: no plan or model names here.
  */
 export function creditMap(models: readonly unknown[]): Map<string, Qdiv0CreditEntry> {
 	const map = new Map<string, Qdiv0CreditEntry>();
@@ -220,7 +221,10 @@ export function creditMap(models: readonly unknown[]): Map<string, Qdiv0CreditEn
 	}
 	for (const [id, entry] of [...map]) {
 		if (!isIncludedCredit(entry)) continue;
-		map.set(id, { ...entry, cached_input_per_million: 0 });
+		const included = { ...entry, cached_input_per_million: 0 };
+		map.set(id, included);
+		const twin = id.startsWith("unlimited:") ? `subscription:${id.slice("unlimited:".length)}` : undefined;
+		if (twin && !map.has(twin)) map.set(twin, { ...included, model: twin });
 	}
 	return map;
 }
