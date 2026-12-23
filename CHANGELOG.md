@@ -4,6 +4,20 @@ All notable changes to this package are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.35.0] - 2026-12-23
+
+### Added
+
+- Codemode integration: the 31 deferred qdiv0 tools now belong to Pi's `qdiv0` namespace (`{ name, description, instructions }`), while `qdiv0_read_document` and `qdiv0_web_search` keep no namespace. With Pi `codemode` active the plugin does not activate `tool_search` and makes no `setActiveTools` call; the `codemode` prompt section names the `qdiv0` namespace on one line and `api("qdiv0")` lists all 31 tool names. The check runs at `session_start` and again, idempotently, at `before_agent_start`, so turning codemode off mid-session restores today's `tool_search` (or direct) discovery. Older hosts keep registering every tool directly. See [docs/tool-exposure.md](docs/tool-exposure.md).
+- Structured output: `qdiv0_web_search`, `qdiv0_gpus`, `qdiv0_models`, `qdiv0_balance`, `qdiv0_deployments`, `qdiv0_serving`, `qdiv0_spend` and `qdiv0_stats` declare a minimal `outputSchema` and return matching `structuredContent`, so codemode scripts filter data without parsing text. The model text is unchanged; structured content carries no credential or hidden field, and capped web search text yields matching `truncated` results. The web search schema adds a 110-byte codemode prompt note and a 152-byte `api()` type.
+
+### Changed
+
+- Every tool now marks a failed call with Pi's `isError: true` while keeping its text, so a codemode script rejects on HTTP and network errors, invalid arguments, timeouts, missing keys and declined, expired or impossible confirmations. Valid empty answers (no accounts found, no search results) and advisory warnings with a usable result (weak search provider, alpha-channel reference warning) stay non-errors. Doubtful cases: timeout/stopped waits and an ambiguous create or reset outcome are treated as errors; `qdiv0_spend` has no failure path.
+- The final `codemode` tool result is no longer trimmed by the plugin's 16 KiB tool-result cap (Pi budgets scripts and saves the full text). Every other tool keeps the cap, including calls nested inside a script. See [docs/prompt-cache.md](docs/prompt-cache.md).
+- HTTP 429 messages now read the provider's reason instead of assuming the plan limit: capacity responses (`429: {"message":"GPU selection or capacity is unavailable."}`, `video generation capacity exhausted`) say QDivZero has no capacity for this model right now and that it is not the plan limit; concurrency or simultaneous-request wording explains the per-account figures (Lite 2, Basic and Pro 5) without assuming the plan; any other 429 gets neutral text with the provider's reason. Chat errors keep `429` so Pi's automatic retry still applies; diagnostics separate `capacity_limit` from `concurrency_limit` and `rate_limit`; the video capacity error no longer suggests checking request fields. See [docs/models.md](docs/models.md) and [docs/failure-recovery.md](docs/failure-recovery.md).
+- `package.json` and `package-lock.json` are bumped to 0.35.0.
+
 ## [0.34.0] - 2026-12-21
 
 ### Added
