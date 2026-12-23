@@ -358,6 +358,8 @@ describe("structured output for data tools", () => {
 		assert.equal(serving.structuredContent.endpoints[0].name, "qwen-chat");
 		assert.equal(serving.structuredContent.endpoints[0].kind, "chat");
 		assert.equal(serving.structuredContent.endpoints[0].display_name, "Qwen Chat");
+		assert.equal(serving.structuredContent.endpoints[0].publicInputPerMillionEur, 0.1);
+		assert.equal(serving.structuredContent.endpoints[0].publicOutputPerMillionEur, 0.25);
 		const web = await tools.get("qdiv0_web_search").execute(
 			"w",
 			{ query: "Node.js notes example" },
@@ -461,6 +463,7 @@ describe("structured output for data tools", () => {
 		}
 		assert.equal(typeof priceAll.structuredContent.unit, "string");
 		assert.equal(typeof priceAll.structuredContent.fetchedAt, "string");
+		assert.equal(priceAll.structuredContent.models[0].hidden, priceAll.structuredContent.models[0].hiddenInModelPicker);
 		const catalog = await tools.get("qdiv0_models").execute("m_cat", { catalog: true, limit: 5 }, undefined, undefined, ctx);
 		assert.equal(catalog.structuredContent.models.length, 5);
 		assert.equal(catalog.structuredContent.total, 20);

@@ -346,7 +346,21 @@ export async function qdiv0ServingResult(
 			if (classification.tool) entry.tool = classification.tool;
 			return entry;
 		});
-		const structured: Record<string, unknown> = { total: endpoints.length, endpoints: enriched };
+		// Keep the earlier camel-case structured aliases alongside the raw --json fields so
+		// existing codemode scripts keep working.
+		const structuredEndpoints = classified.map(({ endpoint, classification }, index) => {
+			const item: JsonObject = { ...enriched[index] };
+			if (classification.mediaKind) item.mediaKind = classification.mediaKind;
+			if (classification.billingLane) item.billingLane = classification.billingLane;
+			if (typeof endpoint.public_input_per_million_eur === "number") {
+				item.publicInputPerMillionEur = endpoint.public_input_per_million_eur;
+			}
+			if (typeof endpoint.public_output_per_million_eur === "number") {
+				item.publicOutputPerMillionEur = endpoint.public_output_per_million_eur;
+			}
+			return item;
+		});
+		const structured: Record<string, unknown> = { total: endpoints.length, endpoints: structuredEndpoints };
 		if (parsed.json) {
 			return {
 				text: jsonOutput({ total: endpoints.length, endpoints: enriched }),
@@ -480,6 +494,7 @@ const MODEL_ROW_SCHEMA = {
 		input: { type: ["number", "null"] },
 		cachedInput: { type: ["number", "null"] },
 		output: { type: ["number", "null"] },
+		hidden: { type: "boolean" },
 		hiddenInModelPicker: { type: "boolean" },
 		repo_id: { type: "string" },
 		pipeline_tag: { type: "string" },
@@ -563,6 +578,10 @@ const SERVING_OUTPUT_SCHEMA = {
 					billing_lane: { type: "string" },
 					command: { type: "string" },
 					tool: { type: "string" },
+					mediaKind: { type: "string" },
+					billingLane: { type: "string" },
+					publicInputPerMillionEur: { type: "number" },
+					publicOutputPerMillionEur: { type: "number" },
 				},
 			},
 		},

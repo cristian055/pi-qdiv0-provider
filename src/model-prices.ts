@@ -594,6 +594,7 @@ export async function qdiv0ChatPricesResult(
 			input: row.input,
 			cachedInput: row.cachedInput,
 			output: row.output,
+			hidden: row.hiddenInModelPicker,
 			hiddenInModelPicker: row.hiddenInModelPicker,
 		}));
 	const structured: Record<string, unknown> = {
