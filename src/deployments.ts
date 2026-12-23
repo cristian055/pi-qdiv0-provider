@@ -131,10 +131,10 @@ export function formatDeploymentsSummary(instances: readonly Qdiv0Deployment[]):
 	return lines.join("\n");
 }
 
-export function formatGpusSummary(
+function selectGpuOffers(
 	gpus: readonly Qdiv0GpuOffer[],
 	options: GpusSummaryOptions = {},
-): string {
+): { shown: Qdiv0GpuOffer[]; total: number } {
 	const filtered = gpus.filter(
 		(gpu) =>
 			(options.tier === undefined || gpu.capacity_tier === options.tier) &&
@@ -142,9 +142,72 @@ export function formatGpusSummary(
 	);
 	const sorted = sortByPrice(filtered);
 	const limit = Math.min(MAX_LIMIT, Math.max(MIN_LIMIT, options.limit ?? DEFAULT_LIMIT));
-	const shown = sorted.slice(0, limit);
+	return { shown: sorted.slice(0, limit), total: sorted.length };
+}
+
+export interface StructuredGpuOffer {
+	id?: string;
+	name?: string;
+	gpuCount?: number;
+	vramGb?: number;
+	hourlyEur?: number;
+	tier?: string;
+}
+
+function gpusStructured(
+	gpus: readonly Qdiv0GpuOffer[],
+	options: GpusSummaryOptions = {},
+): { offers: StructuredGpuOffer[] } {
+	const { shown } = selectGpuOffers(gpus, options);
+	return {
+		offers: shown.map((gpu) => {
+			const offer: StructuredGpuOffer = {};
+			if (gpu.public_gpu_id !== undefined) offer.id = gpu.public_gpu_id;
+			if (gpu.display_name !== undefined) offer.name = gpu.display_name;
+			if (gpu.gpu_count !== undefined) offer.gpuCount = gpu.gpu_count;
+			if (gpu.vram_gb !== undefined) offer.vramGb = gpu.vram_gb;
+			if (gpu.price_per_hour_eur !== undefined) offer.hourlyEur = gpu.price_per_hour_eur;
+			if (gpu.capacity_tier !== undefined) offer.tier = gpu.capacity_tier;
+			return offer;
+		}),
+	};
+}
+
+export interface StructuredDeployment {
+	name?: string;
+	servingName?: string;
+	state?: string;
+	gpuId?: string;
+	gpuCount?: number;
+	pricePerHourEur?: number;
+	failureReason?: string;
+}
+
+function deploymentsStructured(
+	instances: readonly Qdiv0Deployment[],
+): { deployments: StructuredDeployment[] } {
+	return {
+		deployments: instances.map((instance) => {
+			const item: StructuredDeployment = {};
+			if (instance.name !== undefined) item.name = instance.name;
+			if (instance.serving_name !== undefined) item.servingName = instance.serving_name;
+			if (instance.state !== undefined) item.state = instance.state;
+			if (instance.public_gpu_id !== undefined) item.gpuId = instance.public_gpu_id;
+			if (instance.gpu_count !== undefined) item.gpuCount = instance.gpu_count;
+			if (instance.public_price_per_hour_eur !== undefined) item.pricePerHourEur = instance.public_price_per_hour_eur;
+			if (instance.failure_reason !== undefined) item.failureReason = instance.failure_reason;
+			return item;
+		}),
+	};
+}
+
+export function formatGpusSummary(
+	gpus: readonly Qdiv0GpuOffer[],
+	options: GpusSummaryOptions = {},
+): string {
+	const { shown, total } = selectGpuOffers(gpus, options);
 	const lines = [
-		`qdiv0 GPUs: showing ${shown.length} of ${sorted.length} (cheapest first)${catalogAgeSuffix(options.age)}`,
+		`qdiv0 GPUs: showing ${shown.length} of ${total} (cheapest first)${catalogAgeSuffix(options.age)}`,
 	];
 	for (const gpu of shown) {
 		let line = `${text(gpu.display_name)} x${displayNumber(gpu.gpu_count)} · ${displayNumber(gpu.vram_gb)} GB · ${formatPrice(gpu.price_per_hour_eur)} €/h · ${text(gpu.provider_codename)} · ${text(gpu.capacity_tier)} · ${text(gpu.market_type)}`;
@@ -252,6 +315,8 @@ export async function fetchQdiv0Gpus(
 export interface Qdiv0ListResult {
 	text: string;
 	level: "info" | "warning" | "error";
+	/** Data that matches a tool's outputSchema, when the caller wants structured content. */
+	structured?: Record<string, unknown>;
 }
 
 export interface Qdiv0ListOptions {
@@ -269,14 +334,18 @@ export interface RegisterDeploymentsCommandsOptions extends Qdiv0ListOptions {}
 async function listResult(
 	ctx: Qdiv0KeyContext,
 	noun: "deployments" | "GPUs",
-	load: (apiKey: string) => Promise<string>,
+	load: (apiKey: string) => Promise<string | { text: string; structured?: Record<string, unknown> }>,
 	readStoredCredential: StoredCredentialReader,
 ): Promise<Qdiv0ListResult> {
 	const apiKey = await resolveQdiv0UserKey(ctx, readStoredCredential);
 	if (!apiKey) return { text: MISSING_KEY_MESSAGE, level: "warning" };
 
 	try {
-		return { text: await load(apiKey), level: "info" };
+		const loaded = await load(apiKey);
+		if (typeof loaded === "string") return { text: loaded, level: "info" };
+		const result: Qdiv0ListResult = { text: loaded.text, level: "info" };
+		if (loaded.structured !== undefined) result.structured = loaded.structured;
+		return result;
 	} catch (error) {
 		if (error instanceof Qdiv0HttpError && (error.status === 401 || error.status === 403)) {
 			return { text: personalKeyMessage(noun, error.status), level: "error" };
@@ -294,10 +363,13 @@ export async function qdiv0DeploymentsResult(
 	return listResult(
 		ctx,
 		"deployments",
-		async (apiKey) =>
-			formatDeploymentsSummary(
-				await fetchQdiv0Deployments({ apiKey, fetch: options.fetchImpl, accountId }),
-			),
+		async (apiKey) => {
+			const instances = await fetchQdiv0Deployments({ apiKey, fetch: options.fetchImpl, accountId });
+			return {
+				text: formatDeploymentsSummary(instances),
+				structured: deploymentsStructured(instances),
+			};
+		},
 		options.readStoredCredential ?? readQdiv0StoredCredential,
 	);
 }
@@ -328,12 +400,16 @@ export async function qdiv0GpusResult(
 				refresh: parsed.refresh,
 				download: () => fetchQdiv0Gpus({ apiKey, fetch: options.fetchImpl, accountId }),
 			});
-			return formatGpusSummary(catalog.gpus, {
+			const summaryOptions: GpusSummaryOptions = {
 				tier: parsed.tier,
 				minVram: parsed.minVram,
 				limit: parsed.limit,
 				age: catalog.age,
-			});
+			};
+			return {
+				text: formatGpusSummary(catalog.gpus, summaryOptions),
+				structured: gpusStructured(catalog.gpus, summaryOptions),
+			};
 		},
 		options.readStoredCredential ?? readQdiv0StoredCredential,
 	);

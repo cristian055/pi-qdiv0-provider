@@ -55,6 +55,12 @@ Every `/qdiv0:*` command works exactly as before. Tool exposure only changes whi
 - **`tool_search` excluded.** When `tool_search` is excluded (for example with `-xt tool_search`), it is not registered, so the direct fallback applies.
 - **`--tools` and `defaultTools`.** Naming a deferred tool in `defaultTools` activates it directly, like any other extension tool. A plain `--tools` allowlist declares only direct and model-only tools; deferred tools are reached through `tool_search`, which the plugin activates at session start, or through `codemode` when it is active. This follows Pi's documented contract for tools that are not direct.
 
+## Structured output for codemode scripts
+
+Since 0.35.0 eight data tools declare a Pi `outputSchema` and return matching `structuredContent`, so codemode scripts filter the data directly instead of parsing text: `qdiv0_web_search`, `qdiv0_gpus`, `qdiv0_models`, `qdiv0_balance`, `qdiv0_deployments`, `qdiv0_serving`, `qdiv0_spend` and `qdiv0_stats`. The model still receives the exact same `content` text. The structured value never carries a credential or a field the text hides (for example serving endpoints keep only the fields the text line shows, and balance keeps only the numeric balance, account id and active resets). When the text is capped (web search at 12,000 characters), the structured value is derived from the final capped text: `truncated` is true and `results` lists only the entries the text still shows. `qdiv0_web_search`'s schema is kept minimal (five optional properties plus the required `route`).
+
+Pi extends the description of a declared tool that has an output schema while codemode is active. With `codemode.mode` `on`, `qdiv0_web_search` gains 110 bytes (about 28 tokens) for the line `Codemode: tools.qdiv0_web_search(args) resolves to { route, providers?, results?, answer?, truncated? }.`; its `api()` declaration adds the 152-byte type. The other seven tools are deferred, so their schemas add nothing to the default prompt.
+
 ## Measured tool surface
 
 The measurement is deterministic and lives in `test/tool-exposure.test.ts`. For each tool it serializes `{ name, description, parameters }` as JSON, sums the UTF-8 bytes, adds the JSON bytes of `promptSnippet` and `promptGuidelines`, and estimates tokens as bytes divided by 4.

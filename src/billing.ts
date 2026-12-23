@@ -11,11 +11,13 @@ import {
 import { QDIV0_USER_API_KEY_ENV } from "./provider.ts";
 import {
 	REDEEM_HINT,
+	activeResets,
 	addResetsToJson,
 	fetchSubscriptions,
 	hasActiveResets,
 	qdiv0UseResetResult,
 	resetsLines,
+	totalRemaining,
 	type ResetsOptions,
 	type SubscriptionsSummary,
 } from "./resets.ts";
@@ -47,6 +49,7 @@ interface BillingToolDefinition {
 	description: string;
 	promptSnippet?: string;
 	promptGuidelines?: string[];
+	outputSchema?: Record<string, unknown>;
 	parameters: {
 		type: "object";
 		properties: Record<string, { type: string; description: string; enum?: readonly string[] }>;
@@ -59,7 +62,12 @@ interface BillingToolDefinition {
 		signal: AbortSignal | undefined,
 		onUpdate: unknown,
 		ctx: Qdiv0KeyContext & ConfirmContext,
-	): Promise<{ content: Array<{ type: "text"; text: string }>; details: undefined }>;
+	): Promise<{
+		content: Array<{ type: "text"; text: string }>;
+		details: undefined;
+		isError?: boolean;
+		structuredContent?: Record<string, unknown>;
+	}>;
 }
 
 interface ParsedFlags {
@@ -168,21 +176,27 @@ export async function qdiv0BalanceResult(
 		});
 		const summary = await subscriptionsFor(apiKey, options);
 		const nowMs = (options.now ?? Date.now)();
+		const record = asRecord(payload);
+		const active = summary ? activeResets(summary, nowMs) : [];
+		const structured = {
+			balance: typeof record.balance === "number" ? record.balance : null,
+			accountId: typeof record.account_id === "string" ? record.account_id : null,
+			resets: active.map((reset) => ({ remaining: reset.remaining, expiresAt: reset.expiresAt })),
+			resetsTotal: totalRemaining(active),
+		};
 		if (parseFlags(args).json) {
-			const record = asRecord(payload);
 			const merged =
 				summary && Object.keys(record).length > 0
 					? addResetsToJson(record, summary, nowMs)
 					: payload;
-			return { text: jsonText(merged), level: "info" };
+			return { text: jsonText(merged), level: "info", structured };
 		}
-		const record = asRecord(payload);
 		const lines = [`qdiv0 balance: ${display(record.balance)} (account ${display(record.account_id)})`];
 		if (summary) {
 			lines.push(...resetsLines(summary, nowMs));
 			if (hasActiveResets(summary, nowMs)) lines.push(REDEEM_HINT);
 		}
-		return { text: lines.join("\n"), level: "info" };
+		return { text: lines.join("\n"), level: "info", structured };
 	} catch (error) {
 		return failure("balance", error);
 	}
@@ -361,14 +375,38 @@ const PRICING_PARAMETERS = {
 	additionalProperties: false,
 } as const;
 
-function textResult(text: string, isError = false) {
-	const result: { content: { type: "text"; text: string }[]; details: undefined; isError?: boolean } = {
+function textResult(text: string, isError = false, structuredContent?: Record<string, unknown>) {
+	const result: {
+		content: { type: "text"; text: string }[];
+		details: undefined;
+		isError?: boolean;
+		structuredContent?: Record<string, unknown>;
+	} = {
 		content: [{ type: "text" as const, text }],
 		details: undefined,
 	};
 	if (isError) result.isError = true;
+	if (structuredContent !== undefined) result.structuredContent = structuredContent;
 	return result;
 }
+
+const BALANCE_OUTPUT_SCHEMA = {
+	type: "object",
+	required: ["balance", "accountId", "resets", "resetsTotal"],
+	properties: {
+		balance: { type: ["number", "null"] },
+		accountId: { type: ["string", "null"] },
+		resets: {
+			type: "array",
+			items: {
+				type: "object",
+				required: ["remaining", "expiresAt"],
+				properties: { remaining: { type: "number" }, expiresAt: { type: "string" } },
+			},
+		},
+		resetsTotal: { type: "number" },
+	},
+};
 
 export function registerBillingTools(
 	pi: { registerTool(tool: BillingToolDefinition): void },
@@ -379,10 +417,11 @@ export function registerBillingTools(
 		label: "qdiv0 Balance",
 		description:
 			"Read the qdiv0 account balance and banked resets (read-only). Needs a personal uk_ key; the tool returns the setup message when none is configured.",
+		outputSchema: BALANCE_OUTPUT_SCHEMA,
 		parameters: BALANCE_PARAMETERS,
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const result = await qdiv0BalanceResult(params.json === true ? JSON_FLAG : "", ctx, options);
-			return textResult(result.text, result.level !== "info");
+			return textResult(result.text, result.level !== "info", result.structured);
 		},
 	});
 

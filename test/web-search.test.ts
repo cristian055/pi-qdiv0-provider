@@ -360,6 +360,12 @@ describe("qdiv0_web_search tool registration", () => {
 		assert.deepEqual(res, {
 			content: [{ type: "text", text: `Route: model (${DEFAULT_WEB_SEARCH_MODEL})\nResult summary (https://example.com)` }],
 			details: undefined,
+			structuredContent: {
+				route: "model",
+				providers: [DEFAULT_WEB_SEARCH_MODEL],
+				answer: "Result summary (https://example.com)",
+				truncated: false,
+			},
 		});
 	});
 });
@@ -1409,6 +1415,12 @@ describe("qdiv0_web_search inference reliability (S3)", () => {
 		assert.deepEqual(res, {
 			content: [{ type: "text", text: `Route: model (${DEFAULT_WEB_SEARCH_MODEL})\nStill works.` }],
 			details: undefined,
+			structuredContent: {
+				route: "model",
+				providers: [DEFAULT_WEB_SEARCH_MODEL],
+				answer: "Still works.",
+				truncated: false,
+			},
 		});
 	});
 

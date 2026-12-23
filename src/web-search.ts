@@ -81,6 +81,8 @@ export interface Qdiv0WebSearchResultText {
 	level: "info" | "warning" | "error";
 	/** True when a warning-level result is a failure (invalid arguments, missing key, declined confirmation). */
 	toolError?: boolean;
+	/** Data matching the tool outputSchema, derived from the final (capped) text. */
+	structured?: Record<string, unknown>;
 }
 
 export interface Qdiv0WebSearchOptions {
@@ -688,6 +690,35 @@ function routeHeader(
  * Prefixes a result body with the one-line route diagnostic and keeps the whole returned text,
  * header included, inside the 12,000-character cap.
  */
+interface StructuredSearchResult {
+	title: string;
+	url?: string;
+	snippet?: string;
+}
+
+/** Extracts the results still present in the final capped raw text. */
+function structuredRawResults(body: string): StructuredSearchResult[] {
+	const parsed = parseRawOutput(body);
+	if (!parsed) return [];
+	const results: StructuredSearchResult[] = [];
+	for (const entry of parsed.entries) {
+		const firstLine = entry.head[0] ?? "";
+		const numbered = RAW_RESULT_START.exec(firstLine);
+		const numberedText = numbered?.[2] ?? firstLine.trim();
+		const tagged = RAW_PROVIDER_TAG.exec(numberedText);
+		const title = (tagged?.[2] ?? numberedText).trim();
+		if (title.length === 0) continue;
+		const item: StructuredSearchResult = { title };
+		const urlLine = entry.head.find((line) => RAW_URL_LINE.test(line));
+		const urlMatch = urlLine ? /^\s*URL:\s*(\S+)/i.exec(urlLine) : null;
+		if (urlMatch?.[1]) item.url = urlMatch[1];
+		const snippet = (entry.snippetLines ?? []).join("\n").trim();
+		if (snippet.length > 0) item.snippet = snippet;
+		results.push(item);
+	}
+	return results;
+}
+
 function routeResult(
 	route: "raw" | "model",
 	providers: readonly string[],
@@ -699,7 +730,14 @@ function routeResult(
 	const body = result.rawOutput
 		? shapeRawOutput(result.text, bodyBudget)
 		: capWebSearchText(result.text, bodyBudget);
-	return { text: `${header}\n${body}`, level: result.level };
+	const structured: Record<string, unknown> = {
+		route,
+		providers: [...providers],
+		truncated: body.includes("[Truncated:"),
+	};
+	if (route === "raw") structured.results = structuredRawResults(body);
+	else structured.answer = body;
+	return { text: `${header}\n${body}`, level: result.level, structured };
 }
 
 /** Accounts for a finished request: one that timed out used the whole rest of the budget. */
@@ -939,11 +977,39 @@ async function runInferenceSearch(
 	return cancelledOutcome();
 }
 
-function textResult(text: string, isError = false): Qdiv0ToolResult {
+function textResult(
+	text: string,
+	isError = false,
+	structuredContent?: Record<string, unknown>,
+): Qdiv0ToolResult {
 	const result: Qdiv0ToolResult = { content: [{ type: "text", text }], details: undefined };
 	if (isError) result.isError = true;
+	if (structuredContent !== undefined) result.structuredContent = structuredContent;
 	return result;
 }
+
+const WEB_SEARCH_OUTPUT_SCHEMA = {
+	type: "object",
+	required: ["route"],
+	properties: {
+		route: { type: "string" },
+		providers: { type: "array", items: { type: "string" } },
+		results: {
+			type: "array",
+			items: {
+				type: "object",
+				required: ["title"],
+				properties: {
+					title: { type: "string" },
+					url: { type: "string" },
+					snippet: { type: "string" },
+				},
+			},
+		},
+		answer: { type: "string" },
+		truncated: { type: "boolean" },
+	},
+};
 
 /**
  * Executes a QDivZero web search using the raw personal-key lane with transparent inference fallback.
@@ -1097,6 +1163,7 @@ export interface Qdiv0WebSearchToolDefinition {
 	promptSnippet?: string;
 	promptGuidelines?: string[];
 	executionMode?: "parallel" | "sequential";
+	outputSchema?: Record<string, unknown>;
 	parameters: {
 		type: "object";
 		properties: Record<string, Qdiv0WebSearchToolProperty>;
@@ -1128,6 +1195,7 @@ export function registerWebSearchTools(
 		label: "qdiv0 web search",
 		description: WEB_SEARCH_DESCRIPTION,
 		executionMode: "sequential",
+		outputSchema: WEB_SEARCH_OUTPUT_SCHEMA,
 		promptSnippet: WEB_SEARCH_PROMPT_SNIPPET,
 		promptGuidelines: WEB_SEARCH_PROMPT_GUIDELINES,
 		parameters: {
@@ -1170,7 +1238,11 @@ export function registerWebSearchTools(
 				appendUsage,
 				signal,
 			});
-			return textResult(result.text, result.level === "error" || result.toolError === true);
+			return textResult(
+				result.text,
+				result.level === "error" || result.toolError === true,
+				result.structured,
+			);
 		},
 	});
 }

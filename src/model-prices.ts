@@ -84,6 +84,7 @@ export interface ChatPricesArgs {
 export interface PriceResultText {
 	text: string;
 	level: "info" | "warning" | "error";
+	structured?: Record<string, unknown>;
 }
 
 type JsonObject = Record<string, unknown>;
@@ -584,6 +585,28 @@ export async function qdiv0ChatPricesResult(
 				? publicMatched
 				: publicMatched.slice(0, args.limit);
 
+	const structuredRows = (rows: readonly PriceRow[]) =>
+		rows.map((row) => ({
+			id: row.id,
+			name: row.name,
+			lane: row.lane,
+			input: row.input,
+			cachedInput: row.cachedInput,
+			output: row.output,
+			hidden: row.hiddenInModelPicker,
+		}));
+	const structured: Record<string, unknown> = {
+		source: data.source,
+		unit: CHAT_PRICE_UNIT,
+		models: structuredRows(shown),
+	};
+	if (data.publicSection && publicShown) {
+		structured.public = {
+			source: data.publicSection.source,
+			unit: PUBLIC_PRICE_UNIT,
+			models: structuredRows(publicShown),
+		};
+	}
 	if (args.json) {
 		const payload: JsonObject = {
 			unit: CHAT_PRICE_UNIT,
@@ -602,7 +625,7 @@ export async function qdiv0ChatPricesResult(
 				models: publicShown,
 			};
 		}
-		return { text: priceJson(payload), level: "info" };
+		return { text: priceJson(payload), level: "info", structured };
 	}
 
 	const lines = [chatHeader(matched.length, shown.length, query, data)];
@@ -611,5 +634,5 @@ export async function qdiv0ChatPricesResult(
 		lines.push(publicHeader(publicMatched.length, publicShown.length, query, data.publicSection));
 		for (const row of publicShown) lines.push(formatPublicRow(row));
 	}
-	return { text: lines.join("\n"), level: "info" };
+	return { text: lines.join("\n"), level: "info", structured };
 }

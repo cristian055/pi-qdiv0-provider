@@ -67,6 +67,8 @@ export interface Qdiv0ToolResult {
 	details: undefined;
 	/** True when the call did not do what was asked, so codemode scripts reject. */
 	isError?: boolean;
+	/** Data that matches `outputSchema`; codemode scripts receive it instead of the text. */
+	structuredContent?: Record<string, unknown>;
 }
 
 export interface Qdiv0ToolDefinition {
@@ -82,6 +84,8 @@ export interface Qdiv0ToolDefinition {
 	defaultActive?: boolean;
 	/** Pi codemode namespace grouping for a deferred tool (docs/extensions.md, "Tool Exposure"). */
 	namespace?: { name: string; aliases?: string[]; description?: string; instructions?: string };
+	/** JSON Schema of `structuredContent`; codemode scripts receive that value. */
+	outputSchema?: Record<string, unknown>;
 	parameters: ToolParameters;
 	execute(
 		toolCallId: string,
@@ -108,11 +112,59 @@ function gpusArgs(params: GpusToolParams): string {
 	return args.join(" ");
 }
 
-function textResult(text: string, isError = false): Qdiv0ToolResult {
+function textResult(
+	text: string,
+	isError = false,
+	structuredContent?: Record<string, unknown>,
+): Qdiv0ToolResult {
 	const result: Qdiv0ToolResult = { content: [{ type: "text", text }], details: undefined };
 	if (isError) result.isError = true;
+	if (structuredContent !== undefined) result.structuredContent = structuredContent;
 	return result;
 }
+
+const DEPLOYMENTS_OUTPUT_SCHEMA = {
+	type: "object",
+	required: ["deployments"],
+	properties: {
+		deployments: {
+			type: "array",
+			items: {
+				type: "object",
+				properties: {
+					name: { type: "string" },
+					servingName: { type: "string" },
+					state: { type: "string" },
+					gpuId: { type: "string" },
+					gpuCount: { type: "number" },
+					pricePerHourEur: { type: "number" },
+					failureReason: { type: "string" },
+				},
+			},
+		},
+	},
+};
+
+const GPUS_OUTPUT_SCHEMA = {
+	type: "object",
+	required: ["offers"],
+	properties: {
+		offers: {
+			type: "array",
+			items: {
+				type: "object",
+				properties: {
+					id: { type: "string" },
+					name: { type: "string" },
+					gpuCount: { type: "number" },
+					vramGb: { type: "number" },
+					hourlyEur: { type: "number" },
+					tier: { type: "string" },
+				},
+			},
+		},
+	},
+};
 
 /**
  * The read-only agent tools, registered from `src/index.ts` only when `pi.registerTool` is a
@@ -126,10 +178,11 @@ export function registerDeploymentsTools(
 		name: "qdiv0_deployments",
 		label: "qdiv0 Deployments",
 		description: DEPLOYMENTS_DESCRIPTION,
+		outputSchema: DEPLOYMENTS_OUTPUT_SCHEMA,
 		parameters: DEPLOYMENTS_PARAMETERS,
 		async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
 			const result = await qdiv0DeploymentsResult(ctx, options);
-			return textResult(result.text, result.level !== "info");
+			return textResult(result.text, result.level !== "info", result.structured);
 		},
 	});
 
@@ -137,10 +190,11 @@ export function registerDeploymentsTools(
 		name: "qdiv0_gpus",
 		label: "qdiv0 GPUs",
 		description: GPUS_DESCRIPTION,
+		outputSchema: GPUS_OUTPUT_SCHEMA,
 		parameters: GPUS_PARAMETERS,
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const result = await qdiv0GpusResult(gpusArgs(params), ctx, options);
-			return textResult(result.text, result.level !== "info");
+			return textResult(result.text, result.level !== "info", result.structured);
 		},
 	});
 }

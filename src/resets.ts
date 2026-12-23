@@ -175,7 +175,7 @@ export async function fetchSubscriptions(input: RequestCommon): Promise<Subscrip
 	return summary;
 }
 
-function activeResets(summary: SubscriptionsSummary, nowMs: number): BankedReset[] {
+export function activeResets(summary: SubscriptionsSummary, nowMs: number): BankedReset[] {
 	return summary.resets.filter((reset) => isActiveReset(reset, nowMs));
 }
 
@@ -185,7 +185,7 @@ function expiredResets(summary: SubscriptionsSummary, nowMs: number): BankedRese
 	);
 }
 
-function totalRemaining(resets: BankedReset[]): number {
+export function totalRemaining(resets: BankedReset[]): number {
 	return resets.reduce((sum, reset) => sum + reset.remaining, 0);
 }
 

@@ -675,14 +675,17 @@ export function formatSpendReport(tracker: SpendTracker): string {
 export interface PointResult {
 	text: string;
 	level: "info" | "warning" | "error";
+	structured?: Record<string, unknown>;
 }
 
 export function qdiv0SpendResult(args: string, tracker: SpendTracker = getActiveSpendTracker()): PointResult {
 	const json = args.split(/\s+/).includes("--json");
+	const summary = tracker.summary();
+	const structured = { budget: summary.budget, session: summary.session, turns: summary.turns };
 	if (json) {
-		return { text: JSON.stringify(tracker.summary(), null, 2), level: "info" };
+		return { text: JSON.stringify(summary, null, 2), level: "info", structured };
 	}
-	return { text: formatSpendReport(tracker), level: "info" };
+	return { text: formatSpendReport(tracker), level: "info", structured };
 }
 
 export function qdiv0BudgetResult(args: string, tracker: SpendTracker = getActiveSpendTracker()): PointResult {
@@ -837,6 +840,7 @@ export interface Qdiv0SpendToolDefinition {
 	name: string;
 	label: string;
 	description: string;
+	outputSchema?: Record<string, unknown>;
 	parameters: {
 		type: "object";
 		properties: Record<string, { type: string; description: string }>;
@@ -849,8 +853,60 @@ export interface Qdiv0SpendToolDefinition {
 		signal: AbortSignal | undefined,
 		onUpdate: unknown,
 		ctx: unknown,
-	): Promise<{ content: Array<{ type: "text"; text: string }>; details: undefined }>;
+	): Promise<{
+		content: Array<{ type: "text"; text: string }>;
+		details: undefined;
+		isError?: boolean;
+		structuredContent?: Record<string, unknown>;
+	}>;
 }
+
+const SPEND_OUTPUT_SCHEMA = {
+	type: "object",
+	required: ["session", "turns"],
+	properties: {
+		session: {
+			type: "object",
+			required: ["requests", "turns", "tokens", "aiCredits", "eur"],
+			properties: {
+				requests: { type: "number" },
+				turns: { type: "number" },
+				tokens: {
+					type: "object",
+					required: ["input", "cachedInput", "output", "reasoning"],
+					properties: {
+						input: { type: "number" },
+						cachedInput: { type: "number" },
+						output: { type: "number" },
+						reasoning: { type: "number" },
+					},
+				},
+				aiCredits: {
+					type: "object",
+					properties: { known: { type: "number" }, unpriced: { type: "number" } },
+				},
+				eur: {
+					type: "object",
+					properties: { known: { type: "number" }, unpriced: { type: "number" } },
+				},
+			},
+		},
+		turns: {
+			type: "array",
+			items: {
+				type: "object",
+				required: ["turn", "requests", "tokens", "aiCredits"],
+				properties: {
+					turn: { type: "number" },
+					requests: { type: "number" },
+					tokens: { type: "object" },
+					aiCredits: { type: "object" },
+					eur: { type: "object" },
+				},
+			},
+		},
+	},
+};
 
 export function registerSpendTools(
 	pi: { registerTool(tool: Qdiv0ToolDefinition | Qdiv0SpendToolDefinition): void },
@@ -862,6 +918,7 @@ export function registerSpendTools(
 		label: "qdiv0 Spend",
 		description:
 			"Show the local qdiv0 spend view for the current turn/task and session total, with input/cached/output tokens, auxiliary calls, media/deployments and unknown costs. No key or network call needed.",
+		outputSchema: SPEND_OUTPUT_SCHEMA,
 		parameters: {
 			type: "object",
 			properties: {
@@ -871,7 +928,11 @@ export function registerSpendTools(
 		},
 		async execute(_toolCallId, params) {
 			const result = qdiv0SpendResult(params.json === true ? "--json" : "", tracker());
-			return { content: [{ type: "text" as const, text: result.text }], details: undefined };
+			return {
+				content: [{ type: "text" as const, text: result.text }],
+				details: undefined,
+				structuredContent: result.structured,
+			};
 		},
 	} as Qdiv0SpendToolDefinition);
 	pi.registerTool({

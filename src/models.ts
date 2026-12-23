@@ -33,6 +33,7 @@ const PUBLIC_FLAG = "--public";
 export interface Qdiv0ModelsResultText {
 	text: string;
 	level: "info" | "warning" | "error";
+	structured?: Record<string, unknown>;
 }
 
 export interface Qdiv0ModelsOptions {
@@ -293,8 +294,12 @@ export async function qdiv0ModelsResult(
 	return runModelsRequest("models", async () => {
 		const models = modelsList(await requestModelsPayload(ctx, MODELS_PATH, "models", options));
 		const shown = models.slice(0, catalogLimit);
+		const structured = {
+			source: "catalog",
+			models: shown.map((model) => ({ id: modelLabel(model), name: modelLabel(model) })),
+		};
 		if (parsed.json) {
-			return { text: jsonOutput({ total: models.length, models: shown }), level: "info" };
+			return { text: jsonOutput({ total: models.length, models: shown }), level: "info", structured };
 		}
 		const lines = [`qdiv0 models: showing ${shown.length} of ${models.length}`];
 		for (const model of shown) {
@@ -302,7 +307,7 @@ export async function qdiv0ModelsResult(
 				`${modelLabel(model)} · ${modelKind(model)} · ${displayNumber(model.downloads)} dl · gguf=${displayGguf(model.has_gguf)}`,
 			);
 		}
-		return { text: lines.join("\n"), level: "info" };
+		return { text: lines.join("\n"), level: "info", structured };
 	});
 }
 
@@ -320,6 +325,23 @@ export async function qdiv0ServingResult(
 			endpoint,
 			classification: classifyServingEndpoint(endpoint),
 		}));
+		const structured = {
+			endpoints: classified.map(({ endpoint, classification }) => {
+				const item: Record<string, unknown> = { kind: classification.kind };
+				if (typeof endpoint.name === "string") item.name = endpoint.name;
+				if (typeof endpoint.state === "string") item.state = endpoint.state;
+				if (typeof endpoint.enabled === "boolean") item.enabled = endpoint.enabled;
+				if (typeof endpoint.public_input_per_million_eur === "number") {
+					item.publicInputPerMillionEur = endpoint.public_input_per_million_eur;
+				}
+				if (typeof endpoint.public_output_per_million_eur === "number") {
+					item.publicOutputPerMillionEur = endpoint.public_output_per_million_eur;
+				}
+				if (classification.mediaKind !== undefined) item.mediaKind = classification.mediaKind;
+				if (classification.billingLane !== undefined) item.billingLane = classification.billingLane;
+				return item;
+			}),
+		};
 		if (parsed.json) {
 			const enriched = classified.map(({ endpoint, classification }) => {
 				const entry: JsonObject = { ...endpoint, kind: classification.kind };
@@ -329,7 +351,11 @@ export async function qdiv0ServingResult(
 				if (classification.tool) entry.tool = classification.tool;
 				return entry;
 			});
-			return { text: jsonOutput({ total: endpoints.length, endpoints: enriched }), level: "info" };
+			return {
+				text: jsonOutput({ total: endpoints.length, endpoints: enriched }),
+				level: "info",
+				structured,
+			};
 		}
 		const lines = [`qdiv0 serving endpoints: ${endpoints.length}`];
 		for (const { endpoint, classification } of classified) {
@@ -350,7 +376,7 @@ export async function qdiv0ServingResult(
 			}
 			lines.push(parts.join(" · "));
 		}
-		return { text: lines.join("\n"), level: "info" };
+		return { text: lines.join("\n"), level: "info", structured };
 	});
 }
 
@@ -410,6 +436,7 @@ interface Qdiv0ModelsToolDefinition {
 	name: string;
 	label: string;
 	description: string;
+	outputSchema?: Record<string, unknown>;
 	parameters: {
 		type: "object";
 		properties: Record<string, { type: string; description: string }>;
@@ -421,17 +448,78 @@ interface Qdiv0ModelsToolDefinition {
 		signal: AbortSignal | undefined,
 		onUpdate: unknown,
 		ctx: Qdiv0KeyContext,
-	): Promise<{ content: { type: "text"; text: string }[]; details: undefined }>;
+	): Promise<{
+		content: { type: "text"; text: string }[];
+		details: undefined;
+		isError?: boolean;
+		structuredContent?: Record<string, unknown>;
+	}>;
 }
 
-function textResult(value: string, isError = false) {
-	const result: { content: { type: "text"; text: string }[]; details: undefined; isError?: boolean } = {
+function textResult(value: string, isError = false, structuredContent?: Record<string, unknown>) {
+	const result: {
+		content: { type: "text"; text: string }[];
+		details: undefined;
+		isError?: boolean;
+		structuredContent?: Record<string, unknown>;
+	} = {
 		content: [{ type: "text" as const, text: value }],
 		details: undefined,
 	};
 	if (isError) result.isError = true;
+	if (structuredContent !== undefined) result.structuredContent = structuredContent;
 	return result;
 }
+
+const MODELS_OUTPUT_SCHEMA = {
+	type: "object",
+	required: ["models"],
+	properties: {
+		source: { type: "string" },
+		unit: { type: "string" },
+		models: {
+			type: "array",
+			items: {
+				type: "object",
+				required: ["id", "name"],
+				properties: {
+					id: { type: "string" },
+					name: { type: "string" },
+					lane: { type: "string" },
+					input: { type: ["number", "null"] },
+					cachedInput: { type: ["number", "null"] },
+					output: { type: ["number", "null"] },
+					hidden: { type: "boolean" },
+				},
+			},
+		},
+		public: { type: "object" },
+	},
+};
+
+const SERVING_OUTPUT_SCHEMA = {
+	type: "object",
+	required: ["endpoints"],
+	properties: {
+		endpoints: {
+			type: "array",
+			items: {
+				type: "object",
+				required: ["kind"],
+				properties: {
+					name: { type: "string" },
+					state: { type: "string" },
+					enabled: { type: "boolean" },
+					publicInputPerMillionEur: { type: "number" },
+					publicOutputPerMillionEur: { type: "number" },
+					kind: { type: "string" },
+					mediaKind: { type: "string" },
+					billingLane: { type: "string" },
+				},
+			},
+		},
+	},
+};
 
 export function registerModelsTools(
 	pi: { registerTool(tool: Qdiv0ModelsToolDefinition): void },
@@ -465,9 +553,10 @@ export function registerModelsTools(
 			},
 			additionalProperties: false,
 		},
+		outputSchema: MODELS_OUTPUT_SCHEMA,
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const result = await qdiv0ModelsResult(modelsArgs(params as Qdiv0ModelsToolParams), ctx, options);
-			return textResult(result.text, result.level !== "info");
+			return textResult(result.text, result.level !== "info", result.structured);
 		},
 	});
 
@@ -483,9 +572,10 @@ export function registerModelsTools(
 			},
 			additionalProperties: false,
 		},
+		outputSchema: SERVING_OUTPUT_SCHEMA,
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const result = await qdiv0ServingResult(servingArgs(params as Qdiv0ServingToolParams), ctx, options);
-			return textResult(result.text, result.level !== "info");
+			return textResult(result.text, result.level !== "info", result.structured);
 		},
 	});
 }
