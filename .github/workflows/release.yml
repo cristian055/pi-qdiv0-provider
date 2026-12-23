@@ -18,6 +18,16 @@ jobs:
       contents: write
       id-token: write
     steps:
+      - name: Refuse to run from any ref other than main
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [[ "$REF" != "refs/heads/main" ]]; then
+            echo "::error::The Release workflow must run from refs/heads/main"
+            echo "::error::Got ref $REF"
+            exit 1
+          fi
+
       - name: Check out the repository
         uses: actions/checkout@v7
         with:
@@ -38,95 +48,13 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run tests
-        run: npm test
-
-      - name: Typecheck
-        run: npm run typecheck
-
-      - name: Read and validate version
-        id: version
+      - name: Configure Git author
         run: |
-          VERSION="$(node -p 'require("./package.json").version')"
-          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Version \"$VERSION\" is not major.minor.patch"
-            exit 1
-          fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "Version from package.json: $VERSION"
+          BOT_EMAIL="41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+          git config user.email "$BOT_EMAIL"
 
-      - name: Extract CHANGELOG section
-        id: notes
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
-          node scripts/changelog-section.ts "$VERSION" > "$NOTES_FILE"
-          if [[ ! -s "$NOTES_FILE" ]]; then
-            echo "::error::CHANGELOG.md has no section for $VERSION"
-            exit 1
-          fi
-          echo "notes_file=$NOTES_FILE" >> "$GITHUB_OUTPUT"
-          echo "Extracted CHANGELOG notes for $VERSION to $NOTES_FILE"
-
-      - name: Publish to npm
-        id: publish
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          BASE_URL="https://registry.npmjs.org/pi-qdiv0-provider"
-          REGISTRY_URL="$BASE_URL/$VERSION"
-          STATUS="$(curl -s -o /dev/null -w '%{http_code}' "$REGISTRY_URL")"
-          echo "Registry answered HTTP $STATUS for $VERSION"
-          if [[ "$STATUS" == "200" ]]; then
-            echo "publish_state=already published" >> "$GITHUB_OUTPUT"
-            echo "Version $VERSION is on npm; skipping publish."
-            exit 0
-          fi
-          if [[ "$STATUS" != "404" ]]; then
-            echo "::error::Unexpected registry HTTP $STATUS for $VERSION"
-            exit 1
-          fi
-          npm publish
-          echo "publish_state=published now" >> "$GITHUB_OUTPUT"
-          echo "Published pi-qdiv0-provider@$VERSION to npm."
-
-      - name: Create GitHub release
-        id: release
+      - name: Assign the version, publish and release
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.version }}
-          NOTES_FILE: ${{ steps.notes.outputs.notes_file }}
-        run: |
-          TAG="v$VERSION"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "release_state=already exists" >> "$GITHUB_OUTPUT"
-            echo "GitHub release $TAG already exists; leaving it alone."
-          else
-            gh release create "$TAG" \
-              --target "$GITHUB_SHA" \
-              --title "$TAG" \
-              --notes-file "$NOTES_FILE"
-            echo "release_state=created" >> "$GITHUB_OUTPUT"
-            echo "Created GitHub release $TAG on $GITHUB_SHA."
-          fi
-          RELEASE_URL="$(gh release view "$TAG" --json url --jq .url)"
-          echo "url=$RELEASE_URL" >> "$GITHUB_OUTPUT"
-
-      - name: Write step summary
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-          PUBLISH_STATE: ${{ steps.publish.outputs.publish_state }}
-          RELEASE_STATE: ${{ steps.release.outputs.release_state }}
-          RELEASE_URL: ${{ steps.release.outputs.url }}
-        run: |
-          {
-            echo "## Release v$VERSION"
-            echo ""
-            echo "- Version: \`$VERSION\`"
-            echo "- npm: $PUBLISH_STATE"
-            echo "- GitHub release: $RELEASE_STATE"
-            if [[ -n "$RELEASE_URL" ]]; then
-              echo "- Release URL: $RELEASE_URL"
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
+        run: node scripts/release.ts
