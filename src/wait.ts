@@ -298,7 +298,11 @@ export function registerWaitTools(
 			if (params.for !== undefined) parts.push("--for", String(params.for));
 			if (params.timeoutSeconds !== undefined) parts.push("--timeout-seconds", String(params.timeoutSeconds));
 			const result = await qdiv0WaitResult(parts.join(" "), ctx, { ...options, signal });
-			return { content: [{ type: "text", text: result.text }], details: undefined };
+			return {
+				content: [{ type: "text", text: result.text }],
+				details: undefined,
+				...(result.level !== "info" ? { isError: true } : {}),
+			};
 		},
 	});
 }

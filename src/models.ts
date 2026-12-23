@@ -33,6 +33,7 @@ const PUBLIC_FLAG = "--public";
 export interface Qdiv0ModelsResultText {
 	text: string;
 	level: "info" | "warning" | "error";
+	structured?: Record<string, unknown>;
 }
 
 export interface Qdiv0ModelsOptions {
@@ -293,8 +294,14 @@ export async function qdiv0ModelsResult(
 	return runModelsRequest("models", async () => {
 		const models = modelsList(await requestModelsPayload(ctx, MODELS_PATH, "models", options));
 		const shown = models.slice(0, catalogLimit);
+		const structured = {
+			source: "catalog",
+			total: models.length,
+			truncated: shown.length < models.length,
+			models: shown,
+		};
 		if (parsed.json) {
-			return { text: jsonOutput({ total: models.length, models: shown }), level: "info" };
+			return { text: jsonOutput({ total: models.length, models: shown }), level: "info", structured };
 		}
 		const lines = [`qdiv0 models: showing ${shown.length} of ${models.length}`];
 		for (const model of shown) {
@@ -302,7 +309,7 @@ export async function qdiv0ModelsResult(
 				`${modelLabel(model)} · ${modelKind(model)} · ${displayNumber(model.downloads)} dl · gguf=${displayGguf(model.has_gguf)}`,
 			);
 		}
-		return { text: lines.join("\n"), level: "info" };
+		return { text: lines.join("\n"), level: "info", structured };
 	});
 }
 
@@ -320,16 +327,23 @@ export async function qdiv0ServingResult(
 			endpoint,
 			classification: classifyServingEndpoint(endpoint),
 		}));
+		// The enriched endpoint objects are the --json view; structuredContent carries the same
+		// fields so every field a script could read from json: true stays reachable.
+		const enriched = classified.map(({ endpoint, classification }) => {
+			const entry: JsonObject = { ...endpoint, kind: classification.kind };
+			if (classification.mediaKind) entry.media_kind = classification.mediaKind;
+			if (classification.billingLane) entry.billing_lane = classification.billingLane;
+			if (classification.command) entry.command = classification.command;
+			if (classification.tool) entry.tool = classification.tool;
+			return entry;
+		});
+		const structured: Record<string, unknown> = { total: endpoints.length, endpoints: enriched };
 		if (parsed.json) {
-			const enriched = classified.map(({ endpoint, classification }) => {
-				const entry: JsonObject = { ...endpoint, kind: classification.kind };
-				if (classification.mediaKind) entry.media_kind = classification.mediaKind;
-				if (classification.billingLane) entry.billing_lane = classification.billingLane;
-				if (classification.command) entry.command = classification.command;
-				if (classification.tool) entry.tool = classification.tool;
-				return entry;
-			});
-			return { text: jsonOutput({ total: endpoints.length, endpoints: enriched }), level: "info" };
+			return {
+				text: jsonOutput({ total: endpoints.length, endpoints: enriched }),
+				level: "info",
+				structured,
+			};
 		}
 		const lines = [`qdiv0 serving endpoints: ${endpoints.length}`];
 		for (const { endpoint, classification } of classified) {
@@ -350,7 +364,7 @@ export async function qdiv0ServingResult(
 			}
 			lines.push(parts.join(" · "));
 		}
-		return { text: lines.join("\n"), level: "info" };
+		return { text: lines.join("\n"), level: "info", structured };
 	});
 }
 
@@ -410,6 +424,7 @@ interface Qdiv0ModelsToolDefinition {
 	name: string;
 	label: string;
 	description: string;
+	outputSchema?: Record<string, unknown>;
 	parameters: {
 		type: "object";
 		properties: Record<string, { type: string; description: string }>;
@@ -421,12 +436,126 @@ interface Qdiv0ModelsToolDefinition {
 		signal: AbortSignal | undefined,
 		onUpdate: unknown,
 		ctx: Qdiv0KeyContext,
-	): Promise<{ content: { type: "text"; text: string }[]; details: undefined }>;
+	): Promise<{
+		content: { type: "text"; text: string }[];
+		details: undefined;
+		isError?: boolean;
+		structuredContent?: Record<string, unknown>;
+	}>;
 }
 
-function textResult(value: string) {
-	return { content: [{ type: "text" as const, text: value }], details: undefined };
+function textResult(value: string, isError = false, structuredContent?: Record<string, unknown>) {
+	const result: {
+		content: { type: "text"; text: string }[];
+		details: undefined;
+		isError?: boolean;
+		structuredContent?: Record<string, unknown>;
+	} = {
+		content: [{ type: "text" as const, text: value }],
+		details: undefined,
+	};
+	if (isError) result.isError = true;
+	if (structuredContent !== undefined) result.structuredContent = structuredContent;
+	return result;
 }
+
+const MODEL_ROW_SCHEMA = {
+	type: "object",
+	properties: {
+		id: { type: "string" },
+		name: { type: "string" },
+		lane: { type: "string" },
+		unit: { type: "string" },
+		input: { type: ["number", "null"] },
+		cachedInput: { type: ["number", "null"] },
+		output: { type: ["number", "null"] },
+		hiddenInModelPicker: { type: "boolean" },
+		repo_id: { type: "string" },
+		pipeline_tag: { type: "string" },
+		downloads: { type: "number" },
+		has_gguf: { type: "boolean" },
+		object: { type: "string" },
+		created: { type: "number" },
+		owned_by: { type: "string" },
+		context_length: { type: "number" },
+		capabilities: { type: "array", items: { type: "string" } },
+	},
+};
+
+const MODEL_SECTION_SCHEMA = {
+	type: "object",
+	required: ["source", "total", "truncated", "models"],
+	properties: {
+		source: { type: "string" },
+		unit: { type: "string" },
+		fetchedAt: { type: ["string", "null"] },
+		total: { type: "number" },
+		truncated: { type: "boolean" },
+		models: { type: "array", items: MODEL_ROW_SCHEMA },
+	},
+};
+
+const MODELS_OUTPUT_SCHEMA = {
+	type: "object",
+	required: ["source", "total", "truncated", "models"],
+	properties: {
+		source: { type: "string" },
+		unit: { type: "string" },
+		fetchedAt: { type: ["string", "null"] },
+		query: { type: "string" },
+		total: { type: "number" },
+		truncated: { type: "boolean" },
+		models: { type: "array", items: MODEL_ROW_SCHEMA },
+		public: MODEL_SECTION_SCHEMA,
+	},
+};
+
+const SERVING_OUTPUT_SCHEMA = {
+	type: "object",
+	required: ["total", "endpoints"],
+	properties: {
+		total: { type: "number" },
+		endpoints: {
+			type: "array",
+			items: {
+				type: "object",
+				required: ["kind"],
+				properties: {
+					id: { type: "string" },
+					name: { type: "string" },
+					display_name: { type: "string" },
+					workload_kind: { type: "string" },
+					endpoint_type: { type: "string" },
+					state: { type: ["string", "null"] },
+					enabled: { type: "boolean" },
+					public_cached_input_per_million_eur: { type: ["number", "null"] },
+					public_region: { type: "string" },
+					public_input_per_million_eur: { type: ["number", "null"] },
+					public_output_per_million_eur: { type: ["number", "null"] },
+					providers: { type: "array" },
+					model_ids: { type: "array" },
+					supported_protocols: { type: "array" },
+					supports_thinking: { type: "boolean" },
+					supports_duplex: { type: "boolean" },
+					supports_realtime: { type: "boolean" },
+					supports_server_vad: { type: "boolean" },
+					targets: { type: "array" },
+					reasoning_efforts: { type: "array" },
+					public_image_price_tiers_eur: { type: "array" },
+					public_video_480p_per_second_eur: { type: ["number", "null"] },
+					public_video_768p_per_second_eur: { type: ["number", "null"] },
+					public_audio_per_hour_eur: { type: ["number", "null"] },
+					public_execution_per_second_usd: { type: ["number", "null"] },
+					kind: { type: "string" },
+					media_kind: { type: "string" },
+					billing_lane: { type: "string" },
+					command: { type: "string" },
+					tool: { type: "string" },
+				},
+			},
+		},
+	},
+};
 
 export function registerModelsTools(
 	pi: { registerTool(tool: Qdiv0ModelsToolDefinition): void },
@@ -460,9 +589,10 @@ export function registerModelsTools(
 			},
 			additionalProperties: false,
 		},
+		outputSchema: MODELS_OUTPUT_SCHEMA,
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const result = await qdiv0ModelsResult(modelsArgs(params as Qdiv0ModelsToolParams), ctx, options);
-			return textResult(result.text);
+			return textResult(result.text, result.level !== "info", result.structured);
 		},
 	});
 
@@ -478,9 +608,10 @@ export function registerModelsTools(
 			},
 			additionalProperties: false,
 		},
+		outputSchema: SERVING_OUTPUT_SCHEMA,
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const result = await qdiv0ServingResult(servingArgs(params as Qdiv0ServingToolParams), ctx, options);
-			return textResult(result.text);
+			return textResult(result.text, result.level !== "info", result.structured);
 		},
 	});
 }

@@ -14,6 +14,7 @@ import {
 	resolveQdiv0UserKey,
 	type Qdiv0KeyContext,
 } from "./http.ts";
+import { isLimitFailure, limitFailureMessage } from "./concurrency.ts";
 import { resolveMediaModelAlias } from "./model-alias.ts";
 import { readQdiv0StoredCredential, type StoredCredentialReader } from "./provider.ts";
 import type { Qdiv0ToolResult } from "./tools.ts";
@@ -67,6 +68,8 @@ export const VIDEO_USAGE =
 export interface Qdiv0VideoResultText {
 	text: string;
 	level: "info" | "warning" | "error";
+	/** True when a warning-level result still carries a usable successful result. */
+	advisory?: boolean;
 }
 
 export interface Qdiv0VideoStatLike {
@@ -408,7 +411,10 @@ function billingHint(model: string | undefined, message: string | undefined): st
 function withReferenceWarnings(result: Qdiv0VideoResultText, warnings: string[]): Qdiv0VideoResultText {
 	if (warnings.length === 0) return result;
 	const level = result.level === "error" ? "error" : "warning";
-	return { text: `${warnings.join("\n")}\n${result.text}`, level };
+	const advisory = result.level === "info";
+	const wrapped: Qdiv0VideoResultText = { text: `${warnings.join("\n")}\n${result.text}`, level };
+	if (advisory) wrapped.advisory = true;
+	return wrapped;
 }
 
 function submissionHint(message: string | undefined): string {
@@ -1151,6 +1157,15 @@ async function submitVideoJob(
 				return { ok: false, result: fail(personalKeyMessage(NOUN, response.status)) };
 			}
 			const message = await gatewayMessageOf(response);
+			if (isLimitFailure({ status: response.status, message })) {
+				const detail = message ? `: ${message}` : "";
+				return {
+					ok: false,
+					result: fail(
+						`Video job was not created. ${limitFailureMessage({ status: response.status, detail })}`,
+					),
+				};
+			}
 			const detail = message ? `: ${message}` : "";
 			const billing = billingHint(prepared.model, message);
 			return {
@@ -1930,7 +1945,12 @@ export function registerVideoTools(
 		parameters: VIDEO_PARAMETERS,
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const result = await runVideo(params as Qdiv0VideoParams, ctx, options, signal);
-			return { content: [{ type: "text" as const, text: result.text }], details: undefined };
+			const failed = result.level === "error" || (result.level === "warning" && result.advisory !== true);
+			return {
+				content: [{ type: "text" as const, text: result.text }],
+				details: undefined,
+				...(failed ? { isError: true } : {}),
+			};
 		},
 	});
 }

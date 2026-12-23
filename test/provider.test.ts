@@ -18,6 +18,7 @@ import {
 } from "../src/provider.ts";
 import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID } from "../src/catalog.ts";
 import { MODEL_FILTER_FILE } from "../src/model-filter.ts";
+import { getRecentDiagnostics } from "../src/failure-recovery.ts";
 
 const modelsFixture = {
 	data: [
@@ -1347,7 +1348,7 @@ describe("qdiv0 provider", () => {
 		}
 	});
 
-	it("rewrites concurrency and rate-limit stream errors into a plain Lite message and leaves other errors unchanged", async () => {
+	it("rewrites 429 stream errors honestly by cause and leaves other errors unchanged", async () => {
 		const completions = await import("@earendil-works/pi-ai/api/openai-completions");
 		const provider = await createQdiv0Provider({
 			resolveApi: async () => ({
@@ -1372,11 +1373,24 @@ describe("qdiv0 provider", () => {
 
 		const limited = await run(429, { error: { message: "Too many concurrent requests; limit is 2" } });
 		assert.equal(limited.stopReason, "error");
+		assert.match(limited.errorMessage ?? "", /429/);
 		assert.match(limited.errorMessage ?? "", /simultaneous requests/);
-		assert.match(limited.errorMessage ?? "", /Unlimited Lite: 2/);
+		assert.match(limited.errorMessage ?? "", /Basic[^.]*Pro[^.]*5/);
 		assert.match(limited.errorMessage ?? "", /subagent/);
 		assert.match(limited.errorMessage ?? "", /background task/);
 		assert.match(limited.errorMessage ?? "", /retry/i);
+		assert.doesNotMatch(limited.errorMessage ?? "", /Unlimited Lite: 2/);
+		assert.equal(getRecentDiagnostics().at(-1)?.category, "concurrency_limit");
+
+		const capacity = await run(429, { message: "GPU selection or capacity is unavailable." });
+		assert.equal(capacity.stopReason, "error");
+		assert.match(capacity.errorMessage ?? "", /429/);
+		assert.match(capacity.errorMessage ?? "", /no capacity/i);
+		assert.match(capacity.errorMessage ?? "", /GPU selection or capacity is unavailable\./);
+		assert.match(capacity.errorMessage ?? "", /not .*plan/i);
+		assert.match(capacity.errorMessage ?? "", /another model/i);
+		assert.doesNotMatch(capacity.errorMessage ?? "", /simultaneous requests/i);
+		assert.equal(getRecentDiagnostics().at(-1)?.category, "capacity_limit");
 
 		const concurrent = await run(409, { message: "Too many concurrent requests" });
 		assert.match(concurrent.errorMessage ?? "", /simultaneous requests/);

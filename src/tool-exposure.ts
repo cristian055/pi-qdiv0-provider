@@ -14,6 +14,17 @@ const DAILY_TOOLS = new Set(QDIV0_DAILY_TOOL_NAMES);
 /** Pi's built-in discovery tool. It reaches non-direct tools, so it declares `reachesTools`. */
 export const QDIV0_TOOL_SEARCH_NAME = "tool_search";
 
+/**
+ * Codemode namespace for the 31 deferred tools. Pi lists it as one line in the codemode prompt
+ * section, and scripts discover the names with api("qdiv0") without activating tool_search.
+ * The two daily direct tools get no namespace.
+ */
+export const QDIV0_NAMESPACE = {
+	name: "qdiv0",
+	description: "QDivZero account, deployments, GPU catalog, media, spend and stats tools.",
+	instructions: 'Call tools.qdiv0_<name>(args), or look a tool up with api("qdiv0") or api("qdiv0_<name>").',
+} as const;
+
 /** The part of Pi's `ToolInfo` this module reads. */
 export interface Qdiv0ToolInfo {
 	name: string;
@@ -36,7 +47,7 @@ export interface Qdiv0ToolSurface {
 	 * Makes the deferred tools reachable on this session: activates `tool_search`, or re-registers
 	 * the deferred tools directly when Pi's discovery tool is missing or cannot be activated.
 	 */
-	ensureDiscovery(): "active" | "direct-fallback" | "none";
+	ensureDiscovery(): "active" | "direct-fallback" | "codemode" | "none";
 	/** Names registered as deferred so far. */
 	deferredNames(): string[];
 }
@@ -63,6 +74,16 @@ function canDeferTools(pi: Qdiv0ExposureHost): boolean {
 export function createToolSurface(pi: Qdiv0ExposureHost): Qdiv0ToolSurface {
 	const canDefer = canDeferTools(pi);
 	const deferred = new Map<string, Qdiv0ToolDefinition>();
+	let fallbackApplied = false;
+
+	/** Codemode is active when Pi's built-in `codemode` tool is in the active set. */
+	const codemodeActive = (): boolean => {
+		try {
+			return (pi.getActiveTools?.() ?? []).includes("codemode");
+		} catch {
+			return false;
+		}
+	};
 
 	return {
 		register(tool) {
@@ -70,7 +91,11 @@ export function createToolSurface(pi: Qdiv0ExposureHost): Qdiv0ToolSurface {
 				pi.registerTool(tool);
 				return tool;
 			}
-			const definition: Qdiv0ToolDefinition = { ...tool, exposure: "deferred" };
+			const definition: Qdiv0ToolDefinition = {
+				...tool,
+				exposure: "deferred",
+				namespace: { ...QDIV0_NAMESPACE },
+			};
 			deferred.set(tool.name, definition);
 			pi.registerTool(definition);
 			return definition;
@@ -78,6 +103,10 @@ export function createToolSurface(pi: Qdiv0ExposureHost): Qdiv0ToolSurface {
 
 		ensureDiscovery() {
 			if (deferred.size === 0) return "none";
+			// With codemode active the namespace makes the deferred tools discoverable and callable
+			// from scripts, so tool_search stays off and no active-tool change is needed.
+			if (codemodeActive()) return "codemode";
+			if (fallbackApplied) return "direct-fallback";
 			let hasToolSearch = false;
 			let active: string[] = [];
 			try {
@@ -90,8 +119,8 @@ export function createToolSurface(pi: Qdiv0ExposureHost): Qdiv0ToolSurface {
 				active = pi.getActiveTools?.() ?? [];
 				if (hasToolSearch && !active.includes(QDIV0_TOOL_SEARCH_NAME)) {
 					pi.setActiveTools?.([...active, QDIV0_TOOL_SEARCH_NAME]);
+					active = pi.getActiveTools?.() ?? active;
 				}
-				active = pi.getActiveTools?.() ?? active;
 			} catch {
 				// A failing host call leaves discovery unusable; the direct fallback below still works.
 				hasToolSearch = false;
@@ -102,6 +131,7 @@ export function createToolSurface(pi: Qdiv0ExposureHost): Qdiv0ToolSurface {
 			for (const definition of deferred.values()) {
 				pi.registerTool({ ...definition, exposure: "direct", defaultActive: true });
 			}
+			fallbackApplied = true;
 			return "direct-fallback";
 		},
 

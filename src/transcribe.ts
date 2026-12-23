@@ -573,7 +573,11 @@ export function registerTranscribeTools(
 		parameters: TRANSCRIBE_PARAMETERS,
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const result = await runTranscribe(params as Qdiv0TranscribeParams, ctx, options, signal);
-			return { content: [{ type: "text" as const, text: result.text }], details: undefined };
+			return {
+				content: [{ type: "text" as const, text: result.text }],
+				details: undefined,
+				...(result.level !== "info" ? { isError: true } : {}),
+			};
 		},
 	});
 }

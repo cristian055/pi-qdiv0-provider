@@ -31,6 +31,7 @@ export interface ParsedStatsQuery {
 export interface StatsPointResult {
 	text: string;
 	level: "info" | "warning" | "error";
+	structured?: Record<string, unknown>;
 }
 export interface StatsCliOptions {
 	/** Fixture/override reader for tests; production reads Pi's local sessions directory. */
@@ -393,11 +394,13 @@ export async function qdiv0StatsResult(
 	if (options.modelsStore !== undefined) aggregateOptions.modelsStore = options.modelsStore;
 	if (options.livePrice) aggregateOptions.livePrice = options.livePrice;
 	const stats = aggregateUsage(read.records, aggregateOptions);
+	// structuredContent is the same payload as --json, so every field reachable there stays reachable.
+	const payload = { ...stats, filters: publicFilters(parsed.query), scan: read.counts };
+	const structured: Record<string, unknown> = payload;
 	if (parsed.query.json) {
-		const payload = { ...stats, filters: publicFilters(parsed.query), scan: read.counts };
-		return { text: JSON.stringify(payload, null, 2), level: "info" };
+		return { text: JSON.stringify(payload, null, 2), level: "info", structured };
 	}
-	return { text: formatStatsReport(stats, parsed.query, read.counts), level: "info" };
+	return { text: formatStatsReport(stats, parsed.query, read.counts), level: "info", structured };
 }
 
 export interface StatsCommandHost {
@@ -425,6 +428,7 @@ export interface Qdiv0StatsToolDefinition {
 	name: string;
 	label: string;
 	description: string;
+	outputSchema?: Record<string, unknown>;
 	parameters: {
 		type: "object";
 		properties: Record<string, { type: string; description: string }>;
@@ -437,8 +441,73 @@ export interface Qdiv0StatsToolDefinition {
 		signal: AbortSignal | undefined,
 		onUpdate: unknown,
 		ctx: unknown,
-	): Promise<{ content: Array<{ type: "text"; text: string }>; details: undefined }>;
+	): Promise<{
+		content: Array<{ type: "text"; text: string }>;
+		details: undefined;
+		isError?: boolean;
+		structuredContent?: Record<string, unknown>;
+	}>;
 }
+
+const AGGREGATE_STATS_PROPERTIES = {
+	requests: {
+		type: "object",
+		required: ["total", "successful", "failed"],
+		properties: {
+			total: { type: "number" },
+			successful: { type: "number" },
+			failed: { type: "number" },
+		},
+	},
+	tokens: {
+		type: "object",
+		properties: {
+			input: { type: "number" },
+			output: { type: "number" },
+			cacheRead: { type: "number" },
+			cacheWrite: { type: "number" },
+			reasoning: { type: "number" },
+			totalTokens: { type: "number" },
+		},
+	},
+	estimatedCredits: { type: "number" },
+	baselineCredits: { type: "number" },
+	savingsCredits: { type: "number" },
+	savingsPercent: { type: "number" },
+	cacheHitRate: { type: "number" },
+	pricedRequests: { type: "number" },
+	unpricedRequests: { type: "number" },
+	pricing: { type: "object" },
+	diagnostics: { type: "array", items: { type: "string" } },
+};
+
+const STATS_OUTPUT_SCHEMA = {
+	type: "object",
+	required: ["period", "range", "overall", "models", "billing", "filters", "scan"],
+	properties: {
+		period: { type: "string" },
+		range: { type: "object" },
+		previousRange: { type: "object" },
+		overall: {
+			type: "object",
+			required: ["requests", "tokens", "estimatedCredits", "cacheHitRate"],
+			properties: AGGREGATE_STATS_PROPERTIES,
+		},
+		models: {
+			type: "array",
+			items: {
+				type: "object",
+				required: ["model", "requests", "tokens", "estimatedCredits"],
+				properties: { model: { type: "string" }, ...AGGREGATE_STATS_PROPERTIES },
+			},
+		},
+		previous: { type: "object" },
+		comparison: { type: "object" },
+		billing: { type: "object" },
+		filters: { type: "object" },
+		scan: { type: "object" },
+	},
+};
 
 export function registerStatsTools(
 	pi: { registerTool(tool: Qdiv0StatsToolDefinition): void },
@@ -460,12 +529,24 @@ export function registerStatsTools(
 			},
 			additionalProperties: false,
 		},
+		outputSchema: STATS_OUTPUT_SCHEMA,
 		async execute(_toolCallId, params) {
 			const result = await qdiv0StatsResult(
 				{ query: typeof params.query === "string" ? params.query : "", json: params.json === true },
 				options,
 			);
-			return { content: [{ type: "text" as const, text: result.text }], details: undefined };
+			const output: {
+				content: Array<{ type: "text"; text: string }>;
+				details: undefined;
+				isError?: boolean;
+				structuredContent?: Record<string, unknown>;
+			} = {
+				content: [{ type: "text" as const, text: result.text }],
+				details: undefined,
+			};
+			if (result.level !== "info") output.isError = true;
+			if (result.structured !== undefined) output.structuredContent = result.structured;
+			return output;
 		},
 	});
 }

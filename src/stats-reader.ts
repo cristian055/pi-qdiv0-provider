@@ -35,6 +35,8 @@ export interface LocalUsageRecord {
 	successful: boolean;
 	stopReason?: string;
 	agent?: string;
+	/** AI credits Pi computed when the request was made (`usage.cost.total`). */
+	cost?: number;
 }
 export interface LocalUsageCounts {
 	filesScanned: number;
@@ -178,6 +180,7 @@ interface Candidate {
 	kind: string;
 	model: string;
 	tokens: UsageTokens;
+	cost?: number;
 	successful: boolean;
 	stopReason?: string;
 	agent?: string;
@@ -237,10 +240,16 @@ function parseAssistant(raw: Record<string, unknown>, line: number): ParsedEntry
 			kind: "chat",
 			model,
 			tokens,
+			...recordedCost(message.usage),
 			successful: stopReason !== "error" && stopReason !== "aborted" && stopReason !== "pending",
 			...(stopReason ? { stopReason } : {}),
 		},
 	};
+}
+
+function recordedCost(usage: unknown): { cost?: number } {
+	const total = nonNegative(asObject(asObject(usage)?.cost)?.total);
+	return total === undefined ? {} : { cost: total };
 }
 
 function parseUsage(raw: Record<string, unknown>, line: number): ParsedEntry {
@@ -268,6 +277,7 @@ function parseUsage(raw: Record<string, unknown>, line: number): ParsedEntry {
 			kind,
 			model,
 			tokens,
+			...recordedCost(raw.usage),
 			successful: true,
 			...(agent ? { agent } : {}),
 		},
@@ -468,6 +478,7 @@ export async function readLocalUsage(options: ReadLocalUsageOptions = {}): Promi
 			kind: candidate.kind,
 			model: candidate.model,
 			tokens: candidate.tokens,
+			...(candidate.cost === undefined ? {} : { cost: candidate.cost }),
 			successful: candidate.successful,
 			...(candidate.stopReason ? { stopReason: candidate.stopReason } : {}),
 			...(candidate.agent ? { agent: candidate.agent } : {}),

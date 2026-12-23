@@ -188,8 +188,13 @@ interface Qdiv0ServingToolDefinition {
 	): Promise<{ content: { type: "text"; text: string }[]; details: undefined }>;
 }
 
-function textResult(value: string) {
-	return { content: [{ type: "text" as const, text: value }], details: undefined };
+function textResult(value: string, isError = false) {
+	const result: { content: { type: "text"; text: string }[]; details: undefined; isError?: boolean } = {
+		content: [{ type: "text" as const, text: value }],
+		details: undefined,
+	};
+	if (isError) result.isError = true;
+	return result;
 }
 
 function optionalString(value: unknown): string | undefined {
@@ -223,7 +228,7 @@ export function registerServingTools(
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const name = optionalString(params.name);
 			const instanceId = optionalString(params.instance_id);
-			if (!name || !instanceId) return textResult("name and instance_id are required.");
+			if (!name || !instanceId) return textResult("name and instance_id are required.", true);
 			const result = await createServing(
 				{
 					name,
@@ -237,7 +242,7 @@ export function registerServingTools(
 				params.confirmed === true,
 				signal,
 			);
-			return textResult(result.text);
+			return textResult(result.text, result.level !== "info");
 		},
 	});
 }

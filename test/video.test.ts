@@ -406,6 +406,7 @@ describe("qdiv0_video submission and happy path", () => {
 		assert.match(text, /alpha channel|transparent PNG/i);
 		assert.match(text, /flat|opaque/i);
 		assert.match(text, /vj_alpha/);
+		assert.notEqual(out.isError, true, "an advisory reference warning with a submitted job is not an error");
 	});
 
 	it("does not warn for an opaque PNG reference", async () => {
@@ -682,6 +683,25 @@ describe("qdiv0_video honest reporting", () => {
 		const text = out.content[0]?.text ?? "";
 		assert.ok(text.includes(gatewayMessage), text);
 		assert.match(text, /Hint:.*task/);
+	});
+
+	it("reports a 429 capacity exhaustion without suggesting request field checks", async () => {
+		const { fetchImpl } = makeFetch(() => jsonResponse({ message: "video generation capacity exhausted" }, 429));
+		const tool = makeVideoTool({ fetchImpl, readStoredCredential: noStoredCredential });
+		const out = await tool.execute(
+			"err_429_capacity",
+			{ model: "h3-release-video", prompt: "a cat" },
+			undefined,
+			undefined,
+			toolCtx as never,
+		);
+		const text = out.content[0]?.text ?? "";
+		assert.match(text, /HTTP 429/);
+		assert.match(text, /no capacity/i);
+		assert.match(text, /video generation capacity exhausted/);
+		assert.match(text, /not .*plan/i);
+		assert.doesNotMatch(text, /Hint:/);
+		assert.doesNotMatch(text, /Check the fields/i);
 	});
 
 	it("explains the personal key requirement on 401 without leaking the key", async () => {

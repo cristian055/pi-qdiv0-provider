@@ -200,7 +200,11 @@ describe("qdiv0 models", () => {
 			readStoredCredential: noStoredCredential,
 		});
 
-		assert.deepEqual(result, { text: "qdiv0 models: showing 0 of 0", level: "info" });
+		assert.deepEqual(result, {
+			text: "qdiv0 models: showing 0 of 0",
+			level: "info",
+			structured: { source: "catalog", total: 0, truncated: false, models: [] },
+		});
 	});
 
 	it("explains that a personal key is needed on 401", async () => {
@@ -450,7 +454,11 @@ describe("qdiv0 serving endpoints", () => {
 			readStoredCredential: noStoredCredential,
 		});
 
-		assert.deepEqual(result, { text: "qdiv0 serving endpoints: 0", level: "info" });
+		assert.deepEqual(result, {
+			text: "qdiv0 serving endpoints: 0",
+			level: "info",
+			structured: { total: 0, endpoints: [] },
+		});
 	});
 
 	it("explains that a personal key is needed on 403", async () => {

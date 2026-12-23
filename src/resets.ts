@@ -145,7 +145,9 @@ export function parseSubscriptions(payload: unknown): SubscriptionsSummary | und
 	const current = asRecord(record.current);
 	const credit = asRecord(current.model_credit);
 	if (Object.keys(credit).length === 0) return undefined;
-	const resets = parseResets(credit.banked_resets);
+	// The provider omits banked_resets when the account has none; only a present but
+	// malformed value is unknown.
+	const resets = Object.hasOwn(credit, "banked_resets") ? parseResets(credit.banked_resets) : [];
 	if (resets === undefined) return undefined;
 	const summary: SubscriptionsSummary = { resets };
 	const allowance = numeric(credit.allowance);
@@ -175,7 +177,7 @@ export async function fetchSubscriptions(input: RequestCommon): Promise<Subscrip
 	return summary;
 }
 
-function activeResets(summary: SubscriptionsSummary, nowMs: number): BankedReset[] {
+export function activeResets(summary: SubscriptionsSummary, nowMs: number): BankedReset[] {
 	return summary.resets.filter((reset) => isActiveReset(reset, nowMs));
 }
 
@@ -185,7 +187,7 @@ function expiredResets(summary: SubscriptionsSummary, nowMs: number): BankedRese
 	);
 }
 
-function totalRemaining(resets: BankedReset[]): number {
+export function totalRemaining(resets: BankedReset[]): number {
 	return resets.reduce((sum, reset) => sum + reset.remaining, 0);
 }
 

@@ -30,6 +30,7 @@ import {
 	NOT_NOW_OPTION,
 	RESTORED_RESUME_MESSAGE,
 	USE_RESET_OPTION,
+	WAITING_STATUS_TEXT,
 	createResetOfferState,
 	errorMessageWithResetHint,
 	registerResetOffer,
@@ -52,6 +53,7 @@ interface ServerState {
 	postStatus: number;
 	posts: number;
 	gets: number;
+	omitBankedResets: boolean;
 }
 
 /** A mocked gateway: a successful redeem uses one reset and restores the full allowance. */
@@ -63,6 +65,7 @@ function server(initial: Partial<ServerState> = {}) {
 		postStatus: 204,
 		posts: 0,
 		gets: 0,
+		omitBankedResets: false,
 		...initial,
 	};
 	const fetchImpl = (async (input: unknown, init?: RequestInit) => {
@@ -70,19 +73,18 @@ function server(initial: Partial<ServerState> = {}) {
 		const method = init?.method ?? "GET";
 		if (url === subscriptionsUrl && method === "GET") {
 			state.gets += 1;
-			return json({
-				current: {
-					model_credit: {
-						allowance: state.allowance,
-						unit: "ai_credits",
-						available: state.available,
-						reserved: 0,
-						period_end: "2026-12-31T00:00:00Z",
-						banked_resets:
-							state.resets > 0 ? [{ remaining: state.resets, expires_at: "2027-01-10T00:00:00Z" }] : [],
-					},
-				},
-			});
+			const modelCredit: Record<string, unknown> = {
+				allowance: state.allowance,
+				unit: "ai_credits",
+				available: state.available,
+				reserved: 0,
+				period_end: "2026-12-31T00:00:00Z",
+			};
+			if (!state.omitBankedResets) {
+				modelCredit.banked_resets =
+					state.resets > 0 ? [{ remaining: state.resets, expires_at: "2027-01-10T00:00:00Z" }] : [];
+			}
+			return json({ current: { model_credit: modelCredit } });
 		}
 		if (url === redeemUrl && method === "POST") {
 			state.posts += 1;
@@ -323,6 +325,65 @@ describe("automatic reset at the 402 settle point", () => {
 		assert.equal(sent.length, 1);
 		assert.equal(sent[0]?.options?.triggerTurn, true);
 	});
+
+	for (const omitBankedResets of [true, false]) {
+		for (const auto of [true, false]) {
+			for (const hasUI of [true, false]) {
+				for (const trigger of ["a new period", "another session's signal"] as const) {
+					const label = `${omitBankedResets ? "a missing field" : "an empty list"}, automatic ${auto ? "on" : "off"}, ${hasUI ? "with" : "without"} UI`;
+					it(`with zero resets (${label}) waits for credits and resumes after ${trigger}`, async () => {
+						const gateway = server({ resets: 0, available: 0, omitBankedResets });
+						const { host, failed, sent } = offerHost();
+						const polls = trigger === "a new period";
+						registerResetOffer(
+							host,
+							options(gateway.fetchImpl, () => NOW, memoryAutoResetStore(auto ? enabled() : {}), {
+								waitBalancePollMs: polls ? 5 : 60_000,
+								waitMaxBalancePollMs: polls ? 10 : 60_000,
+							}),
+						);
+						const ui = uiCtx({ hasUI });
+						const statuses: Array<string | undefined> = [];
+						ui.ctx.ui.setStatus = (_key, text) => void statuses.push(text);
+						const keepAlive = setInterval(() => {}, 1_000);
+						const until = async (done: () => boolean) => {
+							const started = Date.now();
+							while (!done() && Date.now() - started < 3_000) {
+								await new Promise((resolve) => setTimeout(resolve, 5));
+							}
+							assert.ok(done(), "timed out");
+						};
+						try {
+							await failed(ui.ctx);
+							assert.deepEqual(statuses, [WAITING_STATUS_TEXT]);
+							assert.equal(activeResetWaiters(), 1);
+							if (polls) {
+								const gets = gateway.state.gets;
+								await until(() => gateway.state.gets >= gets + 3);
+							}
+							assert.equal(sent.length, 0, "still waiting without credits");
+							gateway.state.available = gateway.state.allowance;
+							if (!polls) fileResetCoordination(() => dir).signalRedeem(NOW);
+							await until(() => sent.length > 0);
+						} finally {
+							clearInterval(keepAlive);
+						}
+						assert.equal(sent.length, 1);
+						assert.equal(sent[0]?.message.content, RESTORED_RESUME_MESSAGE);
+						assert.equal(sent[0]?.options?.triggerTurn, true);
+						assert.equal(statuses.at(-1), undefined, "the waiting status is cleared");
+						assert.equal(gateway.state.posts, 0, "no redeem without resets");
+						assert.equal(ui.selects.length, 0, "no modal");
+						const paused = ui.notifies.filter((n) => /Automatic reset paused/.test(n.text));
+						assert.equal(paused.length, auto ? 1 : 0, "said once per failure, not on every check");
+						if (auto) {
+							assert.match(paused[0]!.text, /no reset used · 0 left\. No banked resets are available\./);
+						}
+					});
+				}
+			}
+		}
+	}
 
 	it("keeps today's modal, now with the third option, when automatic resets are off", async () => {
 		const gateway = server();

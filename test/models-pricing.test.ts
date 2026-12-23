@@ -386,6 +386,19 @@ describe("qdiv0 chat model prices", () => {
 		assert.deepEqual(result, {
 			text: "qdiv0 models: showing 1 of 1\norg/model-0 · text-generation · 7 dl · gguf=yes",
 			level: "info",
+			structured: {
+				source: "catalog",
+				total: 1,
+				truncated: false,
+				models: [
+					{
+						repo_id: "org/model-0",
+						pipeline_tag: "text-generation",
+						downloads: 7,
+						has_gguf: true,
+					},
+				],
+			},
 		});
 		assert.equal(calls.length, 1);
 		assert.equal(calls[0]?.url, modelsUrl);

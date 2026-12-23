@@ -141,7 +141,12 @@ interface RegisteredTool {
 		signal: AbortSignal | undefined,
 		onUpdate: unknown,
 		ctx: Qdiv0KeyContext,
-	): Promise<{ content: Array<{ type: "text"; text: string }>; details: undefined }>;
+	): Promise<{
+		content: Array<{ type: "text"; text: string }>;
+		details: undefined;
+		isError?: boolean;
+		structuredContent?: Record<string, unknown>;
+	}>;
 }
 
 function fakeProvider(): Qdiv0Provider {
@@ -360,6 +365,13 @@ describe("qdiv0_web_search tool registration", () => {
 		assert.deepEqual(res, {
 			content: [{ type: "text", text: `Route: model (${DEFAULT_WEB_SEARCH_MODEL})\nResult summary (https://example.com)` }],
 			details: undefined,
+			structuredContent: {
+				route: "model",
+				providers: [DEFAULT_WEB_SEARCH_MODEL],
+				answer: "Result summary (https://example.com)",
+				truncated: false,
+				notes: [],
+			},
 		});
 	});
 });
@@ -583,8 +595,9 @@ describe("qdiv0WebSearchResult errors, abort & secret safety", () => {
 			assert.equal(result.level, "error");
 			assert.match(result.text, /429/);
 			assert.match(result.text, /120s/);
-			assert.match(result.text, /simultaneous requests/);
-			assert.match(result.text, /Unlimited Lite: 2/);
+			assert.match(result.text, /too many requests/);
+			assert.doesNotMatch(result.text, /simultaneous requests/);
+			assert.doesNotMatch(result.text, /Unlimited Lite: 2/);
 			assert.equal(calls.length, 1, "Retry-After above 30 s must not retry");
 		}
 
@@ -1135,8 +1148,9 @@ describe("qdiv0_web_search inference reliability (S3)", () => {
 			);
 			assert.equal(result.level, "error");
 			assert.equal(calls.length, 2, "one retry and then stop");
-			assert.match(result.text, /simultaneous requests/);
+			assert.match(result.text, /too many requests/);
 			assert.match(result.text, /HTTP 503/);
+			assert.doesNotMatch(result.text, /simultaneous requests/);
 		}
 		{
 			const { fetchImpl, calls } = makeFetch(() =>
@@ -1149,8 +1163,9 @@ describe("qdiv0_web_search inference reliability (S3)", () => {
 			);
 			assert.equal(result.level, "error");
 			assert.equal(calls.length, 1, "a 429 with a long Retry-After is not retried");
-			assert.match(result.text, /simultaneous requests/);
+			assert.match(result.text, /rate limit exceeded/);
 			assert.match(result.text, /HTTP 429/);
+			assert.doesNotMatch(result.text, /simultaneous requests/);
 		}
 	});
 
@@ -1302,6 +1317,24 @@ describe("qdiv0_web_search inference reliability (S3)", () => {
 			toolResult.content[0]!.text,
 			`Route: model (${DEFAULT_WEB_SEARCH_MODEL})\nWarning: No search results found`,
 		);
+		assert.notEqual(toolResult.isError, true, "a valid empty answer is not a tool error");
+	});
+
+	it("marks invalid arguments as a tool error and leaves a suspect raw answer as a warning", async () => {
+		const { fetchImpl } = makeFetch(() => jsonResponse({ output_text: "unused" }));
+		const tool = registerForTest(searchOptions(fetchImpl));
+		const invalid = await tool.execute("call-invalid", {}, undefined, undefined, makeCtx(fakeAccountKey));
+		assert.equal(invalid.isError, true);
+		assert.match(invalid.content[0]!.text, /Invalid value for query/);
+
+		const noResults = await tool.execute(
+			"call-empty-query",
+			{ query: "   " },
+			undefined,
+			undefined,
+			makeCtx(fakeAccountKey),
+		);
+		assert.equal(noResults.isError, true);
 	});
 
 	it("reports usage through pi.appendUsage matching the document tool and works with free and paid models", async () => {
@@ -1388,6 +1421,13 @@ describe("qdiv0_web_search inference reliability (S3)", () => {
 		assert.deepEqual(res, {
 			content: [{ type: "text", text: `Route: model (${DEFAULT_WEB_SEARCH_MODEL})\nStill works.` }],
 			details: undefined,
+			structuredContent: {
+				route: "model",
+				providers: [DEFAULT_WEB_SEARCH_MODEL],
+				answer: "Still works.",
+				truncated: false,
+				notes: [],
+			},
 		});
 	});
 
@@ -1587,6 +1627,50 @@ describe("qdiv0_web_search weak-provider guard (hardening S1)", () => {
 		assert.ok(typeof (calls[2]!.body as { input?: unknown }).input === "string");
 	});
 
+	it("derives structured truncated from the shaping step, not from the text sentinel", async () => {
+		const sentinelRaw = "Search results (cursor 0):\n1. [example] Example result [Truncated: page text]\n   URL: https://example.com/sentinel\n   Snippet keeps [Truncated: literal]";
+		const { fetchImpl } = makeFetch(() =>
+			jsonResponse({ next_state_handle: "cursor-1", output: sentinelRaw, session_id: "s1" }),
+		);
+		const tool = registerForTest(searchOptions(fetchImpl));
+		const rawOut = await tool.execute(
+			"call-sentinel-raw",
+			{ query: "Example result sentinel" },
+			undefined,
+			undefined,
+			makeCtx(fakePersonalKey),
+		);
+		assert.match(rawOut.content[0]!.text, /\[Truncated: literal\]/);
+		const rawStructured = rawOut.structuredContent as { truncated: boolean; results: Array<{ url?: string }> };
+		assert.equal(rawStructured.truncated, false, "a literal marker in page text is not truncation");
+		assert.equal(rawStructured.results.length, 1);
+
+		const modelSentinel = makeFetch(() => jsonResponse({ output_text: "Answer mentions [Truncated: literal]." }));
+		const modelTool = registerForTest(searchOptions(modelSentinel.fetchImpl));
+		const modelOut = await modelTool.execute(
+			"call-sentinel-model",
+			{ query: "answer sentinel" },
+			undefined,
+			undefined,
+			makeCtx(fakeAccountKey),
+		);
+		assert.match(modelOut.content[0]!.text, /\[Truncated: literal\]/);
+		assert.equal((modelOut.structuredContent as { truncated: boolean }).truncated, false);
+
+		const longAnswer = "a".repeat(15_000);
+		const longFetch = makeFetch(() => jsonResponse({ output_text: longAnswer }));
+		const longTool = registerForTest(searchOptions(longFetch.fetchImpl));
+		const longOut = await longTool.execute(
+			"call-long-model",
+			{ query: "a a" },
+			undefined,
+			undefined,
+			makeCtx(fakeAccountKey),
+		);
+		assert.match(longOut.content[0]!.text, /\[Truncated: showing/);
+		assert.equal((longOut.structuredContent as { truncated: boolean }).truncated, true);
+	});
+
 	it("returns the suspect raw output with an explicit warning when the model lane fails too", async () => {
 		const { fetchImpl, calls } = makeFetch((call) => {
 			if (call.url === rawSearchUrl) return jsonResponse({ output: weakCuba });
@@ -1619,6 +1703,7 @@ describe("qdiv0_web_search weak-provider guard (hardening S1)", () => {
 			makeCtx(fakePersonalKey),
 		);
 		assert.equal(toolResult.content[0]!.text, expected);
+		assert.notEqual(toolResult.isError, true, "a warning with a usable raw result is not a tool error");
 	});
 
 	it("keeps the first suspect text and reports both lanes when the weak-provider retry fails outright", async () => {

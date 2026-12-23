@@ -165,6 +165,11 @@ export default async function qdiv0ProviderExtension(
 			pi.on("session_start", () => {
 				toolSurface.ensureDiscovery();
 			});
+			// Re-check on every prompt: codemode can be turned on or off mid-session, and the check
+			// is idempotent (no setActiveTools call when the state is already right).
+			pi.on("before_agent_start", () => {
+				toolSurface.ensureDiscovery();
+			});
 		}
 		registerSpendTools(toolPi, { tracker: spendTracker });
 		registerStatsTools(toolPi);

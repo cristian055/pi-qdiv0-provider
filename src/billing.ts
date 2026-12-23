@@ -11,14 +11,17 @@ import {
 import { QDIV0_USER_API_KEY_ENV } from "./provider.ts";
 import {
 	REDEEM_HINT,
+	activeResets,
 	addResetsToJson,
 	fetchSubscriptions,
 	hasActiveResets,
 	qdiv0UseResetResult,
 	resetsLines,
+	totalRemaining,
 	type ResetsOptions,
 	type SubscriptionsSummary,
 } from "./resets.ts";
+import { creditsConsumed } from "./insufficient-credits.ts";
 
 const BALANCE_PATH = "/billing/balance";
 const PUBLIC_PRICING_PATH = "/public/pricing";
@@ -47,6 +50,7 @@ interface BillingToolDefinition {
 	description: string;
 	promptSnippet?: string;
 	promptGuidelines?: string[];
+	outputSchema?: Record<string, unknown>;
 	parameters: {
 		type: "object";
 		properties: Record<string, { type: string; description: string; enum?: readonly string[] }>;
@@ -59,7 +63,12 @@ interface BillingToolDefinition {
 		signal: AbortSignal | undefined,
 		onUpdate: unknown,
 		ctx: Qdiv0KeyContext & ConfirmContext,
-	): Promise<{ content: Array<{ type: "text"; text: string }>; details: undefined }>;
+	): Promise<{
+		content: Array<{ type: "text"; text: string }>;
+		details: undefined;
+		isError?: boolean;
+		structuredContent?: Record<string, unknown>;
+	}>;
 }
 
 interface ParsedFlags {
@@ -168,21 +177,61 @@ export async function qdiv0BalanceResult(
 		});
 		const summary = await subscriptionsFor(apiKey, options);
 		const nowMs = (options.now ?? Date.now)();
+		const record = asRecord(payload);
+		const availableCredits =
+			typeof record.ai_credits === "number" && Number.isFinite(record.ai_credits)
+				? record.ai_credits
+				: null;
+		const remainingCredits =
+			typeof record.ai_credits_remaining === "number" &&
+			Number.isFinite(record.ai_credits_remaining)
+				? record.ai_credits_remaining
+				: null;
+		// Unknown is not zero: a failed subscriptions read leaves resets and resetsTotal null.
+		const active = summary ? activeResets(summary, nowMs) : undefined;
+		const structured = {
+			balance: typeof record.balance === "number" ? record.balance : null,
+			accountId: typeof record.account_id === "string" ? record.account_id : null,
+			credits: {
+				available: availableCredits,
+				remaining: remainingCredits,
+				unit: "ai_credits",
+				allowance: summary?.allowance ?? null,
+				reserved: summary?.reserved ?? null,
+				consumed: (summary ? creditsConsumed(summary) : undefined) ?? null,
+				periodEnd: summary?.periodEnd ?? null,
+			},
+			resets: active
+				? active.map((reset) => ({ remaining: reset.remaining, expiresAt: reset.expiresAt }))
+				: null,
+			resetsTotal: active ? totalRemaining(active) : null,
+			resetsUnknown: summary === undefined,
+		};
 		if (parseFlags(args).json) {
-			const record = asRecord(payload);
 			const merged =
 				summary && Object.keys(record).length > 0
 					? addResetsToJson(record, summary, nowMs)
 					: payload;
-			return { text: jsonText(merged), level: "info" };
+			return { text: jsonText(merged), level: "info", structured };
 		}
-		const record = asRecord(payload);
-		const lines = [`qdiv0 balance: ${display(record.balance)} (account ${display(record.account_id)})`];
+		const lines = [
+			`qdiv0 balance: ${display(record.balance)} (euro balance) (account ${display(record.account_id)})`,
+		];
+		if (availableCredits !== null || remainingCredits !== null) {
+			const parts: string[] = [];
+			if (availableCredits !== null) parts.push(`${display(availableCredits)} available`);
+			if (remainingCredits !== null) parts.push(`${display(remainingCredits)} remaining`);
+			lines.push(`AI credits (separate from the euro balance): ${parts.join(" · ")}`);
+		}
 		if (summary) {
 			lines.push(...resetsLines(summary, nowMs));
 			if (hasActiveResets(summary, nowMs)) lines.push(REDEEM_HINT);
+		} else {
+			lines.push(
+				"Banked resets: unknown (the subscriptions lookup failed; this does not mean zero)",
+			);
 		}
-		return { text: lines.join("\n"), level: "info" };
+		return { text: lines.join("\n"), level: "info", structured };
 	} catch (error) {
 		return failure("balance", error);
 	}
@@ -361,9 +410,73 @@ const PRICING_PARAMETERS = {
 	additionalProperties: false,
 } as const;
 
-function textResult(text: string) {
-	return { content: [{ type: "text" as const, text }], details: undefined };
+function textResult(text: string, isError = false, structuredContent?: Record<string, unknown>) {
+	const result: {
+		content: { type: "text"; text: string }[];
+		details: undefined;
+		isError?: boolean;
+		structuredContent?: Record<string, unknown>;
+	} = {
+		content: [{ type: "text" as const, text }],
+		details: undefined,
+	};
+	if (isError) result.isError = true;
+	if (structuredContent !== undefined) result.structuredContent = structuredContent;
+	return result;
 }
+
+const BALANCE_OUTPUT_SCHEMA = {
+	type: "object",
+	required: ["balance", "accountId", "credits", "resets", "resetsTotal", "resetsUnknown"],
+	properties: {
+		balance: {
+			type: ["number", "null"],
+			description: "Euro balance in EUR (balance in /billing/balance). AI credits are separate and reported in credits.",
+		},
+		accountId: { type: ["string", "null"] },
+		credits: {
+			type: "object",
+			required: ["available", "remaining", "unit", "allowance", "reserved", "consumed", "periodEnd"],
+			description:
+				"AI credits, separate from the euro balance. available is spendable now (ai_credits; same meaning as available from /billing/subscriptions/credits). remaining is the period total before reserved credits are deducted (ai_credits_remaining = available + reserved). allowance, reserved, consumed and periodEnd come from /billing/subscriptions. null means unknown: the payload did not report that figure or the lookup failed.",
+			properties: {
+				available: {
+					type: ["number", "null"],
+					description: "AI credits available to spend now (ai_credits); null when not reported.",
+				},
+				remaining: {
+					type: ["number", "null"],
+					description: "AI credits remaining this period including reserved credits (ai_credits_remaining); null when not reported.",
+				},
+				unit: { type: "string", description: "Credit unit, normally ai_credits." },
+				allowance: { type: ["number", "null"], description: "AI credits granted for this period." },
+				reserved: { type: ["number", "null"], description: "AI credits reserved by requests in flight." },
+				consumed: { type: ["number", "null"], description: "AI credits spent this period (allowance - available - reserved)." },
+				periodEnd: { type: ["string", "null"], description: "When the period ends and AI credits renew." },
+			},
+		},
+		resets: {
+			type: ["array", "null"],
+			description:
+				"Active banked resets. A missing banked_resets field in the subscriptions payload means zero. null means the subscriptions lookup failed (HTTP or network error) or banked_resets was present but malformed: the count is unknown, NOT zero. Check resetsUnknown.",
+			items: {
+				type: "object",
+				required: ["remaining", "expiresAt"],
+				properties: { remaining: { type: "number" }, expiresAt: { type: "string" } },
+			},
+		},
+		resetsTotal: {
+			type: ["number", "null"],
+			description:
+				"Total active banked resets. A missing banked_resets field means zero. null means unknown because the subscriptions lookup failed or banked_resets was malformed, NOT zero.",
+		},
+		resetsUnknown: {
+			type: "boolean",
+			description:
+				"True when the subscriptions lookup failed or banked_resets was malformed, so resets and resetsTotal are null (unknown, not zero). False when the count was read, including when a missing field meant zero resets.",
+		},
+	},
+};
 
 export function registerBillingTools(
 	pi: { registerTool(tool: BillingToolDefinition): void },
@@ -374,10 +487,11 @@ export function registerBillingTools(
 		label: "qdiv0 Balance",
 		description:
 			"Read the qdiv0 account balance and banked resets (read-only). Needs a personal uk_ key; the tool returns the setup message when none is configured.",
+		outputSchema: BALANCE_OUTPUT_SCHEMA,
 		parameters: BALANCE_PARAMETERS,
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const result = await qdiv0BalanceResult(params.json === true ? JSON_FLAG : "", ctx, options);
-			return textResult(result.text);
+			return textResult(result.text, result.level !== "info", result.structured);
 		},
 	});
 
@@ -399,7 +513,7 @@ export function registerBillingTools(
 				{ ...options, source: "tool", confirmed: params.confirmed === true },
 				signal,
 			);
-			return textResult(result.text);
+			return textResult(result.text, result.outcome !== "confirmed");
 		},
 	});
 
@@ -416,7 +530,7 @@ export function registerBillingTools(
 				(part) => part.length > 0,
 			);
 			const result = await qdiv0PricingResult(parts.join(" "), ctx, options);
-			return textResult(result.text);
+			return textResult(result.text, result.level !== "info");
 		},
 	});
 }

@@ -11,6 +11,7 @@ import {
 import { QDIV0_API_KEY_ENV, QDIV0_USER_API_KEY_ENV } from "../src/provider.ts";
 
 const fakeKey = "uk_dummy_do_not_leak_111";
+const UNKNOWN_RESETS_LINE = "\nBanked resets: unknown (the subscriptions lookup failed; this does not mean zero)";
 const balanceUrl = `${QDIV0_BASE_URL}/billing/balance`;
 const pricingUrl = `${QDIV0_BASE_URL}/public/pricing`;
 const modelPricesUrl = `${QDIV0_BASE_URL}/public/model-prices`;
@@ -84,7 +85,10 @@ describe("qdiv0 balance", () => {
 		});
 
 		assert.equal(result.level, "info");
-		assert.equal(result.text, "qdiv0 balance: 12.5 (account acc_1)");
+		assert.equal(
+			result.text,
+			"qdiv0 balance: 12.5 (euro balance) (account acc_1)" + UNKNOWN_RESETS_LINE,
+		);
 		assert.equal(calls.length, 2);
 		assert.equal(callAt(calls, 0).url, balanceUrl);
 		assert.equal(callAt(calls, 1).url, `${QDIV0_BASE_URL}/billing/subscriptions`);
@@ -102,7 +106,10 @@ describe("qdiv0 balance", () => {
 			readStoredCredential: noStoredCredential,
 		});
 
-		assert.equal(result.text, "qdiv0 balance: - (account acc_1)");
+		assert.equal(
+			result.text,
+			"qdiv0 balance: - (euro balance) (account acc_1)" + UNKNOWN_RESETS_LINE,
+		);
 	});
 
 	it("returns the missing-key message without calling the API", async () => {
@@ -413,7 +420,10 @@ describe("qdiv0 billing commands and tools", () => {
 		if (!pricing) throw new Error("qdiv0_pricing should be registered");
 
 		const balanceOut = await balance.execute("1", {}, undefined, undefined, fakeCtx());
-		assert.equal(balanceOut.content[0]?.text, "qdiv0 balance: 7 (account acc_2)");
+		assert.equal(
+			balanceOut.content[0]?.text,
+			"qdiv0 balance: 7 (euro balance) (account acc_2)" + UNKNOWN_RESETS_LINE,
+		);
 
 		const pricingOut = await pricing.execute(
 			"2",

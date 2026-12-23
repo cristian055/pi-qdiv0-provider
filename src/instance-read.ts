@@ -277,6 +277,7 @@ interface ToolParameters {
 export interface InstanceReadToolResult {
 	content: Array<{ type: "text"; text: string }>;
 	details: undefined;
+	isError?: boolean;
 }
 
 export interface InstanceReadToolDefinition {
@@ -323,8 +324,10 @@ const USAGE_PARAMETERS: ToolParameters = {
 	additionalProperties: false,
 };
 
-function toolText(text: string): InstanceReadToolResult {
-	return { content: [{ type: "text", text }], details: undefined };
+function toolText(text: string, isError = false): InstanceReadToolResult {
+	const result: InstanceReadToolResult = { content: [{ type: "text", text }], details: undefined };
+	if (isError) result.isError = true;
+	return result;
 }
 
 /** Tool ids reach the command parser as one token, so an id with whitespace is refused here. */
@@ -351,8 +354,9 @@ export function registerInstanceReadTools(
 		parameters: DEPLOYMENT_PARAMETERS,
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const args = toolIdArgs(params, []);
-			if (typeof args !== "string") return toolText(args.text);
-			return toolText((await qdiv0DeploymentResult(args, ctx, options)).text);
+			if (typeof args !== "string") return toolText(args.text, args.level !== "info");
+			const result = await qdiv0DeploymentResult(args, ctx, options);
+			return toolText(result.text, result.level !== "info");
 		},
 	});
 
@@ -365,8 +369,9 @@ export function registerInstanceReadTools(
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const range = typeof params.range === "string" ? params.range : undefined;
 			const args = toolIdArgs(params, range === undefined ? [] : [RANGE_FLAG, range]);
-			if (typeof args !== "string") return toolText(args.text);
-			return toolText((await qdiv0UsageResult(args, ctx, options)).text);
+			if (typeof args !== "string") return toolText(args.text, args.level !== "info");
+			const result = await qdiv0UsageResult(args, ctx, options);
+			return toolText(result.text, result.level !== "info");
 		},
 	});
 }

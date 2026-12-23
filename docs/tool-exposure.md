@@ -33,6 +33,16 @@ The flow is:
 
 `tool_search` is a Pi built-in; the plugin registers no search tool of its own. The contract is documented in Pi's extension documentation (`docs/extensions.md`, sections "Tool Exposure" and "Dynamic Tool Loading") and in `docs/cli.md` ("Tool search").
 
+## With codemode active
+
+Pi's `codemode` tool lets the model write JavaScript scripts that call the session's other tools. Since 0.35.0 the 31 deferred qdiv0 tools carry the Pi namespace `{ name: "qdiv0", description, instructions }`, while the two daily direct tools carry no namespace. When `codemode` is in the active tool set:
+
+- The plugin does **not** activate `tool_search`, so no tool activation changes the cached request head.
+- The `codemode` prompt section names the `qdiv0` namespace on one line. Scripts call the tools as `tools.qdiv0_models(...)` or `tools.qdiv0_<name>(...)`; `api("qdiv0")` lists all 31 tool names; `api("qdiv0_models")` returns one tool's signature and description. Declarations are only listed within Pi's `codemode.inlineBudget`.
+- No `setActiveTools` call is made while the state is already right.
+
+The check runs at `session_start` and again, idempotently, at `before_agent_start`, because codemode can be turned on or off mid-session. When `codemode` is off, discovery works exactly as described above (`tool_search`, or the direct fallback). When codemode is turned off mid-session, the next `before_agent_start` activates `tool_search` (or falls back to direct tools) so no deferred tool is stranded. Older Pi hosts that cannot defer tools keep registering all 33 tools directly, with no namespace.
+
 ## Commands are unchanged
 
 Every `/qdiv0:*` command works exactly as before. Tool exposure only changes which tools the model sees by default; it does not change commands, tool names, parameters, results or confirmation rules.
@@ -44,6 +54,23 @@ Every `/qdiv0:*` command works exactly as before. Tool exposure only changes whi
 - **Pi builds that ignore `exposure`.** On builds that do not know the `exposure` field, Pi registers every tool active, so all 33 tools stay visible directly, as before.
 - **`tool_search` excluded.** When `tool_search` is excluded (for example with `-xt tool_search`), it is not registered, so the direct fallback applies.
 - **`--tools` and `defaultTools`.** Naming a deferred tool in `defaultTools` activates it directly, like any other extension tool. A plain `--tools` allowlist declares only direct and model-only tools; deferred tools are reached through `tool_search`, which the plugin activates at session start, or through `codemode` when it is active. This follows Pi's documented contract for tools that are not direct.
+
+## Structured output for codemode scripts
+
+Since 0.35.0 eight data tools declare a Pi `outputSchema` and return matching `structuredContent`, so codemode scripts filter the data directly instead of parsing text: `qdiv0_web_search`, `qdiv0_gpus`, `qdiv0_models`, `qdiv0_balance`, `qdiv0_deployments`, `qdiv0_serving`, `qdiv0_spend` and `qdiv0_stats`. Structured content mirrors the tool's `json: true` output field names, with one name per value (no raw/renamed duplicates such as `media_kind`/`mediaKind` or `hiddenInModelPicker`/`hidden`), so codemode's structured-only resolution never drops a field a script could read before and there is no compatibility alias to keep:
+
+- `qdiv0_web_search`: `route`, `providers`, `results` (`title`, `url`, `snippet`, `provider`), `answer`, `truncated` from the shaping step, and `notes` (route diagnostic notes such as weak-provider warnings). Raw output preamble/formatting (for example the cursor line) stays out.
+- `qdiv0_gpus`: offer fields shown in text (`id`, `name`, `gpuCount`, `vramGb`, `hourlyEur`, `tier`, `provider`, `marketType`), `total` and `truncated`; catalog freshness text is display-only and stays out.
+- `qdiv0_deployments`: every field shown in text (`name`, `servingName`, `state`, `gpuId`, `gpuCount`, `pricePerHourEur`, `failureReason`); it has no `json` mode.
+- `qdiv0_models`: price mode mirrors the JSON rows (`source`, `unit`, `fetchedAt`, `total`, `truncated`, `query`, `models[].id/name/lane/unit/input/cachedInput/output/hiddenInModelPicker`, and the `public` section with `fetchedAt`); catalog mode keeps every raw `/v1/models` field of each shown model, exactly as `json: true` returns it (`repo_id`, `pipeline_tag`, `downloads`, `has_gguf`, `id` when reported, and so on), with no renamed duplicates such as `hasGguf`, `name` or `kind`.
+- `qdiv0_balance`: euro `balance` and `accountId`, `credits` (`available`, `remaining`, `unit`, named and described as in the credits code, plus `allowance`, `reserved`, `consumed` and `periodEnd`, `null` when unknown), `resets`, `resetsTotal` and `resetsUnknown`. A missing `banked_resets` field means zero (`[]`, `0`, `false`); `null` plus `resetsUnknown: true` means the subscriptions lookup failed or the field was malformed: unknown, not zero; the schema description says so.
+- `qdiv0_serving`: `total` and the enriched `--json` endpoint objects (all raw endpoint fields plus `kind`, `media_kind`, `billing_lane`, `command`, `tool`), with no camel-case duplicates.
+- `qdiv0_spend`: the whole spend summary (`budget`, `session`, `turns`) as in `--json`.
+- `qdiv0_stats`: the whole `--json` payload (`period`, `range`, `previousRange`, `overall`, `models`, `previous`, `comparison`, `billing`, `filters`, `scan`).
+
+Lists that are sliced report `total` and `truncated`: `qdiv0_gpus` and `qdiv0_models` (catalog, price and public sections); `qdiv0_deployments`, `qdiv0_serving`, `qdiv0_stats` and `qdiv0_spend` return whole lists. When web search text is capped (12,000 characters), `truncated` comes from the shaping step and `results` lists only the entries the text still shows. The `qdiv0_balance` text view is an approved exception to exact text stability: it labels the euro balance, shows AI credits separately when the payload has them, and prints `Banked resets: unknown (the subscriptions lookup failed; this does not mean zero)` when resets cannot be read. `qdiv0_web_search`'s schema stays minimal (six optional properties plus the required `route`); its codemode prompt growth is now 118 bytes.
+
+Pi extends the description of a declared tool that has an output schema while codemode is active. With `codemode.mode` `on`, `qdiv0_web_search` gains 118 bytes (about 30 tokens) for the line `Codemode: tools.qdiv0_web_search(args) resolves to { route, providers?, results?, answer?, truncated?, notes? }.`; its `api()` declaration adds the 194-byte type. The other seven tools are deferred, so their schemas add nothing to the default prompt.
 
 ## Measured tool surface
 

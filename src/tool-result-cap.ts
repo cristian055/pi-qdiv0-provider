@@ -57,6 +57,7 @@ export type ToolResultContentBlock = ToolResultTextBlock | ToolResultImageBlock 
 
 export interface ToolResultEventLike {
 	toolName?: unknown;
+	parentToolCallId?: unknown;
 	content?: unknown;
 	structuredContent?: unknown;
 	[key: string]: unknown;
@@ -266,7 +267,9 @@ export function capToolResultContent(
 /**
  * Builds the Pi `tool_result` patch for one event. Preserves `structuredContent` when the
  * tool supplied it (replacing `content` alone would drop it), and leaves `details`,
- * `isError` and `usage` untouched.
+ * `isError` and `usage` untouched. The final `codemode` result is never capped: Pi has its
+ * own output budget and saves the full text when it truncates. Nested calls inside a script
+ * carry `parentToolCallId` and keep the cap, like every other tool.
  */
 export function capToolResultEvent(
 	event: ToolResultEventLike,
@@ -276,6 +279,7 @@ export function capToolResultEvent(
 	if (!Number.isFinite(maxBytes) || maxBytes <= 0) return undefined;
 	if (!Array.isArray(event.content)) return undefined;
 	const toolName = typeof event.toolName === "string" ? event.toolName : "";
+	if (toolName === "codemode" && !event.parentToolCallId) return undefined;
 	const capped = capToolResultContent(
 		event.content as ToolResultContentBlock[],
 		maxBytes,

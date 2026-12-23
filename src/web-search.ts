@@ -1,6 +1,6 @@
-import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID, SNAPSHOT_CREDITS } from "./catalog.ts";
+import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID, usageCredit } from "./catalog.ts";
 import type { Qdiv0UsageRecord } from "./documents.ts";
-import { concurrencyLimitMessage, isConcurrencyLimitFailure } from "./concurrency.ts";
+import { isLimitFailure, limitFailureMessage } from "./concurrency.ts";
 import { errorText, resolveQdiv0UserKey, type Qdiv0KeyContext } from "./http.ts";
 import { beginQdiv0Request, endQdiv0Request } from "./in-flight.ts";
 import { QDIV0_API_KEY_ENV, type StoredCredentialReader } from "./provider.ts";
@@ -79,6 +79,10 @@ const WEB_SEARCH_PROMPT_GUIDELINES = [
 export interface Qdiv0WebSearchResultText {
 	text: string;
 	level: "info" | "warning" | "error";
+	/** True when a warning-level result is a failure (invalid arguments, missing key, declined confirmation). */
+	toolError?: boolean;
+	/** Data matching the tool outputSchema, derived from the final (capped) text. */
+	structured?: Record<string, unknown>;
 }
 
 export interface Qdiv0WebSearchOptions {
@@ -151,14 +155,22 @@ function sanitizeSecret(value: string, apiKey: string): string {
 	return value.split(apiKey).join("[redacted]");
 }
 
-function capWebSearchText(text: string, maxChars: number = MAX_WEB_SEARCH_TEXT_CHARS): string {
-	if (text.length <= maxChars) return text;
+interface TextShape {
+	text: string;
+	truncated: boolean;
+}
+
+function capWebSearchTextDetailed(
+	text: string,
+	maxChars: number = MAX_WEB_SEARCH_TEXT_CHARS,
+): TextShape {
+	if (text.length <= maxChars) return { text, truncated: false };
 	const total = text.length;
 	const noticeFor = (shown: number): string => `\n\n[Truncated: showing ${shown} of ${total} characters.]`;
 	let shown = Math.max(0, maxChars - noticeFor(maxChars).length);
 	// The notice length depends on the digit count of `shown`; one extra pass settles it.
 	shown = Math.max(0, maxChars - noticeFor(shown).length);
-	return `${text.slice(0, shown)}${noticeFor(shown)}`;
+	return { text: `${text.slice(0, shown)}${noticeFor(shown)}`, truncated: true };
 }
 
 function reportsNoSearchResults(text: string): boolean {
@@ -301,9 +313,12 @@ function truncationNote(shown: number, total: number, shortened: number, removed
  * before any URL, and only then trailing results. Output without numbered results falls
  * back to the plain character cap.
  */
-function shapeRawOutput(text: string, maxChars: number = MAX_WEB_SEARCH_TEXT_CHARS): string {
+function shapeRawOutput(
+	text: string,
+	maxChars: number = MAX_WEB_SEARCH_TEXT_CHARS,
+): TextShape {
 	const parsed = parseRawOutput(text);
-	if (!parsed) return capWebSearchText(text, maxChars);
+	if (!parsed) return capWebSearchTextDetailed(text, maxChars);
 
 	const entries: ShapedEntry[] = parsed.entries.map((entry) => {
 		const snippet = entry.snippetLines.join("\n");
@@ -355,9 +370,12 @@ function shapeRawOutput(text: string, maxChars: number = MAX_WEB_SEARCH_TEXT_CHA
 			lines.push(...entry.head, ...(entry.snippetLines ?? []), ...entry.separator);
 		}
 		const body = lines.join("\n").trimEnd().slice(0, maxChars - note.length - 2);
-		return `${body.trimEnd()}\n\n${note}`;
+		return { text: `${body.trimEnd()}\n\n${note}`, truncated: true };
 	}
-	return output;
+	return {
+		text: output,
+		truncated: keptShortened() > 0 || removed > 0 || shown < total,
+	};
 }
 
 function buildWebSearchInput(query: string): string {
@@ -569,7 +587,7 @@ function buildUsageRecord(
 			: requestedModel;
 	const creditInfo = responseModel.startsWith("unlimited:")
 		? undefined
-		: SNAPSHOT_CREDITS.get(responseModel);
+		: usageCredit(responseModel);
 
 	const inputCost = creditInfo ? (inputTokens * creditInfo.input_per_million) / 1_000_000 : 0;
 	const outputCost = creditInfo ? (outputTokens * creditInfo.output_per_million) / 1_000_000 : 0;
@@ -663,7 +681,7 @@ function formatRateLimitError(
 ): InferenceOutcome {
 	const retryPart = retryInfo ? ` Retry after ${retryInfo.label}.` : "";
 	return errorOutcome(
-		`${concurrencyLimitMessage({ status: 429, detail })}${retryPart}`,
+		`${limitFailureMessage({ status: 429, detail })}${retryPart}`,
 		"HTTP 429",
 	);
 }
@@ -686,6 +704,37 @@ function routeHeader(
  * Prefixes a result body with the one-line route diagnostic and keeps the whole returned text,
  * header included, inside the 12,000-character cap.
  */
+interface StructuredSearchResult {
+	title: string;
+	url?: string;
+	snippet?: string;
+	provider?: string;
+}
+
+/** Extracts the results still present in the final capped raw text. */
+function structuredRawResults(body: string): StructuredSearchResult[] {
+	const parsed = parseRawOutput(body);
+	if (!parsed) return [];
+	const results: StructuredSearchResult[] = [];
+	for (const entry of parsed.entries) {
+		const firstLine = entry.head[0] ?? "";
+		const numbered = RAW_RESULT_START.exec(firstLine);
+		const numberedText = numbered?.[2] ?? firstLine.trim();
+		const tagged = RAW_PROVIDER_TAG.exec(numberedText);
+		const title = (tagged?.[2] ?? numberedText).trim();
+		if (title.length === 0) continue;
+		const item: StructuredSearchResult = { title };
+		if (entry.provider !== undefined) item.provider = entry.provider;
+		const urlLine = entry.head.find((line) => RAW_URL_LINE.test(line));
+		const urlMatch = urlLine ? /^\s*URL:\s*(\S+)/i.exec(urlLine) : null;
+		if (urlMatch?.[1]) item.url = urlMatch[1];
+		const snippet = (entry.snippetLines ?? []).join("\n").trim();
+		if (snippet.length > 0) item.snippet = snippet;
+		results.push(item);
+	}
+	return results;
+}
+
 function routeResult(
 	route: "raw" | "model",
 	providers: readonly string[],
@@ -694,10 +743,19 @@ function routeResult(
 ): Qdiv0WebSearchResultText {
 	const header = routeHeader(route, providers, notes);
 	const bodyBudget = Math.max(0, MAX_WEB_SEARCH_TEXT_CHARS - header.length - 1);
-	const body = result.rawOutput
+	const shaped = result.rawOutput
 		? shapeRawOutput(result.text, bodyBudget)
-		: capWebSearchText(result.text, bodyBudget);
-	return { text: `${header}\n${body}`, level: result.level };
+		: capWebSearchTextDetailed(result.text, bodyBudget);
+	const body = shaped.text;
+	const structured: Record<string, unknown> = {
+		route,
+		providers: [...providers],
+		notes: notes.filter((note): note is string => typeof note === "string" && note.length > 0),
+		truncated: shaped.truncated,
+	};
+	if (route === "raw") structured.results = structuredRawResults(body);
+	else structured.answer = body;
+	return { text: `${header}\n${body}`, level: result.level, structured };
 }
 
 /** Accounts for a finished request: one that timed out used the whole rest of the budget. */
@@ -862,9 +920,9 @@ async function runInferenceSearch(
 					// Keep the baseline 5xx retry before any concurrency wording is applied.
 					retryable = true;
 					retryDelayMs = 0;
-				} else if (isConcurrencyLimitFailure({ status: response.status, message: detail })) {
+				} else if (isLimitFailure({ status: response.status, message: detail })) {
 					return errorOutcome(
-						concurrencyLimitMessage({ status: response.status, detail }),
+						limitFailureMessage({ status: response.status, detail }),
 						`HTTP ${response.status}`,
 					);
 				} else {
@@ -937,9 +995,41 @@ async function runInferenceSearch(
 	return cancelledOutcome();
 }
 
-function textResult(text: string): Qdiv0ToolResult {
-	return { content: [{ type: "text", text }], details: undefined };
+function textResult(
+	text: string,
+	isError = false,
+	structuredContent?: Record<string, unknown>,
+): Qdiv0ToolResult {
+	const result: Qdiv0ToolResult = { content: [{ type: "text", text }], details: undefined };
+	if (isError) result.isError = true;
+	if (structuredContent !== undefined) result.structuredContent = structuredContent;
+	return result;
 }
+
+const WEB_SEARCH_OUTPUT_SCHEMA = {
+	type: "object",
+	required: ["route"],
+	properties: {
+		route: { type: "string" },
+		providers: { type: "array", items: { type: "string" } },
+		results: {
+			type: "array",
+			items: {
+				type: "object",
+				required: ["title"],
+				properties: {
+					title: { type: "string" },
+					url: { type: "string" },
+					snippet: { type: "string" },
+					provider: { type: "string" },
+				},
+			},
+		},
+		answer: { type: "string" },
+		truncated: { type: "boolean" },
+		notes: { type: "array", items: { type: "string" } },
+	},
+};
 
 /**
  * Executes a QDivZero web search using the raw personal-key lane with transparent inference fallback.
@@ -953,7 +1043,7 @@ export async function qdiv0WebSearchResult(
 ): Promise<Qdiv0WebSearchResultText> {
 	const validated = validateSearchParams(params);
 	if ("error" in validated) {
-		return { text: validated.error, level: "warning" };
+		return { text: validated.error, level: "warning", toolError: true };
 	}
 
 	const resolvedKey = await resolveQdiv0UserKey(ctx, options.readStoredCredential);
@@ -961,6 +1051,7 @@ export async function qdiv0WebSearchResult(
 		return {
 			text: `No qdiv0 API key configured. Run \`/login qdiv0\` or set ${QDIV0_API_KEY_ENV}.`,
 			level: "warning",
+			toolError: true,
 		};
 	}
 
@@ -1042,7 +1133,7 @@ export async function qdiv0WebSearchResult(
 			source: "command",
 			signal: options.signal,
 		});
-		if (!gate.ok) return { text: gate.text, level: gate.level };
+		if (!gate.ok) return { text: gate.text, level: gate.level, toolError: true };
 	}
 	const inference = await runInferenceSearch(
 		fetchFn,
@@ -1092,6 +1183,7 @@ export interface Qdiv0WebSearchToolDefinition {
 	promptSnippet?: string;
 	promptGuidelines?: string[];
 	executionMode?: "parallel" | "sequential";
+	outputSchema?: Record<string, unknown>;
 	parameters: {
 		type: "object";
 		properties: Record<string, Qdiv0WebSearchToolProperty>;
@@ -1123,6 +1215,7 @@ export function registerWebSearchTools(
 		label: "qdiv0 web search",
 		description: WEB_SEARCH_DESCRIPTION,
 		executionMode: "sequential",
+		outputSchema: WEB_SEARCH_OUTPUT_SCHEMA,
 		promptSnippet: WEB_SEARCH_PROMPT_SNIPPET,
 		promptGuidelines: WEB_SEARCH_PROMPT_GUIDELINES,
 		parameters: {
@@ -1165,7 +1258,11 @@ export function registerWebSearchTools(
 				appendUsage,
 				signal,
 			});
-			return textResult(result.text);
+			return textResult(
+				result.text,
+				result.level === "error" || result.toolError === true,
+				result.structured,
+			);
 		},
 	});
 }

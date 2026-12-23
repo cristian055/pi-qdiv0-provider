@@ -26,8 +26,12 @@ OpenAI-completions adapter (`dist/api/openai-completions.js`) and
 
 Existing behavior stays in place:
 
-- **Concurrency / rate limits (HTTP 429 or 409):** not retried by this layer and
-  the existing plain-work wording ("Unlimited Lite: 2", wait/retry) is unchanged.
+- **Limit failures (HTTP 429 or 409):** not retried by this layer. The message
+  reads the provider's reason: capacity says QDivZero has no capacity for this
+  model right now and that it is not the plan limit; a reason naming concurrency
+  or simultaneous requests explains the per-account plan figures (Lite 2, Basic
+  and Pro 5) without assuming the plan; any other 429 gets neutral text with the
+  provider's reason. Chat errors keep `429` so Pi's automatic retry still applies.
 - **Insufficient AI credits (HTTP 402):** never retried; the existing reset hint
   and modal path are unchanged.
 - **Other HTTP errors (for example 400 bad request, 401/403 auth):** unchanged
@@ -47,8 +51,9 @@ exhausted/capped transient failures are worded so `isRetryableAssistantError`
 returns false; the test suite asserts this for those messages. That keeps the
 provider's bounded recovery from being multiplied by automatic Pi retries.
 Recoverable `length` stops and context overflow are left detectable so Pi's own
-bounded compaction-and-retry path can still handle them, and the existing
-concurrency and 402 paths keep their previous messages and semantics.
+bounded compaction-and-retry path can still handle them, and the 402 path keeps
+its previous message and semantics. Limit failures (429/409) keep `429` in the
+text so Pi's automatic retry still applies.
 Recovery-owned retries are counted separately from total HTTP requests: pi-ai's configured provider retries stay honored for non-transient responses and across sequences such as 429, 429, 200 or 429, 503, 200. Only when this wrapper consumes its own recovery retry or deliberately skips/caps one does the final error response carry `x-should-retry: false`, so pi-ai cannot retry that wrapper-owned response again.
 
 ## Diagnostics
@@ -74,7 +79,8 @@ Fields per attempt:
 - `finish_reason` from the SSE chunk and the normalized `stopReason`
 - response shape/category (`text`, `tool_call`, `reasoning_and_text`,
   `reasoning_only`, `empty_response`, `truncated`, `context_overflow`,
-  `transient_http`, `concurrency_limit`, `insufficient_credits`, or generic
+  `transient_http`, `capacity_limit`, `concurrency_limit`, `rate_limit`,
+  `insufficient_credits`, or generic
   `http_error`/`network_error`/`error`)
 - recovery action (`retried_pre_stream`, `retry_skipped_cap`,
   `retry_skipped_body`, `overflow_classified_no_retry`)

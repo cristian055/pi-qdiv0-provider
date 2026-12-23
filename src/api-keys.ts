@@ -224,8 +224,10 @@ export function registerApiKeysCommands(
 	});
 }
 
-function textResult(value: string): Qdiv0ToolResult {
-	return { content: [{ type: "text", text: value }], details: undefined };
+function textResult(value: string, isError = false): Qdiv0ToolResult {
+	const result: Qdiv0ToolResult = { content: [{ type: "text", text: value }], details: undefined };
+	if (isError) result.isError = true;
+	return result;
 }
 
 const CONFIRMED_PROPERTY = {
@@ -247,7 +249,8 @@ export function registerApiKeysTools(
 			additionalProperties: false as const,
 		},
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			return textResult((await qdiv0KeysResult(params.json === true ? JSON_FLAG : "", ctx, options)).text);
+			const result = await qdiv0KeysResult(params.json === true ? JSON_FLAG : "", ctx, options);
+			return textResult(result.text, result.level !== "info");
 		},
 	});
 
@@ -268,9 +271,9 @@ export function registerApiKeysTools(
 				confirmed: params.confirmed === true,
 				signal,
 			});
-			if (!result.secret) return textResult(result.text);
+			if (!result.secret) return textResult(result.text, result.level !== "info");
 			full.ui.notify(`New API key (shown once, copy it now): ${result.secret}`, "info");
-			return textResult(`${result.text}\n${HIDDEN_FROM_AGENT}`);
+			return textResult(`${result.text}\n${HIDDEN_FROM_AGENT}`, result.level !== "info");
 		},
 	});
 
@@ -289,15 +292,12 @@ export function registerApiKeysTools(
 		},
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const id = typeof params.id === "string" ? params.id : "";
-			return textResult(
-				(
-					await qdiv0KeyRevokeResult(id, ctx as unknown as Qdiv0KeyActionContext, options, {
-						source: "tool",
-						confirmed: params.confirmed === true,
-						signal,
-					})
-				).text,
-			);
+			const result = await qdiv0KeyRevokeResult(id, ctx as unknown as Qdiv0KeyActionContext, options, {
+				source: "tool",
+				confirmed: params.confirmed === true,
+				signal,
+			});
+			return textResult(result.text, result.level !== "info");
 		},
 	});
 }

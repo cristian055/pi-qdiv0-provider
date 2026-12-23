@@ -1,5 +1,8 @@
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { after, afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { QDIV0_BASE_URL } from "../src/catalog.ts";
 import { getSnapshotModels, QDIV0_USER_API_KEY_ENV, createQdiv0Provider } from "../src/provider.ts";
 import {
@@ -27,6 +30,18 @@ import {
 	type ResetOfferHost,
 	type ResetOfferOptions,
 } from "../src/reset-offer.ts";
+
+// Some paths here construct the provider or reset hint helpers without an autoReset
+// store; isolate the agent directory so nothing reads the real qdiv0.json.
+const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
+const emptyAgentDir = mkdtempSync(join(tmpdir(), "qdiv0-insufficient-credits-agent-"));
+process.env.PI_CODING_AGENT_DIR = emptyAgentDir;
+
+after(() => {
+	rmSync(emptyAgentDir, { recursive: true, force: true });
+	if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+	else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
+});
 
 const fakeUserKey = "uk_dummy_do_not_leak_901";
 const accountKey = "tk_dummy_account_do_not_leak_902";
@@ -60,6 +75,14 @@ function subscriptionsPayload(overrides: {
 			},
 		},
 	};
+}
+
+function subscriptionsPayloadWithoutResets(): Record<string, unknown> {
+	const payload = subscriptionsPayload() as {
+		current: { model_credit: Record<string, unknown> };
+	};
+	delete payload.current.model_credit.banked_resets;
+	return payload;
 }
 
 function json(body: unknown, status = 200): Response {
@@ -318,11 +341,13 @@ describe("402 chat error appends the reset hint", () => {
 		assert.equal(calls.length, 1);
 	});
 
-	it("leaves the error unchanged with zero active resets, no personal key, or a lookup failure", async () => {
+	it("adds the renewal date when there are zero resets and leaves the error unchanged on a real lookup failure", async () => {
+		const renewal = `${ERROR_402}\nAI credits renew on Dec 31, 2026, 12:00 AM UTC.`;
 		const cases: Array<{
 			label: string;
 			lookupFetch: typeof fetch;
 			storedCredential: () => Promise<{ type: "api_key"; key: string; env?: Record<string, string> } | undefined>;
+			expected: string;
 		}> = [
 			{
 				label: "expired only",
@@ -336,16 +361,25 @@ describe("402 chat error appends the reset hint", () => {
 					[],
 				),
 				storedCredential: storedBothKeys,
+				expected: renewal,
+			},
+			{
+				label: "missing banked_resets field means zero resets",
+				lookupFetch: router({ [`GET ${subscriptionsUrl}`]: { status: 200, body: subscriptionsPayloadWithoutResets() } }, []),
+				storedCredential: storedBothKeys,
+				expected: renewal,
 			},
 			{
 				label: "account key only",
 				lookupFetch: router({}, []),
 				storedCredential: async () => ({ type: "api_key" as const, key: accountKey }),
+				expected: ERROR_402,
 			},
 			{
 				label: "lookup 500",
 				lookupFetch: router({ [`GET ${subscriptionsUrl}`]: { status: 500, body: { message: "boom" } } }, []),
 				storedCredential: storedBothKeys,
+				expected: ERROR_402,
 			},
 		];
 		for (const testCase of cases) {
@@ -353,7 +387,7 @@ describe("402 chat error appends the reset hint", () => {
 				lookupFetch: testCase.lookupFetch,
 				storedCredential: testCase.storedCredential,
 			});
-			assert.equal(message.errorMessage, ERROR_402, testCase.label);
+			assert.equal(message.errorMessage, testCase.expected, testCase.label);
 		}
 	});
 
@@ -555,11 +589,12 @@ describe("interactive reset offer after a 402", () => {
 	});
 
 	it("never shows the modal with zero resets, zero spent credits, no UI or another provider", async () => {
-		const scenarios: Array<{ label: string; payload: Record<string, unknown>; hasUI?: boolean; provider?: string; expectModal: boolean }> = [
+		const scenarios: Array<{ label: string; payload: Record<string, unknown>; hasUI?: boolean; provider?: string; expectModal: boolean; expectWait?: boolean }> = [
 			{ label: "consumed zero", payload: subscriptionsPayload({ available: 500 }), expectModal: false },
-			{ label: "zero resets", payload: subscriptionsPayload({ resets: [] }), expectModal: false },
-			{ label: "no UI", payload: subscriptionsPayload(), hasUI: false, expectModal: false },
+			{ label: "zero resets", payload: subscriptionsPayload({ resets: [] }), expectModal: false, expectWait: true },
+			{ label: "missing resets field", payload: subscriptionsPayloadWithoutResets(), expectModal: false, expectWait: true },
 			{ label: "other provider", payload: subscriptionsPayload(), provider: "other", expectModal: false },
+			{ label: "no UI", payload: subscriptionsPayload(), hasUI: false, expectModal: false, expectWait: true },
 		];
 		for (const scenario of scenarios) {
 			const calls: Call[] = [];
@@ -570,10 +605,12 @@ describe("interactive reset offer after a 402", () => {
 			const { host, failed } = offerHost();
 			registerResetOffer(host, offerOptions(fetchImpl, () => NOW));
 			const ui = offerCtx(NOT_NOW_OPTION, { hasUI: scenario.hasUI, provider: scenario.provider });
+			const waitersBefore = activeResetWaiters();
 			await failed(ui.ctx);
 			assert.equal(ui.selects.length, scenario.expectModal ? 1 : 0, scenario.label);
 			assert.equal(ui.confirms.length, 0, scenario.label);
 			assert.equal(calls.filter((c) => c.method === "POST").length, 0, scenario.label);
+			assert.equal(activeResetWaiters() - waitersBefore, scenario.expectWait ? 1 : 0, scenario.label);
 		}
 	});
 

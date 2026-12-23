@@ -1,6 +1,12 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID, isAllowedTier } from "./catalog.ts";
+import {
+	QDIV0_BASE_URL,
+	QDIV0_PROVIDER_ID,
+	SNAPSHOT_CREDITS,
+	creditMap,
+	isAllowedTier,
+} from "./catalog.ts";
 import {
 	errorText,
 	qdiv0Request,
@@ -33,6 +39,8 @@ export const CHAT_PRICE_UNIT = "AI credits per 1M tokens" as const;
 export const PUBLIC_PRICE_UNIT = "EUR per 1M tokens" as const;
 /** Unit of the included `unlimited:` lane. */
 export const FREE_UNIT = "free (included)" as const;
+/** Unit of a `subscription:` model the provider currently prices at 0. */
+const INCLUDED_UNIT = "included in the plan" as const;
 /** Marker for a chat model the user's model filter keeps out of `/model`. */
 export const HIDDEN_IN_MODEL_MARKER = "hidden in /model" as const;
 
@@ -84,6 +92,7 @@ export interface ChatPricesArgs {
 export interface PriceResultText {
 	text: string;
 	level: "info" | "warning" | "error";
+	structured?: Record<string, unknown>;
 }
 
 type JsonObject = Record<string, unknown>;
@@ -157,11 +166,7 @@ function parseCredits(payload: unknown): Map<string, CreditEntry> {
 		throw new Error("qdiv0 chat prices request returned an invalid credits payload");
 	}
 	const credits = new Map<string, CreditEntry>();
-	for (const raw of record.models) {
-		const entry = asRecord(raw);
-		if (!entry) continue;
-		const model = stringOrUndefined(entry.model);
-		if (!model) continue;
+	for (const [model, entry] of creditMap(record.models)) {
 		credits.set(model, {
 			name: stringOrUndefined(entry.name),
 			input: numberOrNull(entry.input_per_million),
@@ -202,7 +207,7 @@ function liveChatRows(
 			id,
 			name,
 			lane: "subscription",
-			unit: CHAT_PRICE_UNIT,
+			unit: credit?.input === 0 && credit.output === 0 ? INCLUDED_UNIT : CHAT_PRICE_UNIT,
 			input: credit?.input ?? null,
 			cachedInput: credit?.cachedInput ?? null,
 			output: credit?.output ?? null,
@@ -309,14 +314,17 @@ function parseSavedCatalog(data: StorePayload | undefined, filter: Qdiv0ModelFil
 			continue;
 		}
 		const cost = asRecord(entry.cost) ?? {};
+		// A model with a bundled rate only saves 0 and 0 when the provider priced it so.
+		const included = cost.input === 0 && cost.output === 0 && SNAPSHOT_CREDITS.has(id);
+		const rate = included ? numberOrNull : positiveOrNull;
 		rows.push({
 			id,
 			name,
 			lane: "subscription",
-			unit: CHAT_PRICE_UNIT,
-			input: positiveOrNull(cost.input),
-			cachedInput: positiveOrNull(cost.cacheRead),
-			output: positiveOrNull(cost.output),
+			unit: included ? INCLUDED_UNIT : CHAT_PRICE_UNIT,
+			input: rate(cost.input),
+			cachedInput: rate(cost.cacheRead),
+			output: rate(cost.output),
 			hiddenInModelPicker,
 		});
 	}
@@ -523,7 +531,9 @@ function publicHeader(
 
 function formatChatRow(row: PriceRow): string {
 	const parts = [row.name, row.id];
-	if (row.lane === "unlimited") {
+	if (row.unit === INCLUDED_UNIT) {
+		parts.push(INCLUDED_UNIT, row.lane);
+	} else if (row.lane === "unlimited") {
 		parts.push(FREE_UNIT, "unlimited");
 	} else {
 		parts.push(
@@ -584,6 +594,37 @@ export async function qdiv0ChatPricesResult(
 				? publicMatched
 				: publicMatched.slice(0, args.limit);
 
+	const structuredRows = (rows: readonly PriceRow[]) =>
+		rows.map((row) => ({
+			id: row.id,
+			name: row.name,
+			lane: row.lane,
+			unit: row.unit,
+			input: row.input,
+			cachedInput: row.cachedInput,
+			output: row.output,
+			hiddenInModelPicker: row.hiddenInModelPicker,
+		}));
+	const structured: Record<string, unknown> = {
+		source: data.source,
+		unit: CHAT_PRICE_UNIT,
+		fetchedAt: data.fetchedAt,
+		total: matched.length,
+		truncated: shown.length < matched.length,
+		...(query.length > 0 ? { query } : {}),
+		models: structuredRows(shown),
+	};
+	if (data.publicSection && publicShown) {
+		const publicTotal = publicMatched?.length ?? publicShown.length;
+		structured.public = {
+			source: data.publicSection.source,
+			unit: PUBLIC_PRICE_UNIT,
+			fetchedAt: data.publicSection.fetchedAt,
+			total: publicTotal,
+			truncated: publicShown.length < publicTotal,
+			models: structuredRows(publicShown),
+		};
+	}
 	if (args.json) {
 		const payload: JsonObject = {
 			unit: CHAT_PRICE_UNIT,
@@ -602,7 +643,7 @@ export async function qdiv0ChatPricesResult(
 				models: publicShown,
 			};
 		}
-		return { text: priceJson(payload), level: "info" };
+		return { text: priceJson(payload), level: "info", structured };
 	}
 
 	const lines = [chatHeader(matched.length, shown.length, query, data)];
@@ -611,5 +652,5 @@ export async function qdiv0ChatPricesResult(
 		lines.push(publicHeader(publicMatched.length, publicShown.length, query, data.publicSection));
 		for (const row of publicShown) lines.push(formatPublicRow(row));
 	}
-	return { text: lines.join("\n"), level: "info" };
+	return { text: lines.join("\n"), level: "info", structured };
 }
