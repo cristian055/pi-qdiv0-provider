@@ -743,6 +743,12 @@ describe("release script", () => {
 		assert.deepEqual(fixture.publishedVersions(), ["0.36.0"]);
 
 		fixture.write("src/marker.ts", "export const later = true;\n");
+		fixture.write(
+			"CHANGELOG.md",
+			fixture
+				.read("CHANGELOG.md")
+				.replace("## [Unreleased]\n", "## [Unreleased]\n\n### Added\n\n- Later feature.\n"),
+		);
 		const laterCommit = fixture.commit("later change");
 		fixture.git(["push", "--quiet", "origin", "main"]);
 
@@ -766,6 +772,43 @@ describe("release script", () => {
 		assert.equal(
 			fixture.releaseFile("v0.36.0"),
 			`target=${releaseCommit}\n---\n### Added\n\n- New feature one.\n---\n`,
+		);
+	});
+
+	it("rerun after a failed npm publish publishes a corrected release commit merged on main", async () => {
+		const fixture = await createFixture({
+			unreleased: "### Added\n\n- New feature one.",
+		});
+
+		const failed = await fixture.run({ FAKE_NPM_PUBLISH_EXIT: "1" });
+
+		const releaseCommit = fixture.remoteHead();
+		assert.equal(failed.code, 1);
+		const parsed = JSON.parse(fixture.read("package.json")) as Record<string, unknown>;
+		fixture.writeJson("package.json", { ...parsed, description: "Packaging fix" });
+		fixture.write("README.md", "# Fixture with a packaging fix\n");
+		const fixCommit = fixture.commit("package metadata fix");
+		fixture.git(["push", "--quiet", "origin", "main"]);
+
+		const rerun = await fixture.run();
+
+		assert.equal(rerun.code, 0);
+		assert.equal(rerun.stderr, "");
+		assert.equal(
+			rerun.stdout,
+			`Finishing ${PACKAGE_NAME} 0.36.0: version is not on npm.\n` +
+				`Published ${PACKAGE_NAME}@0.36.0 to npm.\n` +
+				`Created GitHub release v0.36.0 on ${fixCommit}.\n`,
+		);
+		assert.notEqual(fixCommit, releaseCommit);
+		assert.equal(fixture.remoteHead(), fixCommit);
+		assert.equal(fixture.git(["rev-parse", "HEAD"]).trim(), fixCommit);
+		assert.deepEqual(fixture.publishedVersions(), ["0.36.0", "0.36.0"]);
+		assert.deepEqual(fixture.publishHeads(), [releaseCommit, fixCommit]);
+		assert.deepEqual(fixture.releaseTags(), ["v0.35.0", "v0.36.0"]);
+		assert.equal(
+			fixture.releaseFile("v0.36.0"),
+			`target=${fixCommit}\n---\n### Added\n\n- New feature one.\n---\n`,
 		);
 	});
 

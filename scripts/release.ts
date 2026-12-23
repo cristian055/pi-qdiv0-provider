@@ -283,6 +283,35 @@ function findVersionCommit(root: string, version: string): string {
 	fail(`cannot find the commit that set package.json version ${version}; commit the release first.`);
 }
 
+function unreleasedIsEmptyAt(root: string, commit: string): boolean {
+	const result = runGit(root, ["show", `${commit}:${CHANGELOG}`], true);
+	if (result.status !== 0) {
+		return false;
+	}
+	const unreleased = findTopUnreleased(result.stdout.split("\n"));
+	if (unreleased === null) {
+		return false;
+	}
+	return unreleased.entries.length === 0 && validateUnreleased(unreleased) === null;
+}
+
+function findCleanVersionCommit(root: string, version: string, targetCommit: string): string {
+	const logResult = runGit(root, ["rev-list", "--first-parent", "HEAD"]);
+	const commits = logResult.stdout.split("\n").filter((line) => line !== "");
+	for (const commit of commits) {
+		if (readVersionAtCommit(root, commit) !== version) {
+			break;
+		}
+		if (unreleasedIsEmptyAt(root, commit)) {
+			return commit;
+		}
+		if (commit === targetCommit) {
+			break;
+		}
+	}
+	return targetCommit;
+}
+
 function releaseNotes(lines: string[], startLine: number, endLine: number): string {
 	const body = lines.slice(startLine + 1, endLine);
 	while (body.length > 0 && body[0]?.trim() === "") {
@@ -306,6 +335,18 @@ async function finishVersion(
 		console.log(`Finishing ${pkg.name} ${pkg.version}: version is not on npm.`);
 	}
 
+	const targetCommit = findVersionCommit(root, pkg.version);
+	const releaseCommit = npmPublished
+		? targetCommit
+		: findCleanVersionCommit(root, pkg.version, targetCommit);
+
+	if (!npmPublished) {
+		const currentHead = runGit(root, ["rev-parse", "HEAD"]).stdout.trim();
+		if (currentHead !== releaseCommit) {
+			runGit(root, ["checkout", "--quiet", "--detach", releaseCommit]);
+		}
+	}
+
 	const changelogText = readTextFile(root, CHANGELOG);
 	const lines = changelogText.split("\n");
 	const section = findVersionSection(lines, pkg.version);
@@ -317,18 +358,13 @@ async function finishVersion(
 	if (section.body.trim() === "") {
 		fail(`section for version "${pkg.version}" in CHANGELOG.md is empty.`);
 	}
-	const targetCommit = findVersionCommit(root, pkg.version);
 
 	if (!npmPublished) {
-		const currentHead = runGit(root, ["rev-parse", "HEAD"]).stdout.trim();
-		if (currentHead !== targetCommit) {
-			runGit(root, ["checkout", "--quiet", "--detach", targetCommit]);
-		}
 		runChecks(root);
 		publishNpm(root, pkg.name, pkg.version);
 	}
 	if (!releaseExists) {
-		createRelease(root, pkg.version, targetCommit, section.body.trim());
+		createRelease(root, pkg.version, releaseCommit, section.body.trim());
 	}
 	return 0;
 }
