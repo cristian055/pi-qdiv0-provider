@@ -600,8 +600,6 @@ export function registerResetOffer(pi: ResetOfferHost, options: ResetOfferOption
 					return;
 				}
 			}
-			// With no resets left there is nothing to redeem, watch or offer.
-			if (activeResets(baseline, now()).length === 0) return;
 			// With nothing spent this period a reset cannot help and nothing can come back.
 			if (creditsConsumed(baseline) === 0) return;
 

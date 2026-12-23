@@ -591,8 +591,8 @@ describe("interactive reset offer after a 402", () => {
 	it("never shows the modal with zero resets, zero spent credits, no UI or another provider", async () => {
 		const scenarios: Array<{ label: string; payload: Record<string, unknown>; hasUI?: boolean; provider?: string; expectModal: boolean; expectWait?: boolean }> = [
 			{ label: "consumed zero", payload: subscriptionsPayload({ available: 500 }), expectModal: false },
-			{ label: "zero resets", payload: subscriptionsPayload({ resets: [] }), expectModal: false },
-			{ label: "missing resets field", payload: subscriptionsPayloadWithoutResets(), expectModal: false },
+			{ label: "zero resets", payload: subscriptionsPayload({ resets: [] }), expectModal: false, expectWait: true },
+			{ label: "missing resets field", payload: subscriptionsPayloadWithoutResets(), expectModal: false, expectWait: true },
 			{ label: "other provider", payload: subscriptionsPayload(), provider: "other", expectModal: false },
 			{ label: "no UI", payload: subscriptionsPayload(), hasUI: false, expectModal: false, expectWait: true },
 		];
@@ -605,11 +605,12 @@ describe("interactive reset offer after a 402", () => {
 			const { host, failed } = offerHost();
 			registerResetOffer(host, offerOptions(fetchImpl, () => NOW));
 			const ui = offerCtx(NOT_NOW_OPTION, { hasUI: scenario.hasUI, provider: scenario.provider });
+			const waitersBefore = activeResetWaiters();
 			await failed(ui.ctx);
 			assert.equal(ui.selects.length, scenario.expectModal ? 1 : 0, scenario.label);
 			assert.equal(ui.confirms.length, 0, scenario.label);
 			assert.equal(calls.filter((c) => c.method === "POST").length, 0, scenario.label);
-			assert.equal(activeResetWaiters(), scenario.expectWait ? 1 : 0, scenario.label);
+			assert.equal(activeResetWaiters() - waitersBefore, scenario.expectWait ? 1 : 0, scenario.label);
 		}
 	});
 
