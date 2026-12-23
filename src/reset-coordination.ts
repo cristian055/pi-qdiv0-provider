@@ -197,6 +197,18 @@ export function creditsRestored(
 	if (check.required !== undefined && (fresh.available === undefined || fresh.available < check.required)) {
 		return false;
 	}
+	// A plan upgrade mid-period raises the allowance and what is available, while spent
+	// credits do not drop. Once read, the larger allowance is the baseline, so it cannot loop.
+	if (
+		snapshot?.allowance !== undefined &&
+		snapshot.available !== undefined &&
+		fresh.allowance !== undefined &&
+		fresh.available !== undefined &&
+		fresh.allowance > snapshot.allowance &&
+		fresh.available > snapshot.available
+	) {
+		return true;
+	}
 	if (snapshot) {
 		const spentBefore = creditsConsumed({ ...snapshot, resets: [] });
 		const spentNow = creditsConsumed({ ...fresh, resets: [] });
