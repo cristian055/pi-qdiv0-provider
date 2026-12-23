@@ -69,6 +69,7 @@ case "$1" in
   publish)
     VERSION="$(node -p 'require("./package.json").version')"
     printf '%s\\n' "$VERSION" >> "$FAKE_DIR/published.log"
+    git rev-parse HEAD >> "$FAKE_DIR/publish-heads.log"
     if [ "\${FAKE_NPM_PUBLISH_EXIT:-0}" != "0" ]; then
       echo "publish failed" >&2
       exit "$FAKE_NPM_PUBLISH_EXIT"
@@ -174,6 +175,7 @@ type Fixture = {
 	npmCalls(): string[];
 	ghCalls(): string[];
 	publishedVersions(): string[];
+	publishHeads(): string[];
 	releaseTags(): string[];
 	releaseFile(tag: string): string;
 	clone(): string;
@@ -368,6 +370,9 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
 		},
 		publishedVersions(): string[] {
 			return readLog("published.log");
+		},
+		publishHeads(): string[] {
+			return readLog("publish-heads.log");
 		},
 		releaseTags(): string[] {
 			const directory = join(stateDir, "releases");
@@ -737,6 +742,10 @@ describe("release script", () => {
 		assert.deepEqual(fixture.releaseTags(), ["v0.35.0"]);
 		assert.deepEqual(fixture.publishedVersions(), ["0.36.0"]);
 
+		fixture.write("src/marker.ts", "export const later = true;\n");
+		const laterCommit = fixture.commit("later change");
+		fixture.git(["push", "--quiet", "origin", "main"]);
+
 		const rerun = await fixture.run();
 
 		assert.equal(rerun.code, 0);
@@ -747,9 +756,12 @@ describe("release script", () => {
 				`Published ${PACKAGE_NAME}@0.36.0 to npm.\n` +
 				`Created GitHub release v0.36.0 on ${releaseCommit}.\n`,
 		);
-		assert.equal(fixture.remoteHead(), releaseCommit);
+		assert.notEqual(laterCommit, releaseCommit);
+		assert.equal(fixture.remoteHead(), laterCommit);
+		assert.equal(fixture.git(["rev-parse", "HEAD"]).trim(), releaseCommit);
 		assert.equal(JSON.parse(fixture.read("package.json")).version, "0.36.0");
 		assert.deepEqual(fixture.publishedVersions(), ["0.36.0", "0.36.0"]);
+		assert.deepEqual(fixture.publishHeads(), [releaseCommit, releaseCommit]);
 		assert.deepEqual(fixture.releaseTags(), ["v0.35.0", "v0.36.0"]);
 		assert.equal(
 			fixture.releaseFile("v0.36.0"),

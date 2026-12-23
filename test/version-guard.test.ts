@@ -304,6 +304,30 @@ describe("version guard", () => {
 		assert.equal(result.code, 0);
 	});
 
+	it("accepts a docs-only branch created before main released a new version", () => {
+		const repo = createRepo();
+		repo.write("package.json", packageJson("0.2.0"));
+		repo.write("CHANGELOG.md", changelog(""));
+		repo.write("src/index.ts", "export const value = 1;\n");
+		repo.write("README.md", "# fixture\n");
+		const git = (...args: string[]): string =>
+			execFileSync("git", args, { cwd: repo.repo, env: gitEnv, encoding: "utf8" });
+		repo.commit("base");
+		git("checkout", "--quiet", "-b", "feature");
+		repo.write("docs/usage.md", "Usage notes.\n");
+		repo.commit("add docs");
+		git("checkout", "--quiet", "main");
+		repo.write("package.json", packageJson("0.3.0"));
+		const base = repo.commit("release the next version on main");
+		git("checkout", "--quiet", "feature");
+
+		const result = runGuard(repo.repo, [base]);
+
+		assert.equal(result.stdout, "No changes under src/; CHANGELOG entry not required.\n");
+		assert.equal(result.stderr, "");
+		assert.equal(result.code, 0);
+	});
+
 	it("fails when the head version is unparsable", () => {
 		const repo = createRepo();
 		repo.write("package.json", packageJson("0.2.0"));

@@ -179,7 +179,7 @@ function main(argv: string[]): number {
 
 	const mergeBase = resolveMergeBase(baseRef);
 	const changedFiles = filesChangedSince(mergeBase);
-	const baseVersion = readVersion(baseRef);
+	const baseVersion = readVersion(mergeBase);
 	const headVersion = readVersion("HEAD");
 	parseVersion(baseVersion, "base");
 	parseVersion(headVersion, "head");
@@ -192,7 +192,7 @@ function main(argv: string[]): number {
 		return 1;
 	}
 
-	const lockChange = lockVersionChange(baseRef);
+	const lockChange = lockVersionChange(mergeBase);
 	if (lockChange !== null) {
 		console.error(
 			`package-lock.json version must not change in a pull request (base ${lockChange.base}, head ${lockChange.head}). ` +
@@ -216,7 +216,7 @@ function main(argv: string[]): number {
 		return 1;
 	}
 
-	const baseChangelogRaw = tryReadFileAt(baseRef, CHANGELOG);
+	const baseChangelogRaw = tryReadFileAt(mergeBase, CHANGELOG);
 	const baseUnreleased =
 		baseChangelogRaw === null ? null : findTopUnreleased(baseChangelogRaw.split("\n"));
 	if (!hasNewEntry(headUnreleased.entries, baseUnreleased?.entries ?? [])) {

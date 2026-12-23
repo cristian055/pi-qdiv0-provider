@@ -320,6 +320,10 @@ async function finishVersion(
 	const targetCommit = findVersionCommit(root, pkg.version);
 
 	if (!npmPublished) {
+		const currentHead = runGit(root, ["rev-parse", "HEAD"]).stdout.trim();
+		if (currentHead !== targetCommit) {
+			runGit(root, ["checkout", "--quiet", "--detach", targetCommit]);
+		}
 		runChecks(root);
 		publishNpm(root, pkg.name, pkg.version);
 	}
