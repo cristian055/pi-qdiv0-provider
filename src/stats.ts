@@ -154,8 +154,11 @@ export function parseModelsStorePrices(data: unknown): Map<string, ModelPrice> {
 		const input = nonNegative(cost.input);
 		const output = nonNegative(cost.output);
 		if (input === undefined || output === undefined) continue;
-		const free = entry.id.startsWith("unlimited:");
-		// Pi stores 0 for an unpublished subscription rate; unknown is not zero.
+		// Pi stores 0 for an unpublished subscription rate; unknown is not zero. A model with a
+		// bundled rate only saves 0 and 0 when the provider priced it so: it is included.
+		const free =
+			entry.id.startsWith("unlimited:") ||
+			(input === 0 && output === 0 && bundledPriceForModel(entry.id) !== undefined);
 		if (!free && (input === 0 || output === 0)) continue;
 		const price: ModelPrice = { input, output };
 		const cachedInput = nonNegative(cost.cacheRead);
@@ -233,6 +236,7 @@ function aggregateRange(
 	const models: ModelStats[] = [];
 	for (const [model, list] of groups) {
 		const resolved = book.price(model);
+		const included = resolved.price?.input === 0 && resolved.price.output === 0;
 		sources.add(resolved.source);
 		const acc = emptyAccum();
 		for (const record of list) {
@@ -241,12 +245,17 @@ function aggregateRange(
 				if (record.successful) target.successful += 1;
 				else target.failed += 1;
 				addTokens(target.tokens, record.tokens);
-				const priced = priceTokenCounts(resolved.price, {
-					input: record.tokens.input,
-					cachedInput: record.tokens.cacheRead,
-					cacheWrite: record.tokens.cacheWrite,
-					output: record.tokens.output,
-				});
+				// Usage charged before the model was included keeps the cost recorded then.
+				const charged = included && record.cost !== undefined && record.cost > 0 ? record.cost : undefined;
+				const priced =
+					charged === undefined
+						? priceTokenCounts(resolved.price, {
+								input: record.tokens.input,
+								cachedInput: record.tokens.cacheRead,
+								cacheWrite: record.tokens.cacheWrite,
+								output: record.tokens.output,
+							})
+						: { priced: true as const, cost: { total: charged }, baseline: charged };
 				if (priced.priced) {
 					target.estimated += priced.cost.total;
 					target.baseline += priced.baseline;

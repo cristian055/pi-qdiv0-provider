@@ -1,6 +1,12 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID, creditMap, isAllowedTier } from "./catalog.ts";
+import {
+	QDIV0_BASE_URL,
+	QDIV0_PROVIDER_ID,
+	SNAPSHOT_CREDITS,
+	creditMap,
+	isAllowedTier,
+} from "./catalog.ts";
 import {
 	errorText,
 	qdiv0Request,
@@ -308,14 +314,17 @@ function parseSavedCatalog(data: StorePayload | undefined, filter: Qdiv0ModelFil
 			continue;
 		}
 		const cost = asRecord(entry.cost) ?? {};
+		// A model with a bundled rate only saves 0 and 0 when the provider priced it so.
+		const included = cost.input === 0 && cost.output === 0 && SNAPSHOT_CREDITS.has(id);
+		const rate = included ? numberOrNull : positiveOrNull;
 		rows.push({
 			id,
 			name,
 			lane: "subscription",
-			unit: CHAT_PRICE_UNIT,
-			input: positiveOrNull(cost.input),
-			cachedInput: positiveOrNull(cost.cacheRead),
-			output: positiveOrNull(cost.output),
+			unit: included ? INCLUDED_UNIT : CHAT_PRICE_UNIT,
+			input: rate(cost.input),
+			cachedInput: rate(cost.cacheRead),
+			output: rate(cost.output),
 			hiddenInModelPicker,
 		});
 	}

@@ -62,7 +62,7 @@ The text report shows:
 
 ## Estimates and rate reliability
 
-Rates are the **currently available** qdiv0 rates, in order: live catalog prices, saved prices from Pi's `models-store.json`, then the bundled offline snapshot. `unlimited:` models are known free (`0` AI credits). Pricing math is shared with the spend view (`priceTokenCounts` in `src/spend.ts`); no budget logic is duplicated.
+Rates are the **currently available** qdiv0 rates, in order: live catalog prices, saved prices from Pi's `models-store.json`, then the bundled offline snapshot. `unlimited:` models are known free (`0` AI credits). A model priced at 0 input and 0 output is included in the plan; a saved `0`/`0` counts as that only when the model has a bundled rate (otherwise it stays unknown). For an included model, a record whose own `usage.cost` is above 0 was charged when it ran (for example before a plan upgrade) and keeps that cost. Pricing math is shared with the spend view (`priceTokenCounts` in `src/spend.ts`); no budget logic is duplicated.
 
 Estimates are local historical estimates at those current rates. They are **not billed charges, an account balance or a reconstruction of past invoices**; use `/qdiv0:credits` and `/qdiv0:balance` for account billing.
 

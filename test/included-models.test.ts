@@ -1,11 +1,13 @@
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadCatalog, QDIV0_BASE_URL } from "../src/catalog.ts";
 import { qdiv0ChatPricesResult } from "../src/model-prices.ts";
 import { createSpendTracker } from "../src/spend.ts";
+import { aggregateUsage } from "../src/stats.ts";
+import { readLocalUsage, type LocalUsageRecord } from "../src/stats-reader.ts";
 import { qdiv0WebSearchResult } from "../src/web-search.ts";
 
 const flash = "subscription:deepseek/deepseek-v4.1-flash-1214";
@@ -133,5 +135,74 @@ describe("models included in the plan (live 0 input and 0 output)", () => {
 
 	it("keeps the bundled fallback when the credits read fails", async () => {
 		assert.deepEqual((await piCosts(undefined)).get(glm), { input: 110, output: 440, cacheRead: 22, cacheWrite: 0 });
+	});
+});
+
+const unbundled = "subscription:acme/not-bundled";
+/** models-store.json rows as Pi saves them: 0 for an included model. */
+const savedStore = { models: [flash, unbundled].map((id) => ({ id, cost: zero })) };
+const usageRecord = (model: string, cost?: number): LocalUsageRecord => ({
+	entryId: `e_${model}_${cost}`,
+	timestamp: 1,
+	projectId: "p",
+	sessionId: "s",
+	source: "assistant",
+	kind: "chat",
+	model,
+	tokens: { input: 4000, output: 100, cacheRead: 1000, cacheWrite: 0, reasoning: 0, totalTokens: 5100 },
+	successful: true,
+	...(cost === undefined ? {} : { cost }),
+});
+const offlineStats = (records: LocalUsageRecord[]) =>
+	aggregateUsage(records, { period: "all", modelsStore: savedStore, livePrice: () => undefined }).overall;
+
+describe("included models without live prices in memory", () => {
+	it("reads a saved 0 as included when the model has a bundled price, unknown otherwise", () => {
+		const included = offlineStats([usageRecord(flash)]);
+		assert.deepEqual([included.estimatedCredits, included.unpricedRequests], [0, 0]);
+		assert.equal(offlineStats([usageRecord(unbundled)]).unpricedRequests, 1);
+	});
+
+	it("shows the same in the saved-catalog price list", async () => {
+		const offline = (async () => new Response(null, { status: 500 })) as typeof fetch;
+		const result = await qdiv0ChatPricesResult({ json: false, query: "", includePublic: false }, ctx as never, {
+			fetchImpl: offline,
+			readStoredCredential: async () => undefined,
+			modelsStore: savedStore,
+		});
+		assert.match(result.text, new RegExp(`${flash} · included in the plan · subscription`));
+		assert.match(result.text, new RegExp(`${unbundled} · in unknown · cached unknown · out unknown`));
+	});
+
+	it("keeps the cost Pi recorded for usage that was charged before the model was included", () => {
+		const stats = offlineStats([usageRecord(flash, 0.5), usageRecord(flash, 0)]);
+		assert.equal(stats.estimatedCredits, 0.5);
+		assert.equal(stats.baselineCredits, 0.5);
+		assert.equal(stats.unpricedRequests, 0);
+	});
+
+	it("ignores the recorded cost for a model that is not included now", () => {
+		const paid = aggregateUsage([usageRecord(flash, 0.5)], { period: "all", modelsStore: {} }).overall;
+		assert.notEqual(paid.estimatedCredits, 0.5);
+		assert.ok(paid.estimatedCredits > 0);
+	});
+
+	it("reads usage.cost.total from session records", async () => {
+		const root = join(agentDir, "sessions", "project");
+		mkdirSync(root, { recursive: true });
+		const usage = { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { total: 0.25 } };
+		const timestamp = "2026-03-15T12:00:00.000Z";
+		writeFileSync(
+			join(root, "s.jsonl"),
+			[
+				{ type: "session", id: "s1", timestamp, cwd: "/tmp/p" },
+				{ type: "message", id: "m1", timestamp, message: { role: "assistant", provider: "qdiv0", model: flash, usage, stopReason: "stop" } },
+				{ type: "usage", id: "u1", timestamp, provider: "qdiv0", model: flash, kind: "other", usage },
+			]
+				.map((line) => JSON.stringify(line))
+				.join("\n"),
+		);
+		const read = await readLocalUsage({ sessionsRoot: join(agentDir, "sessions") });
+		assert.deepEqual(read.records.map((record) => record.cost), [0.25, 0.25]);
 	});
 });
