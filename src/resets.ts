@@ -145,7 +145,9 @@ export function parseSubscriptions(payload: unknown): SubscriptionsSummary | und
 	const current = asRecord(record.current);
 	const credit = asRecord(current.model_credit);
 	if (Object.keys(credit).length === 0) return undefined;
-	const resets = parseResets(credit.banked_resets);
+	// The provider omits banked_resets when the account has none; only a present but
+	// malformed value is unknown.
+	const resets = Object.hasOwn(credit, "banked_resets") ? parseResets(credit.banked_resets) : [];
 	if (resets === undefined) return undefined;
 	const summary: SubscriptionsSummary = { resets };
 	const allowance = numeric(credit.allowance);

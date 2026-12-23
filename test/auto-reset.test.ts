@@ -52,6 +52,7 @@ interface ServerState {
 	postStatus: number;
 	posts: number;
 	gets: number;
+	omitBankedResets: boolean;
 }
 
 /** A mocked gateway: a successful redeem uses one reset and restores the full allowance. */
@@ -63,6 +64,7 @@ function server(initial: Partial<ServerState> = {}) {
 		postStatus: 204,
 		posts: 0,
 		gets: 0,
+		omitBankedResets: false,
 		...initial,
 	};
 	const fetchImpl = (async (input: unknown, init?: RequestInit) => {
@@ -70,19 +72,18 @@ function server(initial: Partial<ServerState> = {}) {
 		const method = init?.method ?? "GET";
 		if (url === subscriptionsUrl && method === "GET") {
 			state.gets += 1;
-			return json({
-				current: {
-					model_credit: {
-						allowance: state.allowance,
-						unit: "ai_credits",
-						available: state.available,
-						reserved: 0,
-						period_end: "2026-12-31T00:00:00Z",
-						banked_resets:
-							state.resets > 0 ? [{ remaining: state.resets, expires_at: "2027-01-10T00:00:00Z" }] : [],
-					},
-				},
-			});
+			const modelCredit: Record<string, unknown> = {
+				allowance: state.allowance,
+				unit: "ai_credits",
+				available: state.available,
+				reserved: 0,
+				period_end: "2026-12-31T00:00:00Z",
+			};
+			if (!state.omitBankedResets) {
+				modelCredit.banked_resets =
+					state.resets > 0 ? [{ remaining: state.resets, expires_at: "2027-01-10T00:00:00Z" }] : [];
+			}
+			return json({ current: { model_credit: modelCredit } });
 		}
 		if (url === redeemUrl && method === "POST") {
 			state.posts += 1;
@@ -322,6 +323,26 @@ describe("automatic reset at the 402 settle point", () => {
 		assert.equal(gateway.state.posts, 1);
 		assert.equal(sent.length, 1);
 		assert.equal(sent[0]?.options?.triggerTurn, true);
+	});
+
+	it("stops without a redeem, a wait or repeated lookups when the payload omits banked_resets", async () => {
+		const gateway = server({ resets: 0, available: 0, omitBankedResets: true });
+		const { host, failed, sent } = offerHost();
+		registerResetOffer(host, options(gateway.fetchImpl, () => NOW, memoryAutoResetStore(enabled())));
+		const ui = uiCtx();
+		await failed(ui.ctx);
+		assert.equal(gateway.state.posts, 0, "no redeem attempt without resets");
+		assert.equal(ui.selects.length, 0, "no modal offers a missing reset");
+		assert.equal(sent.length, 0);
+		assert.match(
+			ui.notifies.find((n) => /Automatic reset paused/.test(n.text))?.text ?? "",
+			/no reset used · 0 left\. No banked resets are available\./,
+		);
+		assert.equal(activeResetWaiters(), 0, "no session is left waiting for credits or a click");
+		const getsAfterFailure = gateway.state.gets;
+		assert.ok(getsAfterFailure <= 3, `at most the cached lookup, fresh read and guard read, got ${getsAfterFailure}`);
+		await new Promise((resolve) => setTimeout(resolve, 80));
+		assert.equal(gateway.state.gets, getsAfterFailure, "no polling loop runs after the failure");
 	});
 
 	it("keeps today's modal, now with the third option, when automatic resets are off", async () => {

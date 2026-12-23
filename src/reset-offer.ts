@@ -14,6 +14,7 @@ import {
 	activeResets,
 	buildResetOfferModal,
 	creditsConsumed,
+	formatLocalDateTime,
 	insufficientCreditsHint,
 	isInsufficientCreditsFailure,
 	requiredCreditsFromError,
@@ -122,17 +123,22 @@ const noStoredCredential: StoredCredentialReader = async () => undefined;
 
 const APPENDED_HINT_PATTERN =
 	/\nYou have \d+ banked resets? \(next expires [^)]*\)\. Run \/qdiv0:balance use-reset to restore spent credits\.$/;
+const APPENDED_RENEWAL_PATTERN = /\nAI credits renew on [^\n]*\.$/;
 
 /** The gateway message without any reset line this module appended to it. */
 function baseErrorMessage(message: string): string {
 	if (message.endsWith(`\n${ZERO_SPENT_LINE}`)) {
 		return message.slice(0, message.length - ZERO_SPENT_LINE.length - 1);
 	}
-	return message.replace(APPENDED_HINT_PATTERN, "");
+	return message.replace(APPENDED_HINT_PATTERN, "").replace(APPENDED_RENEWAL_PATTERN, "");
 }
 
 function alreadyRewritten(message: string): boolean {
-	return message.includes(INSUFFICIENT_CREDITS_HINT_FOOTER) || message.endsWith(ZERO_SPENT_LINE);
+	return (
+		message.includes(INSUFFICIENT_CREDITS_HINT_FOOTER) ||
+		message.endsWith(ZERO_SPENT_LINE) ||
+		APPENDED_RENEWAL_PATTERN.test(message)
+	);
 }
 
 async function resolveLookupKey(read?: StoredCredentialReader): Promise<string | undefined> {
@@ -218,8 +224,8 @@ async function cachedResetLookup(
  * Rewrites a 402 insufficient-AI-credits error message.
  *
  * With an interactive modal expected, the gateway message stays unchanged; with no UI
- * one short sentence is appended. Zero active resets, a failed lookup or a non-matching
- * message leave the message unchanged.
+ * one short sentence is appended. Zero active resets with a period end append the renewal
+ * date; a failed lookup or a non-matching message leaves the message unchanged.
  */
 export async function errorMessageWithResetHint(
 	message: string,
@@ -229,7 +235,11 @@ export async function errorMessageWithResetHint(
 	if (alreadyRewritten(message)) return message;
 	const summary = await cachedResetLookup(options.state, message, options);
 	const now = options.now ?? Date.now;
-	if (!summary || activeResets(summary, now()).length === 0) return message;
+	if (!summary) return message;
+	if (activeResets(summary, now()).length === 0) {
+		const renewal = formatLocalDateTime(summary.periodEnd);
+		return renewal ? `${message}\nAI credits renew on ${renewal}.` : message;
+	}
 	if (creditsConsumed(summary) === 0) return `${message}\n${ZERO_SPENT_LINE}`;
 	if (options.state?.interactive === true) return message;
 	const hint = insufficientCreditsHint(summary, now());
@@ -590,6 +600,8 @@ export function registerResetOffer(pi: ResetOfferHost, options: ResetOfferOption
 					return;
 				}
 			}
+			// With no resets left there is nothing to redeem, watch or offer.
+			if (activeResets(baseline, now()).length === 0) return;
 			// With nothing spent this period a reset cannot help and nothing can come back.
 			if (creditsConsumed(baseline) === 0) return;
 

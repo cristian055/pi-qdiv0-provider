@@ -449,7 +449,7 @@ const BALANCE_OUTPUT_SCHEMA = {
 		resets: {
 			type: ["array", "null"],
 			description:
-				"Active banked resets. null means the subscriptions lookup failed or returned no usable data: the count is unknown, NOT zero. Check resetsUnknown.",
+				"Active banked resets. A missing banked_resets field in the subscriptions payload means zero. null means the subscriptions lookup failed (HTTP or network error) or banked_resets was present but malformed: the count is unknown, NOT zero. Check resetsUnknown.",
 			items: {
 				type: "object",
 				required: ["remaining", "expiresAt"],
@@ -459,12 +459,12 @@ const BALANCE_OUTPUT_SCHEMA = {
 		resetsTotal: {
 			type: ["number", "null"],
 			description:
-				"Total active banked resets. null means unknown because the subscriptions lookup failed, NOT zero.",
+				"Total active banked resets. A missing banked_resets field means zero. null means unknown because the subscriptions lookup failed or banked_resets was malformed, NOT zero.",
 		},
 		resetsUnknown: {
 			type: "boolean",
 			description:
-				"True when the subscriptions lookup failed, so resets and resetsTotal are null (unknown, not zero). False when the count was read.",
+				"True when the subscriptions lookup failed or banked_resets was malformed, so resets and resetsTotal are null (unknown, not zero). False when the count was read, including when a missing field meant zero resets.",
 		},
 	},
 };

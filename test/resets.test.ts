@@ -68,6 +68,24 @@ function subscriptionsPayload(overrides: {
 	};
 }
 
+function subscriptionsPayloadWithoutResets(
+	overrides: Parameters<typeof subscriptionsPayload>[0] = {},
+): Record<string, unknown> {
+	const payload = subscriptionsPayload(overrides) as {
+		current: { model_credit: Record<string, unknown> };
+	};
+	delete payload.current.model_credit.banked_resets;
+	return payload;
+}
+
+function subscriptionsPayloadWithMalformedResets(): Record<string, unknown> {
+	const payload = subscriptionsPayload() as {
+		current: { model_credit: Record<string, unknown> };
+	};
+	payload.current.model_credit.banked_resets = [{ remaining: "many", expires_at: "not-a-date" }];
+	return payload;
+}
+
 function jsonResponse(body: unknown, status = 200): Response {
 	return new Response(JSON.stringify(body), {
 		status,
@@ -309,6 +327,95 @@ describe("qdiv0 balance banked resets", () => {
 		assert.equal(confirms.length, 0);
 		assert.equal(calls.filter((c) => c.init.method === "POST").length, 0);
 		assert.equal(calls.length, 1);
+	});
+
+	it("treats an omitted banked_resets field as zero resets in balance text and structured output", async () => {
+		process.env[QDIV0_USER_API_KEY_ENV] = fakeUserKey;
+		const calls: Call[] = [];
+		const result = await qdiv0BalanceResult(
+			"",
+			fakeCtx(),
+			options(
+				router(
+					{
+						[`GET ${balanceUrl}`]: { status: 200, body: { account_id: "acc_1", balance: 12.5 } },
+						[`GET ${subscriptionsUrl}`]: { status: 200, body: subscriptionsPayloadWithoutResets() },
+					},
+					calls,
+				),
+			),
+		);
+		assert.equal(result.level, "info");
+		assert.match(result.text, /Banked resets: 0/);
+		assert.ok(!result.text.includes("unknown"), "an omitted field is zero resets, not unknown");
+		assert.ok(!result.text.includes("use-reset"), "no redeem hint without resets");
+		const structured = result.structured as {
+			resets: unknown;
+			resetsTotal: unknown;
+			resetsUnknown: boolean;
+		};
+		assert.deepEqual(structured.resets, []);
+		assert.equal(structured.resetsTotal, 0);
+		assert.equal(structured.resetsUnknown, false);
+	});
+
+	it("keeps unknown resets only when banked_resets is present but malformed or the lookup fails", async () => {
+		process.env[QDIV0_USER_API_KEY_ENV] = fakeUserKey;
+		for (const [label, body] of [
+			["malformed array entries", subscriptionsPayloadWithMalformedResets()],
+			["null field", (() => {
+				const payload = subscriptionsPayload() as { current: { model_credit: Record<string, unknown> } };
+				payload.current.model_credit.banked_resets = null;
+				return payload;
+			})()],
+		] as const) {
+			const result = await qdiv0BalanceResult(
+				"",
+				fakeCtx(),
+				options(
+					router(
+						{
+							[`GET ${balanceUrl}`]: { status: 200, body: { account_id: "acc_1", balance: 12.5 } },
+							[`GET ${subscriptionsUrl}`]: { status: 200, body },
+						},
+						[],
+					),
+				),
+			);
+			assert.match(result.text, /Banked resets: unknown/, label);
+			const structured = result.structured as { resets: unknown; resetsTotal: unknown; resetsUnknown: boolean };
+			assert.equal(structured.resets, null, label);
+			assert.equal(structured.resetsTotal, null, label);
+			assert.equal(structured.resetsUnknown, true, label);
+		}
+	});
+
+	it("says there are no banked resets and changes nothing when banked_resets is omitted", async () => {
+		process.env[QDIV0_USER_API_KEY_ENV] = fakeUserKey;
+		for (const source of ["command", "tool"] as const) {
+			const calls: Call[] = [];
+			const confirms: ConfirmRecord[] = [];
+			const result = await qdiv0UseResetResult(
+				"",
+				confirmCtx({ confirms }),
+				options(
+					router(
+						{
+							[`GET ${subscriptionsUrl}`]: { status: 200, body: subscriptionsPayloadWithoutResets() },
+						},
+						calls,
+					),
+					{ source, confirmed: source === "tool" ? true : undefined },
+				),
+				undefined,
+			);
+			assert.match(result.text, /No banked resets available for this account; nothing was changed\./, source);
+			assert.equal(result.level, "warning", source);
+			assert.equal(result.outcome, "cancelled", source);
+			assert.equal(result.resetsLeft, 0, source);
+			assert.equal(confirms.length, 0, `${source}: no confirmation needed when none exist`);
+			assert.equal(calls.filter((call) => call.init.method === "POST").length, 0, source);
+		}
 	});
 
 	it("includes the new fields in --json under the existing redaction and size cap", async () => {
