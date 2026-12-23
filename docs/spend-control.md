@@ -21,7 +21,7 @@ The text report separates:
 
 Each category shows paid amounts only when the official price is known:
 
-- Chat and auxiliary calls compute input, cached-input and output costs from the gateway-reported usage and official token prices: live `/v1/billing/subscriptions/credits` prices when fetched, otherwise the bundled snapshot prices.
+- Chat and auxiliary calls compute input, cached-input and output costs from the gateway-reported usage and official token prices: live `/v1/billing/subscriptions/credits` prices when fetched, otherwise the bundled snapshot prices. A model the live list prices at 0 input and 0 output is included in the plan: every token of it, cached input included, costs 0.
 - `unlimited:` models are known free and cost `0` AI credits.
 - A paid model with no published price, a cached-input token count without a cached-input price, or a media call without reported price/usage is marked `unpriced` and its amount is shown as unknown. No amount is invented.
 - Media and deployment rows are recorded as `unpriced` because their per-request cost is not reported by the gateway; the deployment row keeps the known hourly price from the deployment or GPU confirmation when one exists (`hourly_price=…`) as visible price information, not measured spend.

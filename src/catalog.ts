@@ -209,6 +209,35 @@ export async function fetchModels(options: FetchOptions): Promise<Qdiv0ModelEntr
 	return payload.data as Qdiv0ModelEntry[];
 }
 
+/**
+ * A model the live credits list prices at 0 input and 0 output is included in the plan, so
+ * its cached input is 0 too. Everything follows the provider: no plan or model names here.
+ */
+export function creditMap(models: readonly unknown[]): Map<string, Qdiv0CreditEntry> {
+	const map = new Map<string, Qdiv0CreditEntry>();
+	for (const item of models as Qdiv0CreditEntry[]) {
+		if (item && typeof item.model === "string") map.set(item.model, item);
+	}
+	for (const [id, entry] of [...map]) {
+		if (!isIncludedCredit(entry)) continue;
+		map.set(id, { ...entry, cached_input_per_million: 0 });
+	}
+	return map;
+}
+
+function isIncludedCredit(entry: Qdiv0CreditEntry): boolean {
+	return entry.input_per_million === 0 && entry.output_per_million === 0;
+}
+
+/**
+ * The rates for one tool call: the live entry when the model is included in the plan,
+ * otherwise the bundled rate.
+ */
+export function usageCredit(modelId: string): Qdiv0CreditEntry | undefined {
+	const live = liveCreditPrice(modelId);
+	return live && isIncludedCredit(live) ? live : SNAPSHOT_CREDITS.get(modelId);
+}
+
 let liveCreditPrices: ReadonlyMap<string, Qdiv0CreditEntry> | undefined;
 
 /** Official live credit prices from the last successful catalog fetch, when available. */
@@ -234,13 +263,7 @@ export async function fetchCredits(options: FetchOptions): Promise<Map<string, Q
 	if (!payload || !Array.isArray(payload.models)) {
 		throw new Error("qdiv0 /billing/subscriptions/credits returned invalid payload");
 	}
-	const map = new Map<string, Qdiv0CreditEntry>();
-	for (const item of payload.models as Qdiv0CreditEntry[]) {
-		if (item && typeof item.model === "string") {
-			map.set(item.model, item);
-		}
-	}
-	return map;
+	return creditMap(payload.models);
 }
 
 export async function loadCatalog(options: LoadCatalogOptions): Promise<CatalogResult> {

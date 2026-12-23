@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID, isAllowedTier } from "./catalog.ts";
+import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID, creditMap, isAllowedTier } from "./catalog.ts";
 import {
 	errorText,
 	qdiv0Request,
@@ -33,6 +33,8 @@ export const CHAT_PRICE_UNIT = "AI credits per 1M tokens" as const;
 export const PUBLIC_PRICE_UNIT = "EUR per 1M tokens" as const;
 /** Unit of the included `unlimited:` lane. */
 export const FREE_UNIT = "free (included)" as const;
+/** Unit of a `subscription:` model the provider currently prices at 0. */
+const INCLUDED_UNIT = "included in the plan" as const;
 /** Marker for a chat model the user's model filter keeps out of `/model`. */
 export const HIDDEN_IN_MODEL_MARKER = "hidden in /model" as const;
 
@@ -158,11 +160,7 @@ function parseCredits(payload: unknown): Map<string, CreditEntry> {
 		throw new Error("qdiv0 chat prices request returned an invalid credits payload");
 	}
 	const credits = new Map<string, CreditEntry>();
-	for (const raw of record.models) {
-		const entry = asRecord(raw);
-		if (!entry) continue;
-		const model = stringOrUndefined(entry.model);
-		if (!model) continue;
+	for (const [model, entry] of creditMap(record.models)) {
 		credits.set(model, {
 			name: stringOrUndefined(entry.name),
 			input: numberOrNull(entry.input_per_million),
@@ -203,7 +201,7 @@ function liveChatRows(
 			id,
 			name,
 			lane: "subscription",
-			unit: CHAT_PRICE_UNIT,
+			unit: credit?.input === 0 && credit.output === 0 ? INCLUDED_UNIT : CHAT_PRICE_UNIT,
 			input: credit?.input ?? null,
 			cachedInput: credit?.cachedInput ?? null,
 			output: credit?.output ?? null,
@@ -524,7 +522,9 @@ function publicHeader(
 
 function formatChatRow(row: PriceRow): string {
 	const parts = [row.name, row.id];
-	if (row.lane === "unlimited") {
+	if (row.unit === INCLUDED_UNIT) {
+		parts.push(INCLUDED_UNIT, row.lane);
+	} else if (row.lane === "unlimited") {
 		parts.push(FREE_UNIT, "unlimited");
 	} else {
 		parts.push(

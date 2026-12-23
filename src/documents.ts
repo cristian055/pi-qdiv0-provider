@@ -1,6 +1,6 @@
 import { readFile, stat } from "node:fs/promises";
 import { basename, resolve } from "node:path";
-import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID, SNAPSHOT_CREDITS } from "./catalog.ts";
+import { QDIV0_BASE_URL, QDIV0_PROVIDER_ID, usageCredit } from "./catalog.ts";
 import { classifyLimitFailure, isLimitFailure, limitFailureMessage } from "./concurrency.ts";
 import { errorText, type Qdiv0KeyContext } from "./http.ts";
 import { beginQdiv0Request, endQdiv0Request } from "./in-flight.ts";
@@ -418,7 +418,7 @@ function buildUsageRecord(
 			: requestedModel;
 	const creditInfo = responseModel.startsWith("unlimited:")
 		? undefined
-		: SNAPSHOT_CREDITS.get(responseModel);
+		: usageCredit(responseModel);
 
 	const inputCost = creditInfo ? (inputTokens * creditInfo.input_per_million) / 1_000_000 : 0;
 	const outputCost = creditInfo ? (outputTokens * creditInfo.output_per_million) / 1_000_000 : 0;
