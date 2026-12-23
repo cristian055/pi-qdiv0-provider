@@ -1,5 +1,8 @@
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { after, afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { QDIV0_BASE_URL } from "../src/catalog.ts";
 import { getSnapshotModels, QDIV0_USER_API_KEY_ENV, createQdiv0Provider } from "../src/provider.ts";
 import {
@@ -27,6 +30,18 @@ import {
 	type ResetOfferHost,
 	type ResetOfferOptions,
 } from "../src/reset-offer.ts";
+
+// Some paths here construct the provider or reset hint helpers without an autoReset
+// store; isolate the agent directory so nothing reads the real qdiv0.json.
+const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
+const emptyAgentDir = mkdtempSync(join(tmpdir(), "qdiv0-insufficient-credits-agent-"));
+process.env.PI_CODING_AGENT_DIR = emptyAgentDir;
+
+after(() => {
+	rmSync(emptyAgentDir, { recursive: true, force: true });
+	if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+	else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
+});
 
 const fakeUserKey = "uk_dummy_do_not_leak_901";
 const accountKey = "tk_dummy_account_do_not_leak_902";

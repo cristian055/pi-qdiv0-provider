@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { after, afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -32,6 +32,18 @@ import {
 	type ResetOfferOptions,
 } from "../src/reset-offer.ts";
 import { qdiv0UseResetResult } from "../src/resets.ts";
+
+// The reset offer reads the autoReset setting from the agent directory's qdiv0.json.
+// Isolate it in an empty temp directory so the suite never reads the real Pi agent directory.
+const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
+const emptyAgentDir = mkdtempSync(join(tmpdir(), "qdiv0-cross-session-agent-"));
+process.env.PI_CODING_AGENT_DIR = emptyAgentDir;
+
+after(() => {
+	rmSync(emptyAgentDir, { recursive: true, force: true });
+	if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+	else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
+});
 
 const fakeUserKey = "uk_dummy_do_not_leak_731";
 const subscriptionsUrl = `${QDIV0_BASE_URL}/billing/subscriptions`;
