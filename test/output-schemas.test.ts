@@ -464,6 +464,7 @@ describe("structured output for data tools", () => {
 		const spend = await spendTools.get("qdiv0_spend").execute("r_spend", {}, undefined, undefined, {});
 		assert.notEqual(spend.isError, true);
 		assert.equal(spend.structuredContent.turns.length, 2, "spend returns every turn, no slice");
+		assert.equal(spend.structuredContent.budget.aiCredits, 10, "structured spend preserves the budget");
 		validated.push(["qdiv0_spend", spend.structuredContent, spendTools.get("qdiv0_spend").outputSchema]);
 
 		assert.equal(validated.length, 10, "all eight tools, with models price, catalog and public payloads, are validated");

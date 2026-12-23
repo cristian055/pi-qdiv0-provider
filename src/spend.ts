@@ -681,7 +681,7 @@ export interface PointResult {
 export function qdiv0SpendResult(args: string, tracker: SpendTracker = getActiveSpendTracker()): PointResult {
 	const json = args.split(/\s+/).includes("--json");
 	const summary = tracker.summary();
-	const structured = { session: summary.session, turns: summary.turns };
+	const structured = { budget: summary.budget, session: summary.session, turns: summary.turns };
 	if (json) {
 		return { text: JSON.stringify(summary, null, 2), level: "info", structured };
 	}
@@ -863,8 +863,9 @@ export interface Qdiv0SpendToolDefinition {
 
 const SPEND_OUTPUT_SCHEMA = {
 	type: "object",
-	required: ["session", "turns"],
+	required: ["budget", "session", "turns"],
 	properties: {
+		budget: { type: "object", properties: { aiCredits: { type: "number" } } },
 		session: {
 			type: "object",
 			required: ["requests", "turns", "tokens", "aiCredits", "eur"],
