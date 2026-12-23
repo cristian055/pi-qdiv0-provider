@@ -903,18 +903,21 @@ export function registerSpendTools(
 						},
 					],
 					details: undefined,
+					isError: true,
 				};
 			}
 			if (params.off !== undefined && params.off !== null && typeof params.off !== "boolean") {
 				return {
 					content: [{ type: "text" as const, text: "Invalid qdiv0_budget input: off must be true or false. Nothing was changed." }],
 					details: undefined,
+					isError: true,
 				};
 			}
 			if (hasLimit && (typeof params.limit !== "number" || !Number.isFinite(params.limit) || params.limit < 0)) {
 				return {
 					content: [{ type: "text" as const, text: `Invalid soft budget. ${SPEND_BUDGET_USAGE} Nothing was changed.` }],
 					details: undefined,
+					isError: true,
 				};
 			}
 			if (!wantsOff && !hasLimit) {
@@ -943,7 +946,7 @@ export function registerSpendTools(
 				signal,
 			});
 			if (!gate.ok) {
-				return { content: [{ type: "text" as const, text: gate.text }], details: undefined };
+				return { content: [{ type: "text" as const, text: gate.text }], details: undefined, isError: true };
 			}
 			const result = qdiv0BudgetResult(wantsOff ? "off" : String(params.limit), tracker());
 			return { content: [{ type: "text" as const, text: result.text }], details: undefined };

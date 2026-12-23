@@ -465,7 +465,11 @@ export function registerStatsTools(
 				{ query: typeof params.query === "string" ? params.query : "", json: params.json === true },
 				options,
 			);
-			return { content: [{ type: "text" as const, text: result.text }], details: undefined };
+			return {
+				content: [{ type: "text" as const, text: result.text }],
+				details: undefined,
+				...(result.level !== "info" ? { isError: true } : {}),
+			};
 		},
 	});
 }

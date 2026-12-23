@@ -675,7 +675,11 @@ export function registerSpeechTools(
 		parameters: SPEECH_PARAMETERS,
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const result = await runSpeech(params as Qdiv0SpeechParams, ctx, options, signal);
-			return { content: [{ type: "text" as const, text: result.text }], details: undefined };
+			return {
+				content: [{ type: "text" as const, text: result.text }],
+				details: undefined,
+				...(result.level !== "info" ? { isError: true } : {}),
+			};
 		},
 	});
 }

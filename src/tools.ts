@@ -65,6 +65,8 @@ interface GpusToolParams {
 export interface Qdiv0ToolResult {
 	content: Array<{ type: "text"; text: string }>;
 	details: undefined;
+	/** True when the call did not do what was asked, so codemode scripts reject. */
+	isError?: boolean;
 }
 
 export interface Qdiv0ToolDefinition {
@@ -104,8 +106,10 @@ function gpusArgs(params: GpusToolParams): string {
 	return args.join(" ");
 }
 
-function textResult(text: string): Qdiv0ToolResult {
-	return { content: [{ type: "text", text }], details: undefined };
+function textResult(text: string, isError = false): Qdiv0ToolResult {
+	const result: Qdiv0ToolResult = { content: [{ type: "text", text }], details: undefined };
+	if (isError) result.isError = true;
+	return result;
 }
 
 /**
@@ -122,7 +126,8 @@ export function registerDeploymentsTools(
 		description: DEPLOYMENTS_DESCRIPTION,
 		parameters: DEPLOYMENTS_PARAMETERS,
 		async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
-			return textResult((await qdiv0DeploymentsResult(ctx, options)).text);
+			const result = await qdiv0DeploymentsResult(ctx, options);
+			return textResult(result.text, result.level !== "info");
 		},
 	});
 
@@ -132,7 +137,8 @@ export function registerDeploymentsTools(
 		description: GPUS_DESCRIPTION,
 		parameters: GPUS_PARAMETERS,
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			return textResult((await qdiv0GpusResult(gpusArgs(params), ctx, options)).text);
+			const result = await qdiv0GpusResult(gpusArgs(params), ctx, options);
+			return textResult(result.text, result.level !== "info");
 		},
 	});
 }

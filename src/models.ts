@@ -424,8 +424,13 @@ interface Qdiv0ModelsToolDefinition {
 	): Promise<{ content: { type: "text"; text: string }[]; details: undefined }>;
 }
 
-function textResult(value: string) {
-	return { content: [{ type: "text" as const, text: value }], details: undefined };
+function textResult(value: string, isError = false) {
+	const result: { content: { type: "text"; text: string }[]; details: undefined; isError?: boolean } = {
+		content: [{ type: "text" as const, text: value }],
+		details: undefined,
+	};
+	if (isError) result.isError = true;
+	return result;
 }
 
 export function registerModelsTools(
@@ -462,7 +467,7 @@ export function registerModelsTools(
 		},
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const result = await qdiv0ModelsResult(modelsArgs(params as Qdiv0ModelsToolParams), ctx, options);
-			return textResult(result.text);
+			return textResult(result.text, result.level !== "info");
 		},
 	});
 
@@ -480,7 +485,7 @@ export function registerModelsTools(
 		},
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const result = await qdiv0ServingResult(servingArgs(params as Qdiv0ServingToolParams), ctx, options);
-			return textResult(result.text);
+			return textResult(result.text, result.level !== "info");
 		},
 	});
 }

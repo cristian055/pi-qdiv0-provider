@@ -178,8 +178,13 @@ const SCALE_PARAMETERS: ToolParameters = {
 	additionalProperties: false,
 };
 
-function toolText(text: string) {
-	return { content: [{ type: "text" as const, text }], details: undefined };
+function toolText(text: string, isError = false) {
+	const result: { content: { type: "text"; text: string }[]; details: undefined; isError?: boolean } = {
+		content: [{ type: "text" as const, text }],
+		details: undefined,
+	};
+	if (isError) result.isError = true;
+	return result;
 }
 
 export function registerScaleTools(
@@ -194,9 +199,9 @@ export function registerScaleTools(
 		parameters: SCALE_PARAMETERS,
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const id = typeof params.id === "string" ? params.id.trim() : "";
-			if (id.length === 0 || /\s/.test(id)) return toolText("A single deployment id is required.");
+			if (id.length === 0 || /\s/.test(id)) return toolText("A single deployment id is required.", true);
 			if (typeof params.replicas !== "number" || !Number.isInteger(params.replicas)) {
-				return toolText(`replicas must be an integer from 0 to ${MAX_REPLICAS}.`);
+				return toolText(`replicas must be an integer from 0 to ${MAX_REPLICAS}.`, true);
 			}
 			const result = await qdiv0ScaleResult(
 				`${id} ${params.replicas}`,
@@ -204,7 +209,7 @@ export function registerScaleTools(
 				{ ...options, source: "tool", confirmed: params.confirmed === true },
 				signal,
 			);
-			return toolText(result.text);
+			return toolText(result.text, result.level !== "info");
 		},
 	});
 }

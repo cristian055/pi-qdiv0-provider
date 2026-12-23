@@ -79,6 +79,8 @@ const WEB_SEARCH_PROMPT_GUIDELINES = [
 export interface Qdiv0WebSearchResultText {
 	text: string;
 	level: "info" | "warning" | "error";
+	/** True when a warning-level result is a failure (invalid arguments, missing key, declined confirmation). */
+	toolError?: boolean;
 }
 
 export interface Qdiv0WebSearchOptions {
@@ -937,8 +939,10 @@ async function runInferenceSearch(
 	return cancelledOutcome();
 }
 
-function textResult(text: string): Qdiv0ToolResult {
-	return { content: [{ type: "text", text }], details: undefined };
+function textResult(text: string, isError = false): Qdiv0ToolResult {
+	const result: Qdiv0ToolResult = { content: [{ type: "text", text }], details: undefined };
+	if (isError) result.isError = true;
+	return result;
 }
 
 /**
@@ -953,7 +957,7 @@ export async function qdiv0WebSearchResult(
 ): Promise<Qdiv0WebSearchResultText> {
 	const validated = validateSearchParams(params);
 	if ("error" in validated) {
-		return { text: validated.error, level: "warning" };
+		return { text: validated.error, level: "warning", toolError: true };
 	}
 
 	const resolvedKey = await resolveQdiv0UserKey(ctx, options.readStoredCredential);
@@ -961,6 +965,7 @@ export async function qdiv0WebSearchResult(
 		return {
 			text: `No qdiv0 API key configured. Run \`/login qdiv0\` or set ${QDIV0_API_KEY_ENV}.`,
 			level: "warning",
+			toolError: true,
 		};
 	}
 
@@ -1042,7 +1047,7 @@ export async function qdiv0WebSearchResult(
 			source: "command",
 			signal: options.signal,
 		});
-		if (!gate.ok) return { text: gate.text, level: gate.level };
+		if (!gate.ok) return { text: gate.text, level: gate.level, toolError: true };
 	}
 	const inference = await runInferenceSearch(
 		fetchFn,
@@ -1165,7 +1170,7 @@ export function registerWebSearchTools(
 				appendUsage,
 				signal,
 			});
-			return textResult(result.text);
+			return textResult(result.text, result.level === "error" || result.toolError === true);
 		},
 	});
 }

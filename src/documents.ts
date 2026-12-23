@@ -762,7 +762,12 @@ export function registerDocumentTools(
 				signal,
 				appendUsage,
 			});
-			return { content: [{ type: "text", text: result.text }], details: undefined };
+			const toolResult: { content: { type: "text"; text: string }[]; details: undefined; isError?: boolean } = {
+				content: [{ type: "text", text: result.text }],
+				details: undefined,
+			};
+			if (!result.ok) toolResult.isError = true;
+			return toolResult;
 		},
 	});
 }

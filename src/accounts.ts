@@ -405,8 +405,10 @@ export function registerAccountsCommands(
 	});
 }
 
-function textResult(value: string): Qdiv0ToolResult {
-	return { content: [{ type: "text", text: value }], details: undefined };
+function textResult(value: string, isError = false): Qdiv0ToolResult {
+	const result: Qdiv0ToolResult = { content: [{ type: "text", text: value }], details: undefined };
+	if (isError) result.isError = true;
+	return result;
 }
 
 const JSON_PARAMETERS = {
@@ -433,7 +435,8 @@ export function registerAccountsTools(
 		parameters: JSON_PARAMETERS,
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const args = params.json === true ? JSON_FLAG : "";
-			return textResult((await qdiv0MeResult(args, ctx, options)).text);
+			const result = await qdiv0MeResult(args, ctx, options);
+			return textResult(result.text, result.level !== "info");
 		},
 	});
 
@@ -445,7 +448,9 @@ export function registerAccountsTools(
 		parameters: JSON_PARAMETERS,
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const args = params.json === true ? JSON_FLAG : "";
-			return textResult((await qdiv0AccountsResult(args, ctx, options)).text);
+			const result = await qdiv0AccountsResult(args, ctx, options);
+			const failed = result.level === "error" || result.text === MISSING_KEY_MESSAGE;
+			return textResult(result.text, failed);
 		},
 	});
 }

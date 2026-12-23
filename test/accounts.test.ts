@@ -385,6 +385,25 @@ describe("/qdiv0:accounts", () => {
 		assertNoKeys(out?.content[0]?.text ?? "");
 	});
 
+	it("treats an empty account list as a valid answer, not a tool error", async () => {
+		const tools = new Map<string, { execute: (...args: unknown[]) => Promise<{ content: Array<{ text: string }>; isError?: boolean }> }>();
+		const { fetchImpl } = routedFetch({
+			accounts: jsonResponse({ memberships: [] }),
+			current: jsonResponse({ error: "not found" }, 404),
+		});
+		registerAccountsTools(
+			{
+				registerTool(tool) {
+					tools.set(tool.name, tool as never);
+				},
+			},
+			{ fetchImpl, readStoredCredential: noStoredCredential },
+		);
+		const out = await tools.get("qdiv0_accounts")?.execute("call-1", {}, undefined, undefined, makeCtx());
+		assert.equal(out?.content[0]?.text, "No qdiv0 accounts were found for this personal key.");
+		assert.notEqual(out?.isError, true);
+	});
+
 	it("returns the limited fallback as JSON when json is requested", async () => {
 		const { fetchImpl } = routedFetch({
 			accounts: jsonResponse({ error: "missing credentials" }, 401),

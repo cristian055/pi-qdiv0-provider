@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import qdiv0Extension from "../src/index.ts";
 import type { Qdiv0Provider } from "../src/provider.ts";
+import { QDIV0_API_KEY_ENV, QDIV0_USER_API_KEY_ENV } from "../src/provider.ts";
 
 const commands = [
 	"credits", "spend", "budget", "stats", "deployments", "gpus", "me", "accounts", "account-use", "models", "serving", "serving-create",
@@ -153,5 +154,138 @@ describe("extension wiring", () => {
 			if (savedTimeout === undefined) delete process.env.QDIV0_DOCUMENT_TIMEOUT_MS;
 			else process.env.QDIV0_DOCUMENT_TIMEOUT_MS = savedTimeout;
 		}
+	});
+});
+
+describe("tool error signalling", () => {
+	it("marks every tool failure with isError", async () => {
+		const savedAccount = process.env[QDIV0_API_KEY_ENV];
+		const savedUser = process.env[QDIV0_USER_API_KEY_ENV];
+		delete process.env[QDIV0_API_KEY_ENV];
+		delete process.env[QDIV0_USER_API_KEY_ENV];
+		try {
+			const { registeredTools } = await load();
+			const noKeyCtx = {
+				hasUI: false,
+				ui: { confirm: async () => true },
+				modelRegistry: {
+					getApiKeyForProvider: async () => undefined,
+					getProviderAuth: async () => undefined,
+				},
+			};
+			const withKeyCtx = {
+				hasUI: false,
+				ui: { confirm: async () => true },
+				modelRegistry: {
+					getApiKeyForProvider: async () => "uk_dummy_do_not_leak_wiring_111",
+					getProviderAuth: async () => undefined,
+				},
+			};
+			const failing: Array<[string, Record<string, unknown>, unknown]> = [
+				["qdiv0_deployments", {}, noKeyCtx],
+				["qdiv0_gpus", { limit: "abc" }, withKeyCtx],
+				["qdiv0_read_document", {}, withKeyCtx],
+				["qdiv0_web_search", {}, withKeyCtx],
+				["qdiv0_budget", { limit: 1, off: true }, withKeyCtx],
+				["qdiv0_stats", { query: "model /etc/passwd" }, withKeyCtx],
+				["qdiv0_me", {}, noKeyCtx],
+				["qdiv0_accounts", {}, noKeyCtx],
+				["qdiv0_models", { public: true, catalog: true }, noKeyCtx],
+				["qdiv0_serving", {}, noKeyCtx],
+				["qdiv0_serving_create", { name: "n", instance_id: "inst_1" }, withKeyCtx],
+				["qdiv0_balance", {}, noKeyCtx],
+				["qdiv0_pricing", { kind: "bogus" }, withKeyCtx],
+				["qdiv0_deployment", { id: "" }, withKeyCtx],
+				["qdiv0_usage", { id: "" }, withKeyCtx],
+				["qdiv0_create", {}, withKeyCtx],
+				["qdiv0_start", {}, withKeyCtx],
+				["qdiv0_stop", {}, withKeyCtx],
+				["qdiv0_delete", {}, withKeyCtx],
+				["qdiv0_update", { id: "" }, withKeyCtx],
+				["qdiv0_preview", { id: "" }, withKeyCtx],
+				["qdiv0_scale", { id: "inst_1", replicas: 99 }, withKeyCtx],
+				["qdiv0_keys", {}, noKeyCtx],
+				["qdiv0_key_create", {}, withKeyCtx],
+				["qdiv0_key_revoke", {}, withKeyCtx],
+				["qdiv0_wait", { id: "" }, withKeyCtx],
+				["qdiv0_use_reset", {}, withKeyCtx],
+				["qdiv0_video", {}, withKeyCtx],
+				["qdiv0_image", {}, withKeyCtx],
+				["qdiv0_image_edit", {}, withKeyCtx],
+				["qdiv0_speech", {}, withKeyCtx],
+				["qdiv0_transcribe", {}, withKeyCtx],
+			];
+			const expected = [...tools, "qdiv0_read_document", "qdiv0_web_search"].filter((name) => name !== "qdiv0_spend");
+			assert.deepEqual(
+				failing.map(([name]) => name).sort(),
+				expected.sort(),
+				"every tool except qdiv0_spend (which has no failure path) is listed",
+			);
+			for (const [name, params, ctx] of failing) {
+				const tool = registeredTools.get(name);
+				assert.ok(tool, `${name} registered`);
+				const out = await tool.execute("fail_1", params, undefined, undefined, ctx);
+				assert.equal(out.isError, true, `${name} must set isError: true (got ${JSON.stringify(out.content?.[0]?.text)})`);
+			}
+		} finally {
+			if (savedAccount === undefined) delete process.env[QDIV0_API_KEY_ENV];
+			else process.env[QDIV0_API_KEY_ENV] = savedAccount;
+			if (savedUser === undefined) delete process.env[QDIV0_USER_API_KEY_ENV];
+			else process.env[QDIV0_USER_API_KEY_ENV] = savedUser;
+		}
+	});
+
+	it("marks a declined confirmation with isError and changes nothing", async () => {
+		const { registeredTools, calls } = await load();
+		const ctx = {
+			hasUI: true,
+			ui: { confirm: async () => false },
+			modelRegistry: {
+				getApiKeyForProvider: async () => "uk_dummy_do_not_leak_wiring_111",
+				getProviderAuth: async () => undefined,
+			},
+		};
+		const out = await registeredTools.get("qdiv0_delete").execute(
+			"declined_1",
+			{ id: "inst_1", confirmed: true },
+			undefined,
+			undefined,
+			ctx,
+		);
+		assert.equal(out.isError, true);
+		assert.doesNotMatch(out.content[0].text, /Deleted deployment/);
+		assert.deepEqual(calls.filter((c) => !c.startsWith("GET ")), []);
+	});
+
+	it("marks HTTP and network failures with isError", async () => {
+		const ctx = {
+			hasUI: false,
+			ui: { confirm: async () => true },
+			modelRegistry: {
+				getApiKeyForProvider: async () => "uk_dummy_do_not_leak_wiring_111",
+				getProviderAuth: async () => undefined,
+			},
+		};
+		const httpError = await load((async () => new Response("boom", { status: 500 })) as typeof fetch);
+		const httpOut = await httpError.registeredTools.get("qdiv0_deployments").execute("http_1", {}, undefined, undefined, ctx);
+		assert.equal(httpOut.isError, true, "HTTP 500 must set isError");
+
+		const network = await load((async () => {
+			throw new Error("network down");
+		}) as typeof fetch);
+		const netOut = await network.registeredTools.get("qdiv0_deployments").execute("net_1", {}, undefined, undefined, ctx);
+		assert.equal(netOut.isError, true, "network error must set isError");
+	});
+
+	it("does not set isError on a successful local report", async () => {
+		const { registeredTools } = await load();
+		const spend = await registeredTools.get("qdiv0_spend").execute("ok_1", {}, undefined, undefined, {
+			modelRegistry: {},
+		});
+		assert.notEqual(spend.isError, true);
+		const budget = await registeredTools.get("qdiv0_budget").execute("ok_2", {}, undefined, undefined, {
+			modelRegistry: {},
+		});
+		assert.notEqual(budget.isError, true);
 	});
 });

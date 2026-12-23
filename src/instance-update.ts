@@ -335,6 +335,7 @@ interface ToolParameters {
 export interface InstanceUpdateToolResult {
 	content: Array<{ type: "text"; text: string }>;
 	details: undefined;
+	isError?: boolean;
 }
 
 export interface InstanceUpdateToolDefinition {
@@ -391,8 +392,10 @@ const UPDATE_PARAMETERS: ToolParameters = {
 	additionalProperties: false,
 };
 
-function toolText(text: string): InstanceUpdateToolResult {
-	return { content: [{ type: "text", text }], details: undefined };
+function toolText(text: string, isError = false): InstanceUpdateToolResult {
+	const result: InstanceUpdateToolResult = { content: [{ type: "text", text }], details: undefined };
+	if (isError) result.isError = true;
+	return result;
 }
 
 function toolArgs(params: Record<string, unknown>, includeUpdateFields: boolean): string | InstanceUpdateResult {
@@ -431,7 +434,7 @@ export function registerInstanceUpdateTools(
 		parameters: UPDATE_PARAMETERS,
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const args = toolArgs(params, true);
-			if (typeof args !== "string") return toolText(args.text);
+			if (typeof args !== "string") return toolText(args.text, args.level !== "info");
 			const result = await qdiv0UpdateResult(
 				args,
 				ctx,
@@ -439,7 +442,7 @@ export function registerInstanceUpdateTools(
 				{ source: "tool", confirmed: params.confirmed === true },
 				signal,
 			);
-			return toolText(result.text);
+			return toolText(result.text, result.level !== "info");
 		},
 	});
 
@@ -451,8 +454,9 @@ export function registerInstanceUpdateTools(
 		parameters: PREVIEW_PARAMETERS,
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const args = toolArgs(params, false);
-			if (typeof args !== "string") return toolText(args.text);
-			return toolText((await qdiv0PreviewResult(args, ctx, options, signal)).text);
+			if (typeof args !== "string") return toolText(args.text, args.level !== "info");
+			const result = await qdiv0PreviewResult(args, ctx, options, signal);
+			return toolText(result.text, result.level !== "info");
 		},
 	});
 }

@@ -141,7 +141,7 @@ interface RegisteredTool {
 		signal: AbortSignal | undefined,
 		onUpdate: unknown,
 		ctx: Qdiv0KeyContext,
-	): Promise<{ content: Array<{ type: "text"; text: string }>; details: undefined }>;
+	): Promise<{ content: Array<{ type: "text"; text: string }>; details: undefined; isError?: boolean }>;
 }
 
 function fakeProvider(): Qdiv0Provider {
@@ -1305,6 +1305,24 @@ describe("qdiv0_web_search inference reliability (S3)", () => {
 			toolResult.content[0]!.text,
 			`Route: model (${DEFAULT_WEB_SEARCH_MODEL})\nWarning: No search results found`,
 		);
+		assert.notEqual(toolResult.isError, true, "a valid empty answer is not a tool error");
+	});
+
+	it("marks invalid arguments as a tool error and leaves a suspect raw answer as a warning", async () => {
+		const { fetchImpl } = makeFetch(() => jsonResponse({ output_text: "unused" }));
+		const tool = registerForTest(searchOptions(fetchImpl));
+		const invalid = await tool.execute("call-invalid", {}, undefined, undefined, makeCtx(fakeAccountKey));
+		assert.equal(invalid.isError, true);
+		assert.match(invalid.content[0]!.text, /Invalid value for query/);
+
+		const noResults = await tool.execute(
+			"call-empty-query",
+			{ query: "   " },
+			undefined,
+			undefined,
+			makeCtx(fakeAccountKey),
+		);
+		assert.equal(noResults.isError, true);
 	});
 
 	it("reports usage through pi.appendUsage matching the document tool and works with free and paid models", async () => {
@@ -1622,6 +1640,7 @@ describe("qdiv0_web_search weak-provider guard (hardening S1)", () => {
 			makeCtx(fakePersonalKey),
 		);
 		assert.equal(toolResult.content[0]!.text, expected);
+		assert.notEqual(toolResult.isError, true, "a warning with a usable raw result is not a tool error");
 	});
 
 	it("keeps the first suspect text and reports both lanes when the weak-provider retry fails outright", async () => {

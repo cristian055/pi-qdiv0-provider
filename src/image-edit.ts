@@ -689,7 +689,11 @@ export function registerImageEditTools(
 		parameters: IMAGE_EDIT_PARAMETERS,
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const result = await runImageEdit(params as Qdiv0ImageEditParams, ctx, options, signal);
-			return { content: [{ type: "text" as const, text: result.text }], details: undefined } satisfies Qdiv0ToolResult;
+			return {
+				content: [{ type: "text" as const, text: result.text }],
+				details: undefined,
+				...(result.level !== "info" ? { isError: true } : {}),
+			} satisfies Qdiv0ToolResult;
 		},
 	});
 }

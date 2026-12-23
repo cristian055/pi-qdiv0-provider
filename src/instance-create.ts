@@ -445,7 +445,7 @@ export async function qdiv0CreateResult(
 		} else if (sent) {
 			return { text: AMBIGUOUS_MESSAGE, level: "warning" };
 		} else if (options.signal?.aborted) {
-			return { text: "Creation cancelled.", level: "info" };
+			return { text: "Creation cancelled.", level: "warning" };
 		}
 		return { text: `Could not create the deployment: ${errorText(error)}`, level: "error" };
 	}
@@ -645,7 +645,11 @@ export function registerInstanceCreateTools(
 				confirmed: params.confirmed === true,
 				signal,
 			});
-			return { content: [{ type: "text", text: result.text }], details: undefined };
+			return {
+				content: [{ type: "text", text: result.text }],
+				details: undefined,
+				...(result.level !== "info" ? { isError: true } : {}),
+			};
 		},
 	});
 }

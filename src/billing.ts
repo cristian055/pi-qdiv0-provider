@@ -361,8 +361,13 @@ const PRICING_PARAMETERS = {
 	additionalProperties: false,
 } as const;
 
-function textResult(text: string) {
-	return { content: [{ type: "text" as const, text }], details: undefined };
+function textResult(text: string, isError = false) {
+	const result: { content: { type: "text"; text: string }[]; details: undefined; isError?: boolean } = {
+		content: [{ type: "text" as const, text }],
+		details: undefined,
+	};
+	if (isError) result.isError = true;
+	return result;
 }
 
 export function registerBillingTools(
@@ -377,7 +382,7 @@ export function registerBillingTools(
 		parameters: BALANCE_PARAMETERS,
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const result = await qdiv0BalanceResult(params.json === true ? JSON_FLAG : "", ctx, options);
-			return textResult(result.text);
+			return textResult(result.text, result.level !== "info");
 		},
 	});
 
@@ -399,7 +404,7 @@ export function registerBillingTools(
 				{ ...options, source: "tool", confirmed: params.confirmed === true },
 				signal,
 			);
-			return textResult(result.text);
+			return textResult(result.text, result.outcome !== "confirmed");
 		},
 	});
 
@@ -416,7 +421,7 @@ export function registerBillingTools(
 				(part) => part.length > 0,
 			);
 			const result = await qdiv0PricingResult(parts.join(" "), ctx, options);
-			return textResult(result.text);
+			return textResult(result.text, result.level !== "info");
 		},
 	});
 }

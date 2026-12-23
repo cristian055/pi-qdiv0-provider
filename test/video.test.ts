@@ -406,6 +406,7 @@ describe("qdiv0_video submission and happy path", () => {
 		assert.match(text, /alpha channel|transparent PNG/i);
 		assert.match(text, /flat|opaque/i);
 		assert.match(text, /vj_alpha/);
+		assert.notEqual(out.isError, true, "an advisory reference warning with a submitted job is not an error");
 	});
 
 	it("does not warn for an opaque PNG reference", async () => {

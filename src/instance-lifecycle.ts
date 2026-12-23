@@ -286,7 +286,11 @@ export function registerInstanceLifecycleTools(
 					ctx,
 					{ ...options, source: "tool", confirmed: params.confirmed === true, signal },
 				);
-				return { content: [{ type: "text", text: result.text }], details: undefined };
+				return {
+					content: [{ type: "text", text: result.text }],
+					details: undefined,
+					...(result.level !== "info" ? { isError: true } : {}),
+				};
 			},
 		});
 	}
