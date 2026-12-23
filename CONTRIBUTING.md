@@ -29,11 +29,11 @@ Every pull request that changes `src/` must add a bullet entry to the top `## [U
 | --- | --- |
 | Any `Added`, `Changed` or `Removed` entry | MINOR: `0.35.0` → `0.36.0` |
 | Only `Fixed` entries | PATCH: `0.35.0` → `0.35.1` |
-| Any other group | The release fails |
+| Any other group | The pull request guard and the release fail |
 
 The next version is always one step from the published version, with the patch part reset to zero on a MINOR step. We are below `1.0.0`, so MINOR carries new features, behavior changes and breaking changes; `1.0.0` is reserved and is not reached by a routine release. Past versions in `CHANGELOG.md` are never renumbered, so old gaps stay as they are.
 
-CI enforces this: a pull request that touches `src/` without adding a new `## [Unreleased]` entry fails the version guard, and a pull request that changes the version in `package.json` or `package-lock.json` fails too. Documentation-only pull requests need no entry.
+CI enforces this: a pull request that touches `src/` without adding a new `## [Unreleased]` entry fails the version guard, and a pull request that changes the version in `package.json` or `package-lock.json` fails too. Any pull request, including a documentation-only one, also fails when the top `## [Unreleased]` section has a group other than `Added`, `Changed`, `Fixed` or `Removed`, or an entry outside a group. Documentation-only pull requests need no new entry.
 
 ## Release
 

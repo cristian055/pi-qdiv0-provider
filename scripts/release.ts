@@ -3,10 +3,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-	ALLOWED_UNRELEASED_GROUPS,
 	findTopUnreleased,
 	findVersionSection,
 	insertVersionSection,
+	validateUnreleased,
 } from "./changelog.ts";
 
 const PACKAGE_JSON = "package.json";
@@ -366,16 +366,9 @@ async function main(argv: string[]): Promise<number> {
 		fail('CHANGELOG.md has no top "## [Unreleased]" section; add it as the first version heading.');
 	}
 
-	const allowedGroups: readonly string[] = ALLOWED_UNRELEASED_GROUPS;
-	for (const group of unreleased.groups) {
-		if (!allowedGroups.includes(group.name)) {
-			fail(
-				`CHANGELOG.md Unreleased group "### ${group.name}" is not supported; use only Added, Changed, Fixed or Removed.`,
-			);
-		}
-	}
-	if (unreleased.strayEntries.length > 0) {
-		fail("CHANGELOG.md Unreleased entries must be bullets under ### Added, ### Changed, ### Fixed or ### Removed.");
+	const validation = validateUnreleased(unreleased);
+	if (validation !== null) {
+		fail(validation);
 	}
 	if (unreleased.entries.length === 0) {
 		console.log(

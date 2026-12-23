@@ -53,4 +53,4 @@ jobs:
       - name: Check the Unreleased entry and version rules
         run: >-
           node scripts/check-version-bump.ts
-          ${{ github.event.pull_request.base.sha }}
+          HEAD^1

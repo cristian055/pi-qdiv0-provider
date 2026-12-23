@@ -107,6 +107,45 @@ function runGuard(repo: string, args: string[]): GuardResult {
 	return { code: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
+function gitCommand(repo: string, args: string[]): string {
+	return execFileSync("git", args, { cwd: repo, env: gitEnv, encoding: "utf8" });
+}
+
+function createMergeAfterReleaseRepo(includeEntry: boolean): { repo: Repo; releaseCommit: string } {
+	const repo = createRepo();
+	repo.write("package.json", packageJson("0.2.0"));
+	repo.write("CHANGELOG.md", changelog(""));
+	repo.write("src/index.ts", "export const value = 1;\n");
+	repo.commit("base");
+	gitCommand(repo.repo, ["checkout", "--quiet", "-b", "feature"]);
+	repo.write("src/index.ts", "export const value = 2;\n");
+	if (includeEntry) {
+		repo.write("CHANGELOG.md", changelog("### Added\n\n- Feature entry."));
+	}
+	const featureHead = repo.commit("feature change");
+	gitCommand(repo.repo, ["checkout", "--quiet", "main"]);
+	repo.write("package.json", packageJson("0.3.0"));
+	const releaseCommit = repo.commit("release 0.3.0");
+	repo.write("src/index.ts", "export const value = 2;\n");
+	if (includeEntry) {
+		repo.write("CHANGELOG.md", changelog("### Added\n\n- Feature entry."));
+	}
+	gitCommand(repo.repo, ["add", "--all"]);
+	const tree = gitCommand(repo.repo, ["write-tree"]).trim();
+	const mergeHead = gitCommand(repo.repo, [
+		"commit-tree",
+		tree,
+		"-p",
+		releaseCommit,
+		"-p",
+		featureHead,
+		"-m",
+		"merge feature",
+	]).trim();
+	gitCommand(repo.repo, ["checkout", "--quiet", "--detach", mergeHead]);
+	return { repo, releaseCommit };
+}
+
 describe("version guard", () => {
 	it("accepts a new Unreleased entry when src/ changed without a version change", () => {
 		const repo = createRepo();
@@ -166,6 +205,66 @@ describe("version guard", () => {
 		assert.equal(
 			result.stderr,
 			'src/ changed but the top "## [Unreleased]" section of CHANGELOG.md has no new entry. Add a bullet under ### Added, ### Changed, ### Fixed or ### Removed; see CONTRIBUTING.md.\n',
+		);
+		assert.equal(result.code, 1);
+	});
+
+	it("rejects an unsupported Unreleased group when src/ changed", () => {
+		const repo = createRepo();
+		repo.write("package.json", packageJson("0.2.0"));
+		repo.write("CHANGELOG.md", changelog(""));
+		repo.write("src/index.ts", "export const value = 1;\n");
+		const base = repo.commit("base");
+		repo.write("src/index.ts", "export const value = 2;\n");
+		repo.write("CHANGELOG.md", changelog("### Documentation\n\n- Note."));
+		repo.commit("add a documentation entry");
+
+		const result = runGuard(repo.repo, [base]);
+
+		assert.equal(result.stdout, "");
+		assert.equal(
+			result.stderr,
+			'CHANGELOG.md Unreleased group "### Documentation" is not supported; use only Added, Changed, Fixed or Removed.\n',
+		);
+		assert.equal(result.code, 1);
+	});
+
+	it("rejects Unreleased entries outside any group", () => {
+		const repo = createRepo();
+		repo.write("package.json", packageJson("0.2.0"));
+		repo.write("CHANGELOG.md", changelog(""));
+		repo.write("src/index.ts", "export const value = 1;\n");
+		const base = repo.commit("base");
+		repo.write("src/index.ts", "export const value = 2;\n");
+		repo.write("CHANGELOG.md", changelog("- Unclassified entry."));
+		repo.commit("add an ungrouped entry");
+
+		const result = runGuard(repo.repo, [base]);
+
+		assert.equal(result.stdout, "");
+		assert.equal(
+			result.stderr,
+			"CHANGELOG.md Unreleased entries must be bullets under ### Added, ### Changed, ### Fixed or ### Removed.\n",
+		);
+		assert.equal(result.code, 1);
+	});
+
+	it("rejects an unsupported Unreleased group in a documentation-only pull request", () => {
+		const repo = createRepo();
+		repo.write("package.json", packageJson("0.2.0"));
+		repo.write("CHANGELOG.md", changelog(""));
+		repo.write("README.md", "# fixture\n");
+		const base = repo.commit("base");
+		repo.write("README.md", "# fixture with a new paragraph\n");
+		repo.write("CHANGELOG.md", changelog("### Documentation\n\n- Note."));
+		repo.commit("change docs with an unsupported group");
+
+		const result = runGuard(repo.repo, [base]);
+
+		assert.equal(result.stdout, "");
+		assert.equal(
+			result.stderr,
+			'CHANGELOG.md Unreleased group "### Documentation" is not supported; use only Added, Changed, Fixed or Removed.\n',
 		);
 		assert.equal(result.code, 1);
 	});
@@ -326,6 +425,33 @@ describe("version guard", () => {
 		assert.equal(result.stdout, "No changes under src/; CHANGELOG entry not required.\n");
 		assert.equal(result.stderr, "");
 		assert.equal(result.code, 0);
+	});
+
+	it("accepts a PR merged after a release commit when it adds its own entry", () => {
+		const { repo, releaseCommit } = createMergeAfterReleaseRepo(true);
+		assert.equal(gitCommand(repo.repo, ["rev-parse", "HEAD^1"]).trim(), releaseCommit);
+
+		const result = runGuard(repo.repo, ["HEAD^1"]);
+
+		assert.equal(
+			result.stdout,
+			"src/ change has a CHANGELOG Unreleased entry; version will be assigned at release.\n",
+		);
+		assert.equal(result.stderr, "");
+		assert.equal(result.code, 0);
+	});
+
+	it("rejects a PR merged after a release commit when it has no new entry", () => {
+		const { repo } = createMergeAfterReleaseRepo(false);
+
+		const result = runGuard(repo.repo, ["HEAD^1"]);
+
+		assert.equal(result.stdout, "");
+		assert.equal(
+			result.stderr,
+			'src/ changed but the top "## [Unreleased]" section of CHANGELOG.md has no new entry. Add a bullet under ### Added, ### Changed, ### Fixed or ### Removed; see CONTRIBUTING.md.\n',
+		);
+		assert.equal(result.code, 1);
 	});
 
 	it("fails when the head version is unparsable", () => {

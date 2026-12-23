@@ -73,6 +73,19 @@ export function findTopUnreleased(lines: string[]): UnreleasedSection | null {
 	return { startLine, endLine, bodyLines, groups, entries, strayEntries };
 }
 
+export function validateUnreleased(section: UnreleasedSection): string | null {
+	const allowed: readonly string[] = ALLOWED_UNRELEASED_GROUPS;
+	for (const group of section.groups) {
+		if (!allowed.includes(group.name)) {
+			return `CHANGELOG.md Unreleased group "### ${group.name}" is not supported; use only Added, Changed, Fixed or Removed.`;
+		}
+	}
+	if (section.strayEntries.length > 0) {
+		return "CHANGELOG.md Unreleased entries must be bullets under ### Added, ### Changed, ### Fixed or ### Removed.";
+	}
+	return null;
+}
+
 export function findVersionSection(lines: string[], version: string): VersionSection | null {
 	const pattern = new RegExp(`^## \\[${escapeRegExp(version)}\\](?:\\s+-\\s+.*)?\\s*$`);
 	const startLine = lines.findIndex((line) => pattern.test(line));

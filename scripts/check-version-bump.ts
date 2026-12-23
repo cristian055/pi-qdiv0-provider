@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { findTopUnreleased } from "./changelog.ts";
+import { findTopUnreleased, validateUnreleased } from "./changelog.ts";
 
 const PACKAGE_JSON = "package.json";
 const PACKAGE_LOCK = "package-lock.json";
@@ -148,14 +148,6 @@ function lockVersionChange(baseRef: string): { base: string; head: string } | nu
 	return null;
 }
 
-function readChangelogAt(ref: string): string {
-	const raw = tryReadFileAt(ref, CHANGELOG);
-	if (raw === null) {
-		fail(`cannot read ${CHANGELOG} at ${ref}`);
-	}
-	return raw;
-}
-
 function hasNewEntry(headEntries: string[], baseEntries: string[]): boolean {
 	const remaining = new Map<string, number>();
 	for (const entry of baseEntries) {
@@ -201,18 +193,38 @@ function main(argv: string[]): number {
 		return 1;
 	}
 
-	if (!touchesSrc(changedFiles)) {
+	const srcChanged = touchesSrc(changedFiles);
+	const headChangelogRaw = tryReadFileAt("HEAD", CHANGELOG);
+
+	if (!srcChanged) {
+		if (headChangelogRaw !== null) {
+			const headUnreleased = findTopUnreleased(headChangelogRaw.split("\n"));
+			if (headUnreleased !== null) {
+				const validation = validateUnreleased(headUnreleased);
+				if (validation !== null) {
+					console.error(validation);
+					return 1;
+				}
+			}
+		}
 		console.log("No changes under src/; CHANGELOG entry not required.");
 		return 0;
 	}
 
-	const headChangelog = readChangelogAt("HEAD");
-	const headUnreleased = findTopUnreleased(headChangelog.split("\n"));
+	if (headChangelogRaw === null) {
+		fail(`cannot read ${CHANGELOG} at HEAD`);
+	}
+	const headUnreleased = findTopUnreleased(headChangelogRaw.split("\n"));
 	if (headUnreleased === null) {
 		console.error(
 			'src/ changed but CHANGELOG.md has no top "## [Unreleased]" section. ' +
 				'Add "## [Unreleased]" as the first section and a bullet under ### Added, ### Changed, ### Fixed or ### Removed; see CONTRIBUTING.md.',
 		);
+		return 1;
+	}
+	const validation = validateUnreleased(headUnreleased);
+	if (validation !== null) {
+		console.error(validation);
 		return 1;
 	}
 
