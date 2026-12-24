@@ -316,7 +316,7 @@ A successful live refresh publishes the live catalog so Pi saves it, and the nex
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the checks a pull request must pass (tests and typecheck) and the version bump rule for code changes. Released versions and their changes are listed in [CHANGELOG.md](CHANGELOG.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the checks a pull request must pass (tests and typecheck) and the changelog rule for code changes; the Release workflow assigns the package version. Released versions and their changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
