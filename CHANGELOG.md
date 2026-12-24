@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Milestone 1 groundwork for `@gtrabanco/pi-provider-core`: the package depends on the pinned core `1.11.0`, and the dormant `src/core-bridge.ts` module declares the qdiv0 profile (`activateProfile`) and maps the bundled `SNAPSHOT_MODELS` to the core's generated catalog entry shape through `setCatalogAdapter`, `setCatalogAccess` and `setCatalogMeta`. Nothing in the live request path imports the bridge yet; unmeasured qdiv0 gateway signals use explicit sentinels, never NaN's values.
+
 ## [0.35.0] - 2026-12-23
 
 ### Added
